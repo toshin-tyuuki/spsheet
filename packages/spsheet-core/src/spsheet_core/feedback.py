@@ -1,4 +1,5 @@
 """Optional, request-local messages explicitly addressed to the requesting AI."""
+
 from contextvars import ContextVar
 
 messages = ContextVar("review_messages", default=None)
@@ -13,9 +14,15 @@ def validate(items):
         if type(item) is not dict or item.keys() != {"target", "text"}:
             raise ValueError
         target, text = item["target"], item["text"]
-        if (type(target) is not int or not 0 <= target <= 500 or target in seen
-                or type(text) is not str or not text.strip() or len(text) > 500
-                or any(ord(c) < 32 or 0xd800 <= ord(c) <= 0xdfff for c in text)):
+        if (
+            type(target) is not int
+            or not 0 <= target <= 500
+            or target in seen
+            or type(text) is not str
+            or not text.strip()
+            or len(text) > 500
+            or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in text)
+        ):
             raise ValueError
         seen.add(target)
         total += len(text)
@@ -27,7 +34,9 @@ class Feedback:
     def __init__(self, parent, labels=(), *, toggle_parent=None):
         import tkinter as tk
         from tkinter import ttk
+
         from . import review_style as ui
+
         self.frame = ttk.Frame(parent)
         self.frame.pack(fill="x")
         self.entries = {}
@@ -46,7 +55,8 @@ class Feedback:
         if len(self.labels) == 2:
             self.target_var = tk.StringVar(self.row, value="0")
             self.selector, self.selector_buttons = ui.segmented_choice(
-                self.row, self.target_var,
+                self.row,
+                self.target_var,
                 [(label, str(key)) for key, label in self.labels.items()],
                 command=self._select_segmented,
             )
@@ -54,8 +64,7 @@ class Feedback:
         else:
             self.target_var = None
             self.selector_buttons = {}
-            self.selector = ttk.Combobox(self.row, state="readonly", width=18,
-                                         values=list(self.labels.values()))
+            self.selector = ttk.Combobox(self.row, state="readonly", width=18, values=list(self.labels.values()))
             self.selector.current(0)
             if len(self.labels) > 2:
                 self.selector.pack(side="left", padx=(0, 6))
@@ -125,15 +134,18 @@ class Feedback:
 
     def commit(self):
         from tkinter import messagebox
+
         self._remember()
         items = [{"target": k, "text": v} for k, v in self.entries.items() if v]
         if items:
             try:
                 validate(items)
             except ValueError:
-                messagebox.showerror("AIへのメッセージ",
-                                     "1件1行・500文字以内，合計4,000文字以内にしてください．\n改行や制御文字は使えません．",
-                                     parent=self._dialog_parent())
+                messagebox.showerror(
+                    "AIへのメッセージ",
+                    "1件1行・500文字以内，合計4,000文字以内にしてください．\n改行や制御文字は使えません．",
+                    parent=self._dialog_parent(),
+                )
                 return False
         messages.set(items or None)
         return True
@@ -150,11 +162,14 @@ class Feedback:
 
     def discard(self):
         from tkinter import messagebox
+
         self._remember()
         if any(self.entries.values()) and not messagebox.askokcancel(
-                "メッセージを破棄",
-                "AIへのメッセージを送らずに閉じますか？\nキャンセルすると入力を残して戻ります．",
-                parent=self._dialog_parent(), default="cancel"):
+            "メッセージを破棄",
+            "AIへのメッセージを送らずに閉じますか？\nキャンセルすると入力を残して戻ります．",
+            parent=self._dialog_parent(),
+            default="cancel",
+        ):
             return False
         messages.set(None)
         return True

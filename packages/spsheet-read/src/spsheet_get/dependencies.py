@@ -9,6 +9,7 @@ and line or sheet and range that evidences it, and proposes the next
 investigation step. Proposals are text: acquiring anything still goes
 through the existing ``request`` flow, where a person decides.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -30,14 +31,38 @@ FORMAT = "spsheet-dependencies-v1"
 MAX_PY_FILES = 1000
 MAX_FILE_BYTES = 1_000_000
 _COMMIT = re.compile(r"[0-9a-f]{40,64}")
-_SKIP_DIRS = {".git", "__pycache__", ".mypy_cache", ".pytest_cache", ".tox",
-              ".venv", "venv", "node_modules", ".eggs"}
-_CRED_NOUNS = {"secret", "secrets", "token", "tokens", "credential",
-               "credentials", "password", "passwords", "passwd", "pwds", "pwd",
-               "apikey", "apikeys"}
-_CRED_QUALIFIERS = {"api", "key", "private", "service", "account", "access",
-                    "auth", "aws", "db", "database", "user", "gcp", "google",
-                    "azure"}
+_SKIP_DIRS = {".git", "__pycache__", ".mypy_cache", ".pytest_cache", ".tox", ".venv", "venv", "node_modules", ".eggs"}
+_CRED_NOUNS = {
+    "secret",
+    "secrets",
+    "token",
+    "tokens",
+    "credential",
+    "credentials",
+    "password",
+    "passwords",
+    "passwd",
+    "pwds",
+    "pwd",
+    "apikey",
+    "apikeys",
+}
+_CRED_QUALIFIERS = {
+    "api",
+    "key",
+    "private",
+    "service",
+    "account",
+    "access",
+    "auth",
+    "aws",
+    "db",
+    "database",
+    "user",
+    "gcp",
+    "google",
+    "azure",
+}
 # Pseudonym shapes and their judgements live in redact, next to the
 # generation: loose shapes for reading past documents, keyed widths
 # (10/24 hex digits) for labels the mask actually generates. A real tab
@@ -47,10 +72,15 @@ _UNCONFIRMED_SHEETS = {"sheet_ref", "range_ref"}
 # target is a sheet label for sheet/range APIs, a named-range label for
 # getRangeByName, and absent for file/url APIs.
 _GAS_TARGET_KINDS = {
-    "getSheetByName": "sheet", "getName": "sheet", "insertSheet": "sheet",
-    "getRange": "range", "getRangeList": "range",
+    "getSheetByName": "sheet",
+    "getName": "sheet",
+    "insertSheet": "sheet",
+    "getRange": "range",
+    "getRangeList": "range",
     "getRangeByName": "named",
-    "openById": "file", "getFileById": "file", "getFolderById": "file",
+    "openById": "file",
+    "getFileById": "file",
+    "getFolderById": "file",
     "openByUrl": "url",
 }
 LIMITS = [
@@ -63,12 +93,32 @@ LIMITS = [
 ]
 
 
-def _entry(kind, file, line, api, operation, spreadsheet, sheet, cell_range,
-           resolved, evidence, detail=None, target=None, source_id=None):
+def _entry(
+    kind,
+    file,
+    line,
+    api,
+    operation,
+    spreadsheet,
+    sheet,
+    cell_range,
+    resolved,
+    evidence,
+    detail=None,
+    target=None,
+    source_id=None,
+):
     entry = {
-        "kind": kind, "file": file, "line": line, "api": api,
-        "operation": operation, "spreadsheet": spreadsheet, "sheet": sheet,
-        "range": cell_range, "resolved": bool(resolved), "evidence": evidence,
+        "kind": kind,
+        "file": file,
+        "line": line,
+        "api": api,
+        "operation": operation,
+        "spreadsheet": spreadsheet,
+        "sheet": sheet,
+        "range": cell_range,
+        "resolved": bool(resolved),
+        "evidence": evidence,
     }
     if source_id is not None:
         entry["source_id"] = source_id
@@ -84,8 +134,7 @@ def _is_real_id(value) -> bool:
 
 
 def _is_unconfirmed_sheet(value) -> bool:
-    return isinstance(value, str) and (
-        value in _UNCONFIRMED_SHEETS or value.startswith("〈未解決"))
+    return isinstance(value, str) and (value in _UNCONFIRMED_SHEETS or value.startswith("〈未解決"))
 
 
 def _id_resolved(value, claimed) -> bool:
@@ -111,11 +160,14 @@ def _is_credential_core(core) -> bool:
     if not segments:
         return False
     if any(seg in _CRED_NOUNS for seg in segments) and all(
-            seg in _CRED_NOUNS or seg in _CRED_QUALIFIERS for seg in segments):
+        seg in _CRED_NOUNS or seg in _CRED_QUALIFIERS for seg in segments
+    ):
         return True
-    return (("api" in segments or "private" in segments) and "key" in segments
-            and all(seg in _CRED_NOUNS or seg in _CRED_QUALIFIERS for seg in segments)) \
-        or segments == ["service", "account"]
+    return (
+        ("api" in segments or "private" in segments)
+        and "key" in segments
+        and all(seg in _CRED_NOUNS or seg in _CRED_QUALIFIERS for seg in segments)
+    ) or segments == ["service", "account"]
 
 
 def _credential_name(name) -> bool:
@@ -144,10 +196,14 @@ def _git(repo, *args, input_data=None) -> bytes:
     retrying without the flag, so no call here can reach a remote.
     """
     try:
-        proc = subprocess.run(["git", "--no-lazy-fetch", "-C", str(repo), *args],
-                              input=input_data,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
+        proc = subprocess.run(
+            ["git", "--no-lazy-fetch", "-C", str(repo), *args],
+            input=input_data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=120,
+        )
+    except OSError, subprocess.TimeoutExpired:
         raise ValueError("Gitを実行できませんでした．Gitが導入されているか確認してください．") from None
     if proc.returncode != 0:
         raise ValueError(_GIT_UNREADABLE)
@@ -171,8 +227,7 @@ def _cat_file_sizes(path, oids):
     """
     if not oids:
         return []
-    out = _git(path, "cat-file", "--batch-check",
-               input_data=("\n".join(oids) + "\n").encode("ascii"))
+    out = _git(path, "cat-file", "--batch-check", input_data=("\n".join(oids) + "\n").encode("ascii"))
     lines = out.decode("ascii", "replace").splitlines()
     if len(lines) != len(oids):
         raise ValueError(_GIT_UNREADABLE)
@@ -199,8 +254,7 @@ def _cat_file_blobs(path, oids, sizes):
     """
     if not oids:
         return []
-    out = _git(path, "cat-file", "--batch",
-               input_data=("\n".join(oids) + "\n").encode("ascii"))
+    out = _git(path, "cat-file", "--batch", input_data=("\n".join(oids) + "\n").encode("ascii"))
     blobs, offset = [], 0
     for oid, size in zip(oids, sizes):
         end = out.find(b"\n", offset)
@@ -216,8 +270,8 @@ def _cat_file_blobs(path, oids, sizes):
             raise ValueError(_GIT_UNREADABLE) from None
         if header_size != size:
             raise ValueError(_GIT_UNREADABLE)
-        data = out[offset:offset + size]
-        if len(data) != size or out[offset + size:offset + size + 1] != b"\n":
+        data = out[offset : offset + size]
+        if len(data) != size or out[offset + size : offset + size + 1] != b"\n":
             raise ValueError(_GIT_UNREADABLE)
         offset += size + 1
         blobs.append(data)
@@ -304,8 +358,9 @@ def read_python_repo(given, source_id=None):
             return
         chunk, pending_bytes = list(pending), 0
         pending.clear()
-        blobs = _cat_file_blobs(path, [oid for _pos, _name, oid, _size in chunk],
-                                [size for _pos, _name, _oid, size in chunk])
+        blobs = _cat_file_blobs(
+            path, [oid for _pos, _name, oid, _size in chunk], [size for _pos, _name, _oid, size in chunk]
+        )
         for (position, name, _oid, _size), data in zip(chunk, blobs):
             if len(data) > MAX_FILE_BYTES:
                 indexed_excluded.append((position, {"path": name, "reason": "大きすぎます．"}))
@@ -318,12 +373,12 @@ def read_python_repo(given, source_id=None):
             try:
                 refs = python_refs.analyze(text)
             except RecursionError:
-                indexed_excluded.append((position, {"path": name,
-                                                    "reason": "構文の深さが上限を超えました．"}))
+                indexed_excluded.append((position, {"path": name, "reason": "構文の深さが上限を超えました．"}))
                 continue
             except SyntaxError as exc:
-                indexed_excluded.append((position, {"path": name,
-                                                    "reason": f"構文を解析できません（{exc.lineno or '?'}行）．"}))
+                indexed_excluded.append(
+                    (position, {"path": name, "reason": f"構文を解析できません（{exc.lineno or '?'}行）．"})
+                )
                 continue
             scanned += 1
             for ref in refs:
@@ -343,11 +398,22 @@ def read_python_repo(given, source_id=None):
                 if invalid_id:
                     detail["invalid_id"] = True
                 resolved = bool(ref["resolved"]) and (not invalid_id)
-                entries.append(_entry(
-                    "python", name, ref["line"], ref["method"], ref["operation"],
-                    book, ref["tab"], ref["range"], resolved,
-                    f"Python {name}:{ref['line']} {ref['method']}", detail=detail,
-                    source_id=source_id))
+                entries.append(
+                    _entry(
+                        "python",
+                        name,
+                        ref["line"],
+                        ref["method"],
+                        ref["operation"],
+                        book,
+                        ref["tab"],
+                        ref["range"],
+                        resolved,
+                        f"Python {name}:{ref['line']} {ref['method']}",
+                        detail=detail,
+                        source_id=source_id,
+                    )
+                )
 
     for (position, name, oid), size in zip(candidates, sizes):
         if scanned >= MAX_PY_FILES:
@@ -358,21 +424,29 @@ def read_python_repo(given, source_id=None):
         if size > MAX_FILE_BYTES:
             indexed_excluded.append((position, {"path": name, "reason": "大きすぎます．"}))
             continue
-        if pending and (len(pending) >= _MAX_BATCH_FILES
-                        or pending_bytes + size > _MAX_BATCH_BYTES):
+        if pending and (len(pending) >= _MAX_BATCH_FILES or pending_bytes + size > _MAX_BATCH_BYTES):
             flush_pending()
             if scanned >= MAX_PY_FILES:
                 indexed_excluded.append((position, {"path": name, "reason": "ファイル数が上限を超えています．"}))
                 continue
         pending.append((position, name, oid, size))
         pending_bytes += size
-        if len(pending) >= _MAX_BATCH_FILES or pending_bytes >= _MAX_BATCH_BYTES \
-                or len(pending) >= MAX_PY_FILES - scanned:
+        if (
+            len(pending) >= _MAX_BATCH_FILES
+            or pending_bytes >= _MAX_BATCH_BYTES
+            or len(pending) >= MAX_PY_FILES - scanned
+        ):
             flush_pending()
     flush_pending()
     excluded = [item for _pos, item in sorted(indexed_excluded)]
-    source = {"kind": "python-repo", "source_id": source_id, "name": Path(top).name,
-              "commit": commit, "files_scanned": scanned, "excluded_files": excluded}
+    source = {
+        "kind": "python-repo",
+        "source_id": source_id,
+        "name": Path(top).name,
+        "commit": commit,
+        "files_scanned": scanned,
+        "excluded_files": excluded,
+    }
     return source, entries
 
 
@@ -502,8 +576,9 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
         return _strings(item.get("ranges")) if isinstance(item, dict) else []
 
     issues_by_cell = {}
-    for issue in sheet.get("formula_analysis_issues", []) \
-            if isinstance(sheet.get("formula_analysis_issues"), list) else []:
+    for issue in (
+        sheet.get("formula_analysis_issues", []) if isinstance(sheet.get("formula_analysis_issues"), list) else []
+    ):
         if isinstance(issue, dict) and isinstance(issue.get("cell"), str):
             issues_by_cell.setdefault(issue["cell"], issue)
     unresolved_import_entries = []
@@ -515,16 +590,40 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
         ref = dep.get("reference")
         detail = {"category": "reference", "ranges": ranges_of(dep), **origin}
         if isinstance(ref, str):
-            entries.append(_entry("structure", source_id, None, "formula", "reference",
-                                  book_id, ref, None, not _is_unconfirmed_sheet(ref),
-                                  f"構造 {name} の数式参照 {ref}", detail=detail, source_id=source_id))
+            entries.append(
+                _entry(
+                    "structure",
+                    source_id,
+                    None,
+                    "formula",
+                    "reference",
+                    book_id,
+                    ref,
+                    None,
+                    not _is_unconfirmed_sheet(ref),
+                    f"構造 {name} の数式参照 {ref}",
+                    detail=detail,
+                    source_id=source_id,
+                )
+            )
         elif isinstance(ref, dict):
             target_id = ref.get("spreadsheet_id") if isinstance(ref.get("spreadsheet_id"), str) else None
             detail["category"] = "import"
             resolved = _id_resolved(target_id, ref.get("resolved"))
-            import_entry = _entry("structure", source_id, None, "IMPORTRANGE", "reference",
-                                  target_id, None, None, resolved,
-                                  f"構造 {name} のIMPORTRANGE参照", detail=detail, source_id=source_id)
+            import_entry = _entry(
+                "structure",
+                source_id,
+                None,
+                "IMPORTRANGE",
+                "reference",
+                target_id,
+                None,
+                None,
+                resolved,
+                f"構造 {name} のIMPORTRANGE参照",
+                detail=detail,
+                source_id=source_id,
+            )
             entries.append(import_entry)
             if not resolved:
                 # Parse this import's ranges once; the combined coverage
@@ -544,32 +643,47 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
     for dynamic in sheet.get("dynamic_references", []) if isinstance(sheet.get("dynamic_references"), list) else []:
         if isinstance(dynamic, str):
             issue = issues_by_cell.get(dynamic)
-            dynamic_issue = issue if isinstance(issue, dict) \
-                and issue.get("resolution") == "Dynamic" \
-                and issue.get("unparsed") is not True else None
+            dynamic_issue = (
+                issue
+                if isinstance(issue, dict)
+                and issue.get("resolution") == "Dynamic"
+                and issue.get("unparsed") is not True
+                else None
+            )
             warnings = _strings(dynamic_issue.get("warnings")) if dynamic_issue else []
-            multiple = dynamic_issue is not None \
-                and any(warning != "IMPORTRANGE" for warning in warnings)
+            multiple = dynamic_issue is not None and any(warning != "IMPORTRANGE" for warning in warnings)
             coord = _cell_coord(dynamic)
-            if coord is not None and _coord_in_column_intervals(
-                    import_coverage, coord[0], coord[1]) and not multiple:
+            if coord is not None and _coord_in_column_intervals(import_coverage, coord[0], coord[1]) and not multiple:
                 # The import row below absorbs this cell; keep its
                 # IMPORTRANGE warning there instead of losing it with the row.
-                source_issue = dynamic_issue or (
-                    issue if isinstance(issue, dict) else None)
-                kept = [warning for warning in (
-                    _strings(source_issue.get("warnings")) if source_issue else [])
-                    if warning == "IMPORTRANGE"]
+                source_issue = dynamic_issue or (issue if isinstance(issue, dict) else None)
+                kept = [
+                    warning
+                    for warning in (_strings(source_issue.get("warnings")) if source_issue else [])
+                    if warning == "IMPORTRANGE"
+                ]
                 if kept:
                     dropped_dynamic_warnings[dynamic] = (coord, kept)
                 continue
             detail = {"category": "dynamic", **origin}
             if dynamic_issue is not None:
                 detail["warnings"] = warnings
-            entries.append(_entry("structure", source_id, None, "dynamic", "reference",
-                                  book_id, name, dynamic, False,
-                                  f"構造 {name} の動的参照 {dynamic}",
-                                  detail=detail, source_id=source_id))
+            entries.append(
+                _entry(
+                    "structure",
+                    source_id,
+                    None,
+                    "dynamic",
+                    "reference",
+                    book_id,
+                    name,
+                    dynamic,
+                    False,
+                    f"構造 {name} の動的参照 {dynamic}",
+                    detail=detail,
+                    source_id=source_id,
+                )
+            )
             emitted_dynamic.add(dynamic)
     # Attach warnings absorbed from deduplicated dynamic cells to the import
     # row covering them, so the row keeps both the cell ranges and the cause.
@@ -581,8 +695,7 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
         dropped_by_column.setdefault(coord[1], []).append((coord[0], cell_warnings))
     for column, cells in dropped_by_column.items():
         cells.sort(key=lambda cell: cell[0])
-        dropped_by_column[column] = ([row for row, _warnings in cells],
-                                     [warnings for _row, warnings in cells])
+        dropped_by_column[column] = ([row for row, _warnings in cells], [warnings for _row, warnings in cells])
     for import_entry, coverage in zip(unresolved_import_entries, unresolved_import_coverages):
         attached = set()
         for column, (starts, ends) in coverage.items():
@@ -591,11 +704,13 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
                 continue
             rows, warnings_by_row = grouped
             for start, end in zip(starts, ends):
-                for cell_warnings in warnings_by_row[bisect_left(rows, start):bisect_right(rows, end)]:
+                for cell_warnings in warnings_by_row[bisect_left(rows, start) : bisect_right(rows, end)]:
                     attached.update(cell_warnings)
         if attached:
             import_entry["detail"]["warnings"] = sorted(attached)
-    for issue in sheet.get("formula_analysis_issues", []) if isinstance(sheet.get("formula_analysis_issues"), list) else []:
+    for issue in (
+        sheet.get("formula_analysis_issues", []) if isinstance(sheet.get("formula_analysis_issues"), list) else []
+    ):
         if not isinstance(issue, dict):
             continue
         if issue.get("resolution") == "Resolved" and issue.get("unparsed") is not True:
@@ -605,49 +720,112 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
         # carrying its warnings, or the import row alone for an
         # IMPORTRANGE-only cause) is the same cause again. Other
         # resolutions (and unparsed formulas) keep their own row.
-        if cell and issue.get("resolution") == "Dynamic" and issue.get("unparsed") is not True and (
+        if (
+            cell
+            and issue.get("resolution") == "Dynamic"
+            and issue.get("unparsed") is not True
+            and (
                 cell in emitted_dynamic
-                or (_in_column_intervals(import_coverage, cell)
-                    and all(warning == "IMPORTRANGE"
-                            for warning in _strings(issue.get("warnings"))))):
+                or (
+                    _in_column_intervals(import_coverage, cell)
+                    and all(warning == "IMPORTRANGE" for warning in _strings(issue.get("warnings")))
+                )
+            )
+        ):
             continue
-        detail = {"category": "formula-issue", "unparsed": issue.get("unparsed") is True,
-                  "warnings": _strings(issue.get("warnings")), **origin}
+        detail = {
+            "category": "formula-issue",
+            "unparsed": issue.get("unparsed") is True,
+            "warnings": _strings(issue.get("warnings")),
+            **origin,
+        }
         if isinstance(issue.get("resolution"), str):
             detail["resolution"] = issue["resolution"]
-        entries.append(_entry("structure", source_id, None, "formula", "reference",
-                              book_id, name, cell, False,
-                              f"構造 {name}!{cell} の数式を確認できません" if cell else f"構造 {name} の数式を確認できません",
-                              detail=detail, source_id=source_id))
+        entries.append(
+            _entry(
+                "structure",
+                source_id,
+                None,
+                "formula",
+                "reference",
+                book_id,
+                name,
+                cell,
+                False,
+                f"構造 {name}!{cell} の数式を確認できません" if cell else f"構造 {name} の数式を確認できません",
+                detail=detail,
+                source_id=source_id,
+            )
+        )
     for setting in sheet.get("setting_dependencies", []) if isinstance(sheet.get("setting_dependencies"), list) else []:
         if not isinstance(setting, dict) or not isinstance(setting.get("dependencies"), dict):
             continue
         deps = setting["dependencies"]
         detail = {"category": "setting", "location": setting.get("location"), **origin}
         for target_name in _strings(deps.get("sheets")):
-            entries.append(_entry("structure", source_id, None, "setting", "reference",
-                                  book_id, target_name, None, not _is_unconfirmed_sheet(target_name),
-                                  f"構造 {name} の設定内参照 {target_name}",
-                                  detail=dict(detail), source_id=source_id))
+            entries.append(
+                _entry(
+                    "structure",
+                    source_id,
+                    None,
+                    "setting",
+                    "reference",
+                    book_id,
+                    target_name,
+                    None,
+                    not _is_unconfirmed_sheet(target_name),
+                    f"構造 {name} の設定内参照 {target_name}",
+                    detail=dict(detail),
+                    source_id=source_id,
+                )
+            )
         for imported in deps.get("imports", []) if isinstance(deps.get("imports"), list) else []:
             if not isinstance(imported, dict):
                 continue
             target_id = imported.get("spreadsheet_id") if isinstance(imported.get("spreadsheet_id"), str) else None
             import_detail = {**detail, "category": "setting-import"}
-            entries.append(_entry("structure", source_id, None, "IMPORTRANGE", "reference",
-                                  target_id, None, None, _id_resolved(target_id, imported.get("resolved")),
-                                  f"構造 {name} の設定内IMPORTRANGE参照", detail=import_detail,
-                                  source_id=source_id))
+            entries.append(
+                _entry(
+                    "structure",
+                    source_id,
+                    None,
+                    "IMPORTRANGE",
+                    "reference",
+                    target_id,
+                    None,
+                    None,
+                    _id_resolved(target_id, imported.get("resolved")),
+                    f"構造 {name} の設定内IMPORTRANGE参照",
+                    detail=import_detail,
+                    source_id=source_id,
+                )
+            )
         resolution = deps.get("resolution") if isinstance(deps.get("resolution"), str) else None
         if deps.get("dynamic") or deps.get("unparsed") or (resolution is not None and resolution != "Resolved"):
-            issue_detail = {**detail, "category": "setting-issue",
-                            "dynamic": bool(deps.get("dynamic")), "unparsed": bool(deps.get("unparsed"))}
+            issue_detail = {
+                **detail,
+                "category": "setting-issue",
+                "dynamic": bool(deps.get("dynamic")),
+                "unparsed": bool(deps.get("unparsed")),
+            }
             if resolution is not None:
                 issue_detail["resolution"] = resolution
-            entries.append(_entry("structure", source_id, None, "setting", "reference",
-                                  book_id, name, None, False,
-                                  f"構造 {name} の設定内参照を確認できません", detail=issue_detail,
-                                  source_id=source_id))
+            entries.append(
+                _entry(
+                    "structure",
+                    source_id,
+                    None,
+                    "setting",
+                    "reference",
+                    book_id,
+                    name,
+                    None,
+                    False,
+                    f"構造 {name} の設定内参照を確認できません",
+                    detail=issue_detail,
+                    source_id=source_id,
+                )
+            )
     for pivot_item in sheet.get("pivot_tables", []) if isinstance(sheet.get("pivot_tables"), list) else []:
         if not isinstance(pivot_item, dict):
             continue
@@ -656,11 +834,24 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
         pivot_detail = {"category": "pivot", "cell": pivot_cell, **origin}
         if pivot_item.get("unsupported") is True or source is None:
             pivot_detail["unsupported"] = True
-            entries.append(_entry("structure", source_id, None, "pivot", "reference",
-                                  book_id, name, pivot_cell, False,
-                                  f"構造 {name}!{pivot_cell} のピボットの元範囲を確認できません"
-                                  if pivot_cell else f"構造 {name} のピボットの元範囲を確認できません",
-                                  detail=pivot_detail, source_id=source_id))
+            entries.append(
+                _entry(
+                    "structure",
+                    source_id,
+                    None,
+                    "pivot",
+                    "reference",
+                    book_id,
+                    name,
+                    pivot_cell,
+                    False,
+                    f"構造 {name}!{pivot_cell} のピボットの元範囲を確認できません"
+                    if pivot_cell
+                    else f"構造 {name} のピボットの元範囲を確認できません",
+                    detail=pivot_detail,
+                    source_id=source_id,
+                )
+            )
             continue
         sid = source.get("sheetId", 0)
         target_sheet = sheet_ids.get(sid) if isinstance(sid, int) and not isinstance(sid, bool) else None
@@ -677,12 +868,24 @@ def _structure_sheet_entries(source_id, book_id, sheet, sheet_ids):
             # an unidentified sheetId is not lost with the tab name.
             pivot_detail["grid_range"] = dict(source)
         range_label = range_text or ("シート全体" if whole_sheet else "?")
-        entries.append(_entry("structure", source_id, None, "pivot", "reference",
-                              book_id, target_sheet, range_text,
-                              target_sheet is not None and usable,
-                              f"構造 {name}!{pivot_cell} のピボットの元範囲 {range_label}"
-                              if pivot_cell else f"構造 {name} のピボットの元範囲",
-                              detail=pivot_detail, source_id=source_id))
+        entries.append(
+            _entry(
+                "structure",
+                source_id,
+                None,
+                "pivot",
+                "reference",
+                book_id,
+                target_sheet,
+                range_text,
+                target_sheet is not None and usable,
+                f"構造 {name}!{pivot_cell} のピボットの元範囲 {range_label}"
+                if pivot_cell
+                else f"構造 {name} のピボットの元範囲",
+                detail=pivot_detail,
+                source_id=source_id,
+            )
+        )
     return entries
 
 
@@ -738,8 +941,12 @@ def load_structure(given, source_id=None):
                 named_names.add(named_name)
             raw_range = named.get("range")
             target_sheet, range_text, range_usable = _named_range_target(raw_range, sheet_ids)
-            named_detail = {"category": "named-range", "name": named_name,
-                            "origin_spreadsheet": book_id, "origin_sheet": None}
+            named_detail = {
+                "category": "named-range",
+                "name": named_name,
+                "origin_spreadsheet": book_id,
+                "origin_sheet": None,
+            }
             if isinstance(raw_range, str):
                 named_detail["ranges"] = [raw_range]
             elif isinstance(raw_range, dict) and (not range_usable or target_sheet is None):
@@ -748,39 +955,83 @@ def load_structure(given, source_id=None):
                 # sheetId (for example a whole-sheet {"sheetId": 9}) is
                 # not lost with the tab name.
                 named_detail["grid_range"] = dict(raw_range)
-            entries.append(_entry(
-                "structure", source_id, None, "named-range", "reference",
-                book_id, target_sheet, range_text,
-                target_sheet is not None and range_usable
-                and not _is_unconfirmed_sheet(target_sheet),
-                f"構造 名前付き範囲 {named_name or '?'} の参照 {raw_range if isinstance(raw_range, str) else '?'}",
-                detail=named_detail, source_id=source_id))
+            entries.append(
+                _entry(
+                    "structure",
+                    source_id,
+                    None,
+                    "named-range",
+                    "reference",
+                    book_id,
+                    target_sheet,
+                    range_text,
+                    target_sheet is not None and range_usable and not _is_unconfirmed_sheet(target_sheet),
+                    f"構造 名前付き範囲 {named_name or '?'} の参照 {raw_range if isinstance(raw_range, str) else '?'}",
+                    detail=named_detail,
+                    source_id=source_id,
+                )
+            )
         if book_id:
             # The overview lists every tab even when a partial result omits
             # some sheets, so it belongs to the inventory either way.
             names.update(overview_names)
             disclosure = document.get("disclosure")
             inventory[book_id] = {
-                "disclosure": disclosure, "book_id": book_id,
-                "real_names": disclosure == "full" or (
-                    disclosure is None
-                    and not _labels_look_masked(book_id, names, named_names)),
-                "sheets": names, "named_ranges": named_names}
+                "disclosure": disclosure,
+                "book_id": book_id,
+                "real_names": disclosure == "full"
+                or (disclosure is None and not _labels_look_masked(book_id, names, named_names)),
+                "sheets": names,
+                "named_ranges": named_names,
+            }
     for ident in _strings(document.get("unfollowed_import_ids")):
-        entries.append(_entry("structure", source_id, None, "IMPORTRANGE", "reference",
-                              ident, None, None, _id_resolved(ident, True), "たどっていないIMPORTRANGE参照先",
-                              detail={"category": "unfollowed"}, source_id=source_id))
+        entries.append(
+            _entry(
+                "structure",
+                source_id,
+                None,
+                "IMPORTRANGE",
+                "reference",
+                ident,
+                None,
+                None,
+                _id_resolved(ident, True),
+                "たどっていないIMPORTRANGE参照先",
+                detail={"category": "unfollowed"},
+                source_id=source_id,
+            )
+        )
     for failed in document.get("failed_imports", []) if isinstance(document.get("failed_imports"), list) else []:
         if not isinstance(failed, dict):
             continue
         ident = failed.get("spreadsheet_id") if isinstance(failed.get("spreadsheet_id"), str) else None
-        entries.append(_entry("structure", source_id, None, "IMPORTRANGE", "reference",
-                              ident, None, None, _id_resolved(ident, True), "取得に失敗したIMPORTRANGE参照先",
-                              detail={"category": "failed"}, source_id=source_id))
-    source = {"kind": "structure", "source_id": source_id, "name": Path(given).name,
-              "disclosure": document.get("disclosure") if isinstance(document.get("disclosure"), str) else None,
-              "extracted_at_utc": document.get("extracted_at_utc") if isinstance(document.get("extracted_at_utc"), str) else None,
-              "spreadsheets": sorted(keys), "unknown_items": report.unknown}
+        entries.append(
+            _entry(
+                "structure",
+                source_id,
+                None,
+                "IMPORTRANGE",
+                "reference",
+                ident,
+                None,
+                None,
+                _id_resolved(ident, True),
+                "取得に失敗したIMPORTRANGE参照先",
+                detail={"category": "failed"},
+                source_id=source_id,
+            )
+        )
+    source = {
+        "kind": "structure",
+        "source_id": source_id,
+        "name": Path(given).name,
+        "disclosure": document.get("disclosure") if isinstance(document.get("disclosure"), str) else None,
+        "extracted_at_utc": document.get("extracted_at_utc")
+        if isinstance(document.get("extracted_at_utc"), str)
+        else None,
+        "spreadsheets": sorted(keys),
+        "unknown_items": report.unknown,
+    }
     return source, entries, inventory, keys
 
 
@@ -805,7 +1056,7 @@ def load_gas_manifest(given, source_id=None):
         raise ValueError("ファイルが大きすぎます．")
     try:
         document = json.loads(path.read_bytes().decode("utf-8-sig"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except OSError, UnicodeDecodeError, json.JSONDecodeError:
         raise ValueError("GAS manifestをJSONとして読めません．") from None
     if not isinstance(document, dict) or document.get("format") != "spsheet-gas-v1":
         raise ValueError("spsheetのGAS manifestではありません．")
@@ -816,8 +1067,11 @@ def load_gas_manifest(given, source_id=None):
         raise ValueError("GAS manifestのファイル数が上限を超えています．")
     digests = {}
     for item in files:
-        if not isinstance(item, dict) or not isinstance(item.get("name"), str) \
-                or not isinstance(item.get("sha256"), str):
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("name"), str)
+            or not isinstance(item.get("sha256"), str)
+        ):
             raise ValueError("GAS manifestのファイル一覧を確認してください．")
         if _COMMIT.fullmatch(item["sha256"]) is None or len(item["sha256"]) != 64:
             raise ValueError("GAS manifestのファイル一覧を確認してください．")
@@ -840,8 +1094,7 @@ def load_gas_manifest(given, source_id=None):
         if target.stat().st_size > gas_mod.gas_redact.LIMIT:
             raise ValueError("共有ファイルが大きすぎます．")
         data = target.read_bytes()
-        if len(data) > gas_mod.gas_redact.LIMIT \
-                or hashlib.sha256(data).hexdigest() != digest:
+        if len(data) > gas_mod.gas_redact.LIMIT or hashlib.sha256(data).hexdigest() != digest:
             raise ValueError("共有ファイルとmanifestが一致しません．")
     entries = []
     for ref in refs:
@@ -859,20 +1112,34 @@ def load_gas_manifest(given, source_id=None):
         # manifest fields, so the claim is kept as separate evidence.
         book_known = _is_real_id(spreadsheet) or redact.is_book_pseudonym(spreadsheet)
         target_known = bool(target) and not _is_unconfirmed_sheet(target)
-        identified = book_known and (
-            target_known if target_kind in ("sheet", "range", "named") else True)
-        entries.append(_entry(
-            "gas", ref["file"], line, api, "reference", spreadsheet, sheet, None,
-            identified,
-            f"GAS {ref['file']}:{line or '?'} {api}", target=target,
-            detail={"target_kind": target_kind,
-                    "manifest_resolved": ref.get("resolved") is True},
-            source_id=source_id))
-    source = {"kind": "gas-manifest", "source_id": source_id, "name": Path(given).name,
-              "format": "spsheet-gas-v1",
-              "binding": document.get("binding") if isinstance(document.get("binding"), str) else None,
-              "spreadsheet": document.get("spreadsheet") if isinstance(document.get("spreadsheet"), str) else None,
-              "files": len(digests), "internal_consistency": "verified"}
+        identified = book_known and (target_known if target_kind in ("sheet", "range", "named") else True)
+        entries.append(
+            _entry(
+                "gas",
+                ref["file"],
+                line,
+                api,
+                "reference",
+                spreadsheet,
+                sheet,
+                None,
+                identified,
+                f"GAS {ref['file']}:{line or '?'} {api}",
+                target=target,
+                detail={"target_kind": target_kind, "manifest_resolved": ref.get("resolved") is True},
+                source_id=source_id,
+            )
+        )
+    source = {
+        "kind": "gas-manifest",
+        "source_id": source_id,
+        "name": Path(given).name,
+        "format": "spsheet-gas-v1",
+        "binding": document.get("binding") if isinstance(document.get("binding"), str) else None,
+        "spreadsheet": document.get("spreadsheet") if isinstance(document.get("spreadsheet"), str) else None,
+        "files": len(digests),
+        "internal_consistency": "verified",
+    }
     return source, entries
 
 
@@ -880,8 +1147,9 @@ def _labels_look_masked(book_id, sheets, named):
     """Whether labels carry the mask's generated keyed shapes (see redact)."""
     if redact.is_keyed_book_pseudonym(book_id):
         return True
-    return any(redact.is_keyed_sheet_pseudonym(name) for name in sheets) \
-        or any(redact.is_keyed_named_range_pseudonym(name) for name in named)
+    return any(redact.is_keyed_sheet_pseudonym(name) for name in sheets) or any(
+        redact.is_keyed_named_range_pseudonym(name) for name in named
+    )
 
 
 def _inventory_real_names(info):
@@ -903,8 +1171,7 @@ def _inventory_real_names(info):
         return True
     if disclosure is not None:
         return False
-    return not _labels_look_masked(info.get("book_id"), info.get("sheets") or set(),
-                                   info.get("named_ranges") or set())
+    return not _labels_look_masked(info.get("book_id"), info.get("sheets") or set(), info.get("named_ranges") or set())
 
 
 def _sheet_missing(inventory, spreadsheet, sheet):
@@ -973,15 +1240,15 @@ class _Proposer:
         # the correspondence, never assert it missing, and never propose a
         # duplicate acquisition for it: report insufficient input instead.
         self.limited_inputs = any(
-            info.get("disclosure") == "limited"
-            or redact.is_book_pseudonym(key)
-            for key, info in inventory.items())
+            info.get("disclosure") == "limited" or redact.is_book_pseudonym(key) for key, info in inventory.items()
+        )
 
     def command_for(self, target, detail_reason=None):
-        text = (f"uv run --locked --no-sync spsheet-read request structure {target}"
-                f" --project \"{self.project or '案件名'}\"")
+        text = (
+            f'uv run --locked --no-sync spsheet-read request structure {target} --project "{self.project or "案件名"}"'
+        )
         if detail_reason:
-            text += f" --request-detail --reason \"{detail_reason}\""
+            text += f' --request-detail --reason "{detail_reason}"'
         return text + " --result-format=json"
 
     def propose(self, kind, target, reason, command, entry):
@@ -994,31 +1261,51 @@ class _Proposer:
                 found["evidence"].append(evidence)
             return
         self.index[key] = len(self.proposals)
-        self.proposals.append({"kind": kind, "target": target, "reason": reason,
-                               "command": command, "evidence_count": 1, "evidence": [evidence]})
+        self.proposals.append(
+            {
+                "kind": kind,
+                "target": target,
+                "reason": reason,
+                "command": command,
+                "evidence_count": 1,
+                "evidence": [evidence],
+            }
+        )
 
     def propose_structure(self, entry, target, reason):
         self.propose("request-structure", target, reason, self.command_for(target), entry)
 
     def propose_missing_sheet(self, entry):
-        self.propose("manual-check", entry["spreadsheet"],
-                     "参照するタブが構造の入力にありません．削除されたタブか別のブックかを人と確認してください．",
-                     None, entry)
+        self.propose(
+            "manual-check",
+            entry["spreadsheet"],
+            "参照するタブが構造の入力にありません．削除されたタブか別のブックかを人と確認してください．",
+            None,
+            entry,
+        )
 
     def propose_book_not_included(self, entry, target, missing_reason):
         if self.limited_inputs:
-            self.propose("manual-check", target,
-                         "シート名や文字を伏せた構造だけでは実IDと照合できないため入力不足です．"
-                         "推測で対応付けず，実IDの構造を入力するか人と確認してください．",
-                         None, entry)
+            self.propose(
+                "manual-check",
+                target,
+                "シート名や文字を伏せた構造だけでは実IDと照合できないため入力不足です．"
+                "推測で対応付けず，実IDの構造を入力するか人と確認してください．",
+                None,
+                entry,
+            )
         else:
             self.propose_structure(entry, target, missing_reason)
 
     def propose_pseudonym_book(self, entry, target):
-        self.propose("manual-check", target,
-                     "シート名や文字を伏せた構造の仮名のブックでは，実IDを特定できません．仮名では取得を依頼できないため，"
-                     "推測で対応付けず，入力不足として実IDの構造を入力するか人と確認してください．",
-                     None, entry)
+        self.propose(
+            "manual-check",
+            target,
+            "シート名や文字を伏せた構造の仮名のブックでは，実IDを特定できません．仮名では取得を依頼できないため，"
+            "推測で対応付けず，入力不足として実IDの構造を入力するか人と確認してください．",
+            None,
+            entry,
+        )
 
     def propose_unconfirmed_sheet(self, entry, reason):
         self.propose("manual-check", entry["spreadsheet"], reason, None, entry)
@@ -1054,97 +1341,134 @@ class _Proposer:
             # A pseudonym book already in the input needs none (its tab
             # is judged by the sheet check when comparable).
             if _is_real_id(spreadsheet) and spreadsheet not in self.structure_keys:
-                self.propose_book_not_included(entry, spreadsheet,
-                                          "Pythonから参照するブックの構造が入力にありません．"
-                                          "必要なら既存の依頼で構造を取得してから依存関係の一覧を作り直してください．")
+                self.propose_book_not_included(
+                    entry,
+                    spreadsheet,
+                    "Pythonから参照するブックの構造が入力にありません．"
+                    "必要なら既存の依頼で構造を取得してから依存関係の一覧を作り直してください．",
+                )
             elif redact.is_book_pseudonym(spreadsheet):
                 if self.pseudonym_info(entry) is None:
                     self.propose_pseudonym_book(entry, spreadsheet)
-                elif check_sheet and _sheet_missing(
-                        self.inventory, spreadsheet, entry["sheet"]):
+                elif check_sheet and _sheet_missing(self.inventory, spreadsheet, entry["sheet"]):
                     self.propose_missing_sheet(entry)
-            elif check_sheet and _sheet_missing(
-                    self.inventory, spreadsheet, entry["sheet"]):
+            elif check_sheet and _sheet_missing(self.inventory, spreadsheet, entry["sheet"]):
                 self.propose_missing_sheet(entry)
+
         if spreadsheet is None:
             if entry["api"] == "open" and detail.get("book_title"):
-                self.propose("manual-check", None,
-                        f"ブックをタイトル「{detail['book_title']}」で開く参照です．"
-                        "タイトルからはIDを特定できないため，推測で対応付けず，"
-                        "対象ブックを人と確認してください．",
-                        None, entry)
+                self.propose(
+                    "manual-check",
+                    None,
+                    f"ブックをタイトル「{detail['book_title']}」で開く参照です．"
+                    "タイトルからはIDを特定できないため，推測で対応付けず，"
+                    "対象ブックを人と確認してください．",
+                    None,
+                    entry,
+                )
             elif creating_sheet:
-                reason = ("新規タブを作成する参照ですが，ブックが特定できていません．"
-                          "作成するタブとブックの出所を人と確認してください．")
+                reason = (
+                    "新規タブを作成する参照ですが，ブックが特定できていません．"
+                    "作成するタブとブックの出所を人と確認してください．"
+                )
                 env_names = detail.get("env_names")
                 if env_names:
                     reason += f"使われている環境変数名: {', '.join(env_names)}．"
                 self.propose("manual-check", None, reason, None, entry)
             else:
-                reason = ("IDが設定や引数から決まり，静的には特定できません．認証情報は読まず，"
-                          "値の出所を人と確認して対象を特定してから依存関係の一覧を作り直してください．")
+                reason = (
+                    "IDが設定や引数から決まり，静的には特定できません．認証情報は読まず，"
+                    "値の出所を人と確認して対象を特定してから依存関係の一覧を作り直してください．"
+                )
                 env_names = detail.get("env_names")
                 if env_names:
                     reason += f"使われている環境変数名: {', '.join(env_names)}．"
                 self.propose("manual-check", None, reason, None, entry)
         elif detail.get("invalid_id"):
-            self.propose("manual-check", spreadsheet,
-                    "IDの形式を確認できません．短い文字列や仮名を実IDとして扱わず，"
-                    "値の出所を人と確認してください．",
-                    None, entry)
+            self.propose(
+                "manual-check",
+                spreadsheet,
+                "IDの形式を確認できません．短い文字列や仮名を実IDとして扱わず，値の出所を人と確認してください．",
+                None,
+                entry,
+            )
         elif creating_sheet:
             # add_worksheet/insert_sheet create the tab, so its absence
             # from a structure input is expected, not a missing tab.
-            self.propose("manual-check", spreadsheet,
-                    f"{entry['api']}で新規タブを作成する参照です．既存タブの欠落ではないため，"
-                    "作成するタブを人と確認してください．",
-                    None, entry)
+            self.propose(
+                "manual-check",
+                spreadsheet,
+                f"{entry['api']}で新規タブを作成する参照です．既存タブの欠落ではないため，"
+                "作成するタブを人と確認してください．",
+                None,
+                entry,
+            )
             propose_book_inclusion(check_sheet=False)
         elif created_sheet:
             # A reference to a tab created just before (created_sheet)
             # likewise targets a tab no structure input can hold yet.
-            self.propose("manual-check", spreadsheet,
-                    f"{entry['api']}で作成したタブへの参照です．既存タブの欠落ではないため，"
-                    "作成したタブを人と確認してください．",
-                    None, entry)
+            self.propose(
+                "manual-check",
+                spreadsheet,
+                f"{entry['api']}で作成したタブへの参照です．既存タブの欠落ではないため，"
+                "作成したタブを人と確認してください．",
+                None,
+                entry,
+            )
             propose_book_inclusion(check_sheet=False)
         else:
             # A keyed pseudonym book (and tab) already matched in the
             # input is identified: the generic unresolved reason and the
             # pseudonym proposal do not apply. A matched book whose tab
             # is absent gets the missing-tab proposal instead.
-            pseudonym_matched = redact.is_book_pseudonym(spreadsheet) \
-                and self.pseudonym_info(entry) is not None \
-                and not _sheet_missing(self.inventory, spreadsheet, entry["sheet"]) \
-                and (entry["sheet"] is not None
-                     or entry["api"] in ("open_by_key", "open_by_id", "open_by_url",
-                                         "openById", "openByUrl", "open", "create"))
-            pseudonym_sheet_missing = redact.is_book_pseudonym(spreadsheet) \
-                and _sheet_missing(self.inventory, spreadsheet, entry["sheet"])
-            if not entry["resolved"] and not pseudonym_matched \
-                    and not pseudonym_sheet_missing:
+            pseudonym_matched = (
+                redact.is_book_pseudonym(spreadsheet)
+                and self.pseudonym_info(entry) is not None
+                and not _sheet_missing(self.inventory, spreadsheet, entry["sheet"])
+                and (
+                    entry["sheet"] is not None
+                    or entry["api"]
+                    in ("open_by_key", "open_by_id", "open_by_url", "openById", "openByUrl", "open", "create")
+                )
+            )
+            pseudonym_sheet_missing = redact.is_book_pseudonym(spreadsheet) and _sheet_missing(
+                self.inventory, spreadsheet, entry["sheet"]
+            )
+            if not entry["resolved"] and not pseudonym_matched and not pseudonym_sheet_missing:
                 if entry["api"] == "get_worksheet":
-                    reason = ("タブをインデックスで選択する参照です．依存関係の一覧ではタブ名を"
-                              "特定できないため，そのインデックスがどのタブか人と確認してください．")
+                    reason = (
+                        "タブをインデックスで選択する参照です．依存関係の一覧ではタブ名を"
+                        "特定できないため，そのインデックスがどのタブか人と確認してください．"
+                    )
                 elif entry["api"] == "get_worksheet_by_id":
-                    reason = ("タブをタブIDで選択する参照です．依存関係の一覧ではタブ名を"
-                              "特定できないため，そのタブIDがどのタブか人と確認してください．")
-                elif entry["api"] in ("batchGet", "batch_get", "batchClear",
-                                      "batchUpdate", "batch_update") \
-                        or (entry["sheet"] is not None and entry["range"] is None) \
-                        or (entry["sheet"] is None and entry["range"] is None
-                            and entry["api"] in ("get", "update", "append", "clear")):
+                    reason = (
+                        "タブをタブIDで選択する参照です．依存関係の一覧ではタブ名を"
+                        "特定できないため，そのタブIDがどのタブか人と確認してください．"
+                    )
+                elif (
+                    entry["api"] in ("batchGet", "batch_get", "batchClear", "batchUpdate", "batch_update")
+                    or (entry["sheet"] is not None and entry["range"] is None)
+                    or (
+                        entry["sheet"] is None
+                        and entry["range"] is None
+                        and entry["api"] in ("get", "update", "append", "clear")
+                    )
+                ):
                     # values()/spreadsheets() API calls carry no tab, so a
                     # dynamic range leaves sheet and range both None; a
                     # worksheet call with a dynamic tab but a literal
                     # range keeps that range and stays a tab reason.
                     # Worksheet-only names (append_row, update_cell, ...)
                     # are excluded so their dynamic tabs keep the tab reason.
-                    reason = ("ブックは特定できましたが，範囲が動的に決まるため参照先の範囲を"
-                              "特定できていません．範囲の出所を人と確認してください．")
+                    reason = (
+                        "ブックは特定できましたが，範囲が動的に決まるため参照先の範囲を"
+                        "特定できていません．範囲の出所を人と確認してください．"
+                    )
                 else:
-                    reason = ("ブックは特定できましたが，タブ名が動的に決まるため参照先のタブを"
-                              "特定できていません．タブ名の出所を人と確認してください．")
+                    reason = (
+                        "ブックは特定できましたが，タブ名が動的に決まるため参照先のタブを"
+                        "特定できていません．タブ名の出所を人と確認してください．"
+                    )
                 self.propose("manual-check", spreadsheet, reason, None, entry)
             propose_book_inclusion()
 
@@ -1153,48 +1477,72 @@ class _Proposer:
         detail = entry.get("detail") or {}
         target_kind = detail.get("target_kind")
         if entry["api"] == "insertSheet":
-            self.propose("manual-check", spreadsheet,
-                    "新規タブを作成するinsertSheetの参照です．既存タブの欠落ではないため，"
-                    "作成するタブを人と確認してください．",
-                    None, entry)
-        elif target_kind == "named" and _named_missing(
-                self.inventory, spreadsheet, entry.get("target")):
-            self.propose("manual-check", spreadsheet,
-                    "参照する名前付き範囲が構造の入力にありません．削除された名前か別のブックかを人と確認してください．",
-                    None, entry)
-        elif target_kind in ("sheet", "range") \
-                and _sheet_missing(self.inventory, spreadsheet, entry["sheet"]):
+            self.propose(
+                "manual-check",
+                spreadsheet,
+                "新規タブを作成するinsertSheetの参照です．既存タブの欠落ではないため，"
+                "作成するタブを人と確認してください．",
+                None,
+                entry,
+            )
+        elif target_kind == "named" and _named_missing(self.inventory, spreadsheet, entry.get("target")):
+            self.propose(
+                "manual-check",
+                spreadsheet,
+                "参照する名前付き範囲が構造の入力にありません．削除された名前か別のブックかを人と確認してください．",
+                None,
+                entry,
+            )
+        elif target_kind in ("sheet", "range") and _sheet_missing(self.inventory, spreadsheet, entry["sheet"]):
             self.propose_missing_sheet(entry)
         elif not entry["resolved"]:
             if target_kind == "file" and entry["api"] in ("getFileById", "getFolderById"):
-                self.propose("manual-check", spreadsheet,
-                        "Driveファイルへの参照です．スプレッドシートのタブとは同一視せず，"
-                        "対象ファイルを人と確認してください．",
-                        None, entry)
+                self.propose(
+                    "manual-check",
+                    spreadsheet,
+                    "Driveファイルへの参照です．スプレッドシートのタブとは同一視せず，"
+                    "対象ファイルを人と確認してください．",
+                    None,
+                    entry,
+                )
             elif target_kind == "named":
-                self.propose("manual-check", spreadsheet,
-                        "GASの名前付き範囲の参照先が特定できていません．同名のタブと同一視せず，"
-                        "バインド先と定数の定義を人と確認してください．",
-                        None, entry)
-            elif target_kind in ("sheet", "range") \
-                    and _is_unconfirmed_sheet(entry.get("target")):
-                self.propose("manual-check", spreadsheet,
-                        "GASのタブ名がmanifestでは未確認の表記になっています．同名のタブと同一視せず，"
-                        "バインド先と定数の定義を人と確認してください．",
-                        None, entry)
+                self.propose(
+                    "manual-check",
+                    spreadsheet,
+                    "GASの名前付き範囲の参照先が特定できていません．同名のタブと同一視せず，"
+                    "バインド先と定数の定義を人と確認してください．",
+                    None,
+                    entry,
+                )
+            elif target_kind in ("sheet", "range") and _is_unconfirmed_sheet(entry.get("target")):
+                self.propose(
+                    "manual-check",
+                    spreadsheet,
+                    "GASのタブ名がmanifestでは未確認の表記になっています．同名のタブと同一視せず，"
+                    "バインド先と定数の定義を人と確認してください．",
+                    None,
+                    entry,
+                )
             else:
-                self.propose("manual-check", spreadsheet,
-                        "GASの参照先が特定できていません．同名のタブと同一視せず，"
-                        "バインド先と定数の定義を人と確認してください．",
-                        None, entry)
+                self.propose(
+                    "manual-check",
+                    spreadsheet,
+                    "GASの参照先が特定できていません．同名のタブと同一視せず，"
+                    "バインド先と定数の定義を人と確認してください．",
+                    None,
+                    entry,
+                )
         # Book inclusion is independent of the checks above: insertSheet
         # and unresolved targets on a known real book still need their
         # book proposal when no structure for it was input. A pseudonym
         # book already in the input (its target judged above) needs none.
         if _is_real_id(spreadsheet) and spreadsheet not in self.structure_keys:
-            self.propose_book_not_included(entry, spreadsheet,
-                                      "GASから参照するブックの構造が入力にありません．"
-                                      "必要なら既存の依頼で構造を取得してから依存関係の一覧を作り直してください．")
+            self.propose_book_not_included(
+                entry,
+                spreadsheet,
+                "GASから参照するブックの構造が入力にありません．"
+                "必要なら既存の依頼で構造を取得してから依存関係の一覧を作り直してください．",
+            )
         elif redact.is_book_pseudonym(spreadsheet) and self.pseudonym_info(entry) is None:
             self.propose_pseudonym_book(entry, spreadsheet)
 
@@ -1205,46 +1553,74 @@ class _Proposer:
         if category == "formula-issue":
             if detail.get("unparsed"):
                 if _is_real_id(spreadsheet):
-                    self.propose("request-structure-detail", spreadsheet,
-                            "解析できなかった数式があります．必要なら今回だけシート名や文字も共有するよう依頼し，依存関係の一覧を作り直してください．",
-                            self.command_for(spreadsheet, "依存関係の一覧で解析できなかった数式を確認するため"),
-                            entry)
+                    self.propose(
+                        "request-structure-detail",
+                        spreadsheet,
+                        "解析できなかった数式があります．必要なら今回だけシート名や文字も共有するよう依頼し，依存関係の一覧を作り直してください．",
+                        self.command_for(spreadsheet, "依存関係の一覧で解析できなかった数式を確認するため"),
+                        entry,
+                    )
                 else:
-                    self.propose("manual-check", spreadsheet,
-                            "解析できなかった数式があります．対象範囲を特定できていないため，"
-                            "シート名や文字も共有するかどうかも含めて人と確認してください．", None, entry)
+                    self.propose(
+                        "manual-check",
+                        spreadsheet,
+                        "解析できなかった数式があります．対象範囲を特定できていないため，"
+                        "シート名や文字も共有するかどうかも含めて人と確認してください．",
+                        None,
+                        entry,
+                    )
             elif detail.get("resolution") == "Ambiguous":
-                self.propose("manual-check", spreadsheet,
-                        "参照先が複数候補で確定できないセルがあります．候補を同一視せず，"
-                        "対象セルと警告を人と確認してください．", None, entry)
+                self.propose(
+                    "manual-check",
+                    spreadsheet,
+                    "参照先が複数候補で確定できないセルがあります．候補を同一視せず，"
+                    "対象セルと警告を人と確認してください．",
+                    None,
+                    entry,
+                )
             else:
-                self.propose("manual-check", spreadsheet,
-                        "参照先を特定できない数式があります．対象セルと警告を人と確認してください．",
-                        None, entry)
+                self.propose(
+                    "manual-check",
+                    spreadsheet,
+                    "参照先を特定できない数式があります．対象セルと警告を人と確認してください．",
+                    None,
+                    entry,
+                )
         elif category == "dynamic":
-            self.propose("manual-check", spreadsheet,
-                    "動的参照があります．値を確かめる必要がある場合だけ，対象範囲を決めて既存の依頼でAIに渡してください．",
-                    None, entry)
+            self.propose(
+                "manual-check",
+                spreadsheet,
+                "動的参照があります．値を確かめる必要がある場合だけ，対象範囲を決めて既存の依頼でAIに渡してください．",
+                None,
+                entry,
+            )
         elif category in {"reference", "setting"}:
             if _is_unconfirmed_sheet(entry["sheet"]):
-                self.propose_unconfirmed_sheet(entry,
-                                          "参照先のタブを特定できません（sheet_refなど）．元の資料と対象タブを人と確認してください．")
+                self.propose_unconfirmed_sheet(
+                    entry, "参照先のタブを特定できません（sheet_refなど）．元の資料と対象タブを人と確認してください．"
+                )
             elif _sheet_missing(self.inventory, spreadsheet, entry["sheet"]):
                 self.propose_missing_sheet(entry)
         elif category == "named-range":
             if entry["sheet"] is None or _is_unconfirmed_sheet(entry["sheet"]):
-                self.propose_unconfirmed_sheet(entry,
-                                          "名前付き範囲の参照先タブを特定できません．元の構造を確認してください．")
+                self.propose_unconfirmed_sheet(
+                    entry, "名前付き範囲の参照先タブを特定できません．元の構造を確認してください．"
+                )
             elif _sheet_missing(self.inventory, spreadsheet, entry["sheet"]):
                 self.propose_missing_sheet(entry)
         elif category == "pivot":
             if detail.get("unsupported") or entry["sheet"] is None:
-                self.propose("manual-check", spreadsheet,
-                        "ピボットテーブルの元範囲を特定できません．元の構造とピボット位置を人と確認してください．",
-                        None, entry)
+                self.propose(
+                    "manual-check",
+                    spreadsheet,
+                    "ピボットテーブルの元範囲を特定できません．元の構造とピボット位置を人と確認してください．",
+                    None,
+                    entry,
+                )
             elif _is_unconfirmed_sheet(entry["sheet"]):
-                self.propose_unconfirmed_sheet(entry,
-                                          "ピボットの元範囲のタブを特定できません．元の構造を確認してください．")
+                self.propose_unconfirmed_sheet(
+                    entry, "ピボットの元範囲のタブを特定できません．元の構造を確認してください．"
+                )
             elif _sheet_missing(self.inventory, spreadsheet, entry["sheet"]):
                 self.propose_missing_sheet(entry)
         elif category in {"import", "setting-import", "unfollowed", "failed"}:
@@ -1254,18 +1630,29 @@ class _Proposer:
                 if self.pseudonym_info(entry) is None:
                     self.propose_pseudonym_book(entry, spreadsheet)
             elif _is_real_id(spreadsheet) and spreadsheet not in self.structure_keys:
-                reason = ("取得に失敗した参照先です．再取得の可否を人と確認してください．"
-                          if category == "failed" else
-                          "参照先のブックの構造が入力にありません．必要なら既存の依頼で構造を取得してください．")
+                reason = (
+                    "取得に失敗した参照先です．再取得の可否を人と確認してください．"
+                    if category == "failed"
+                    else "参照先のブックの構造が入力にありません．必要なら既存の依頼で構造を取得してください．"
+                )
                 self.propose_book_not_included(entry, spreadsheet, reason)
             elif not entry["resolved"]:
-                self.propose("manual-check", spreadsheet,
-                        "参照先のブックを特定できていません．仮名や伏せ字では依頼できないため，"
-                        "対象を人と確認してください．", None, entry)
+                self.propose(
+                    "manual-check",
+                    spreadsheet,
+                    "参照先のブックを特定できていません．仮名や伏せ字では依頼できないため，"
+                    "対象を人と確認してください．",
+                    None,
+                    entry,
+                )
         elif category == "setting-issue":
-            self.propose("manual-check", spreadsheet,
-                    "設定内の式の参照を確認できません．対象の設定と警告を人と確認してください．",
-                    None, entry)
+            self.propose(
+                "manual-check",
+                spreadsheet,
+                "設定内の式の参照を確認できません．対象の設定と警告を人と確認してください．",
+                None,
+                entry,
+            )
 
 
 def _proposals(entries, structure_keys, inventory, project):
@@ -1279,9 +1666,11 @@ def build_ledger(sources, entries, structure_keys, inventory, project):
         "generated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "project": project,
         "sources": sources,
-        "summary": {"dependencies": len(entries),
-                    "unresolved": sum(1 for entry in entries if not entry["resolved"]),
-                    "proposals": len(proposals)},
+        "summary": {
+            "dependencies": len(entries),
+            "unresolved": sum(1 for entry in entries if not entry["resolved"]),
+            "proposals": len(proposals),
+        },
         "dependencies": entries,
         "proposals": proposals,
         "limits": LIMITS,
@@ -1293,15 +1682,20 @@ def main(argv=None, prog=None) -> int:
     parser = argparse.ArgumentParser(
         prog=prog,
         description="指定したPythonリポジトリ・構造JSON・GAS manifestから依存関係の一覧をまとめます．"
-                    "Googleには接続せずPythonは実行しません．提案は実行せず，取得は既存の依頼で行います．")
-    parser.add_argument("--python-repo", action="append", default=[], metavar="PATH",
-                        help="信頼するローカルGitクローン．HEADの追跡.pyだけを静的解析（複数可）")
-    parser.add_argument("--structure", action="append", default=[], metavar="PATH",
-                        help="共有済み構造JSON（複数可）")
-    parser.add_argument("--gas-manifest", action="append", default=[], metavar="PATH",
-                        help="照合済み共有GASのmanifest.json（複数可）")
-    parser.add_argument("--project", metavar="案件名",
-                        help="提案コマンドに使う案件名．案件の記録は読みません")
+        "Googleには接続せずPythonは実行しません．提案は実行せず，取得は既存の依頼で行います．",
+    )
+    parser.add_argument(
+        "--python-repo",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="信頼するローカルGitクローン．HEADの追跡.pyだけを静的解析（複数可）",
+    )
+    parser.add_argument("--structure", action="append", default=[], metavar="PATH", help="共有済み構造JSON（複数可）")
+    parser.add_argument(
+        "--gas-manifest", action="append", default=[], metavar="PATH", help="照合済み共有GASのmanifest.json（複数可）"
+    )
+    parser.add_argument("--project", metavar="案件名", help="提案コマンドに使う案件名．案件の記録は読みません")
     parser.add_argument("-o", "--output", metavar="PATH", help="保存先（新規ファイルだけ）．省略時は標準出力")
     args = parser.parse_args(argv)
     if not (args.python_repo or args.structure or args.gas_manifest):
@@ -1319,8 +1713,10 @@ def main(argv=None, prog=None) -> int:
         # folders behind when a later input error aborts the build.
         output_path = Path(args.output)
         if output_path.is_symlink() or output_path.exists():
-            print("依存関係の一覧を作成できません: 保存先は既存のファイルです．新しい名前を指定してください．",
-                  file=sys.stderr)
+            print(
+                "依存関係の一覧を作成できません: 保存先は既存のファイルです．新しい名前を指定してください．",
+                file=sys.stderr,
+            )
             return 2
         if not output_path.parent.is_dir():
             print("依存関係の一覧を作成できません: 保存先を作成できませんでした．", file=sys.stderr)
@@ -1356,14 +1752,18 @@ def main(argv=None, prog=None) -> int:
             try:
                 projects.write_new(Path(args.output), text.encode("utf-8"))
             except FileExistsError:
-                print("依存関係の一覧を作成できません: 保存先は既存のファイルです．新しい名前を指定してください．",
-                      file=sys.stderr)
+                print(
+                    "依存関係の一覧を作成できません: 保存先は既存のファイルです．新しい名前を指定してください．",
+                    file=sys.stderr,
+                )
                 return 2
             except OSError:
                 print("依存関係の一覧を作成できません: 保存先を作成できませんでした．", file=sys.stderr)
                 return 2
-            print(f"依存関係 {ledger['summary']['dependencies']} 件，"
-                  f"提案 {ledger['summary']['proposals']} 件を保存しました．")
+            print(
+                f"依存関係 {ledger['summary']['dependencies']} 件，"
+                f"提案 {ledger['summary']['proposals']} 件を保存しました．"
+            )
         else:
             sys.stdout.write(text)
     except ValueError as exc:

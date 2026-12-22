@@ -1,4 +1,5 @@
 """Interactive permission choices attached to a reviewed write."""
+
 import tkinter as tk
 from tkinter import ttk
 
@@ -14,18 +15,28 @@ def permission_options(frame, plan, reviewed, store, *, on_choice=None):
     actions, manual = store.required(plan)
     pending = {}
     option = tk.StringVar(panel, value="once")
-    ttk.Radiobutton(panel, variable=option, value="once",
-                    text="今回のみ（現在の許可設定を変更しない）").pack(anchor="w")
-    if len(actions) == 1 and not manual and actions <= {"create", "managed"} and not (
-            reviewed.batch is not None and (reviewed.batch.rich or reviewed.batch.overwrites or reviewed.batch.formulas)):
+    ttk.Radiobutton(panel, variable=option, value="once", text="今回のみ（現在の許可設定を変更しない）").pack(
+        anchor="w"
+    )
+    if (
+        len(actions) == 1
+        and not manual
+        and actions <= {"create", "managed"}
+        and not (
+            reviewed.batch is not None and (reviewed.batch.rich or reviewed.batch.overwrites or reviewed.batch.formulas)
+        )
+    ):
         action = next(iter(actions))
-        ttk.Radiobutton(panel, variable=option, value="always",
-                        text=f"このスプレッドシート全体で「{ACTIONS[action]}」を常に許可する（無期限）").pack(anchor="w", pady=(3, 0))
+        ttk.Radiobutton(
+            panel,
+            variable=option,
+            value="always",
+            text=f"このスプレッドシート全体で「{ACTIONS[action]}」を常に許可する（無期限）",
+        ).pack(anchor="w", pady=(3, 0))
 
     def edit():
         nonlocal pending
-        pending = edit_permissions(panel, book, {}, future=True, store=store,
-                                   title=reviewed.title if reviewed else "")
+        pending = edit_permissions(panel, book, {}, future=True, store=store, title=reviewed.title if reviewed else "")
         option.set("custom" if pending else "once")
         custom.configure(text="設定した詳細を適用の成功後に保存する" if pending else "詳細を設定する…")
 
@@ -34,12 +45,22 @@ def permission_options(frame, plan, reviewed, store, *, on_choice=None):
     ui.tooltip(custom, "選択すると詳細な許可設定を開きます．キャンセルすると「今回のみ」に戻ります．")
 
     if on_choice:
+
         def changed(*_):
             mode = option.get()
-            detail = sum(len(value) if isinstance(value, dict) else 1
-                         for key, value in pending.items() if key != "base") if pending else 0
-            on_choice(f"{ACTIONS[action]}を無期限で許可" if mode == "always"
-                      else f"詳細設定 {detail} 件" if mode == "custom" and pending else "")
+            detail = (
+                sum(len(value) if isinstance(value, dict) else 1 for key, value in pending.items() if key != "base")
+                if pending
+                else 0
+            )
+            on_choice(
+                f"{ACTIONS[action]}を無期限で許可"
+                if mode == "always"
+                else f"詳細設定 {detail} 件"
+                if mode == "custom" and pending
+                else ""
+            )
+
         option.trace_add("write", changed)
 
     def _disable(widget):
@@ -56,4 +77,5 @@ def permission_options(frame, plan, reviewed, store, *, on_choice=None):
         if choice == "always":
             return {"rules": {action: ("許可", 0)}}
         return pending if choice == "custom" else {}
+
     return collect

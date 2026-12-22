@@ -46,24 +46,79 @@ CATEGORIES = (
     ("id", "スプレッドシートID"),
     ("other", "未分類の文字列（入力規則・書式の中）"),
 )
-KNOWN_TOP = {"format_version", "extracted_at_utc", "spreadsheets", "unfollowed_import_ids", "failed_imports",
-             "reviewed_cells", "reviewed_cells_meta"}
-KNOWN_SPREADSHEET = {"spreadsheet_id", "title", "overview", "named_ranges", "sheets", "headers",
-                     "locale", "time_zone", "auto_recalc", "default_format", "theme"}
+KNOWN_TOP = {
+    "format_version",
+    "extracted_at_utc",
+    "spreadsheets",
+    "unfollowed_import_ids",
+    "failed_imports",
+    "reviewed_cells",
+    "reviewed_cells_meta",
+}
+KNOWN_SPREADSHEET = {
+    "spreadsheet_id",
+    "title",
+    "overview",
+    "named_ranges",
+    "sheets",
+    "headers",
+    "locale",
+    "time_zone",
+    "auto_recalc",
+    "default_format",
+    "theme",
+}
 KNOWN_SHEET = {
-    "charts", "banded_ranges",
-    "name", "sheet_id", "type", "hidden", "rows", "cols", "frozen_rows", "frozen_cols", "extra_properties",
-    "right_to_left", "tab_color", "hide_gridlines",
-    "pivot_tables", "cell_formats", "conditional_formats", "data_validations", "dependencies", "dynamic_references",
-    "formulas", "formula_analysis_issues", "errors", "setting_dependencies", "grid_extraction", "format_ranges",
-    "merges", "protected_ranges", "basic_filter", "filter_views", "tables",
-    "row_groups", "column_groups", "row_metadata", "column_metadata",
+    "charts",
+    "banded_ranges",
+    "name",
+    "sheet_id",
+    "type",
+    "hidden",
+    "rows",
+    "cols",
+    "frozen_rows",
+    "frozen_cols",
+    "extra_properties",
+    "right_to_left",
+    "tab_color",
+    "hide_gridlines",
+    "pivot_tables",
+    "cell_formats",
+    "conditional_formats",
+    "data_validations",
+    "dependencies",
+    "dynamic_references",
+    "formulas",
+    "formula_analysis_issues",
+    "errors",
+    "setting_dependencies",
+    "grid_extraction",
+    "format_ranges",
+    "merges",
+    "protected_ranges",
+    "basic_filter",
+    "filter_views",
+    "tables",
+    "row_groups",
+    "column_groups",
+    "row_metadata",
+    "column_metadata",
 }
 RULE_NON_TEXT = {"ranges", "type", "strict", "dropdown"}
 # Keys an item of each list may have. Validations and conditional formats are free-form, but their text is always listed.
 KNOWN_ITEM_KEYS = {
-    "charts": {"chart_id", "title", "subtitle", "kind", "legend_position", "domain_axis_titles",
-               "series_axis_titles", "sources", "anchor"},
+    "charts": {
+        "chart_id",
+        "title",
+        "subtitle",
+        "kind",
+        "legend_position",
+        "domain_axis_titles",
+        "series_axis_titles",
+        "sources",
+        "anchor",
+    },
     "banded_ranges": {"banded_range_id", "range", "row_properties", "column_properties"},
     "formulas": {"formula", "count", "ranges"},
     "errors": {"type", "count", "ranges", "ranges_omitted", "by_column"},
@@ -71,15 +126,40 @@ KNOWN_ITEM_KEYS = {
     "formula_analysis_issues": {"cell", "unparsed", "warnings", "resolution", "classification"},
     "setting_dependencies": {"location", "dependencies"},
 }
-KNOWN_BANDING_KEYS = {part + suffix for part in ("headerColor", "firstBandColor", "secondBandColor", "footerColor")
-                      for suffix in ("", "Style")}
+KNOWN_BANDING_KEYS = {
+    part + suffix
+    for part in ("headerColor", "firstBandColor", "secondBandColor", "footerColor")
+    for suffix in ("", "Style")
+}
 KNOWN_NAMED_RANGE_KEYS = {"namedRangeId", "name", "range"}
 # Sections of a sheet that must be lists (the first group is checked item by item through KNOWN_ITEM_KEYS).
-LIST_SECTIONS = ("cell_formats", "data_validations", "conditional_formats", "dynamic_references",
-                 "merges", "protected_ranges", "filter_views", "tables", "row_groups", "column_groups")
-KNOWN_OVERVIEW_KEYS = {"sheet", "sheet_id", "rows", "cols", "formula_groups", "formula_cells", "error_cells",
-                       "refers_to", "imports", "dynamic_cells", "unparsed_cells",
-                       "unresolved_cells", "ambiguous_cells"}
+LIST_SECTIONS = (
+    "cell_formats",
+    "data_validations",
+    "conditional_formats",
+    "dynamic_references",
+    "merges",
+    "protected_ranges",
+    "filter_views",
+    "tables",
+    "row_groups",
+    "column_groups",
+)
+KNOWN_OVERVIEW_KEYS = {
+    "sheet",
+    "sheet_id",
+    "rows",
+    "cols",
+    "formula_groups",
+    "formula_cells",
+    "error_cells",
+    "refers_to",
+    "imports",
+    "dynamic_cells",
+    "unparsed_cells",
+    "unresolved_cells",
+    "ambiguous_cells",
+}
 ENUM_LIKE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 FLAGS = (
     ("メール", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
@@ -169,8 +249,15 @@ def _text_values(node, key=None):
 
 
 # Where each kind of author's text in a formula is listed; literals go to the caller's category.
-FORMULA_ROLES = {"sheet": "sheet", "table": "formula_name", "variable": "formula_name", "function": "formula_name",
-                 "name": "formula_name", "column": "formula_label", "attribute": "formula_label"}
+FORMULA_ROLES = {
+    "sheet": "sheet",
+    "table": "formula_name",
+    "variable": "formula_name",
+    "function": "formula_name",
+    "name": "formula_name",
+    "column": "formula_label",
+    "attribute": "formula_label",
+}
 
 
 def _add_formula(report: Report, text: str, where: str, count: int, literal: str, unparsed: str) -> None:
@@ -243,8 +330,10 @@ def collect(document, *, unknown_only: bool = False) -> Report:
         raise ValueError("構造出力のJSONではない")
     if document.get("format_version") != compact.FORMAT_VERSION:
         raise ValueError("構造出力の形式に対応していません．format_version が 2 のファイルを指定してください．")
-    report = Report(extracted_at=document.get("extracted_at_utc") if isinstance(document.get("extracted_at_utc"), str) else None,
-                    unknown_only=unknown_only)
+    report = Report(
+        extracted_at=document.get("extracted_at_utc") if isinstance(document.get("extracted_at_utc"), str) else None,
+        unknown_only=unknown_only,
+    )
     for key in document:
         if key == "disclosure" and document[key] in ("limited", "full"):
             continue
@@ -303,7 +392,7 @@ def collect(document, *, unknown_only: bool = False) -> Report:
                 for item in _list(report, sheet, section):
                     if not isinstance(item, dict):
                         report.note_unknown(f"シートの {section} の要素が辞書ではない")
-                    for key in (item.keys() - allowed if isinstance(item, dict) else ()):
+                    for key in item.keys() - allowed if isinstance(item, dict) else ():
                         report.note_unknown(f"シートの {section} の項目 {key}")
             _add_text(report, "sheet", sheet, "name")
             title = sheet.get("name") if isinstance(sheet.get("name"), str) else ""
@@ -363,7 +452,9 @@ def collect(document, *, unknown_only: bool = False) -> Report:
                 if isinstance(tbl, dict):
                     if isinstance(tbl.get("name"), str) and tbl["name"]:
                         report.add("formula_name", tbl["name"], f"{title} の表 #{index}")
-                    for col in tbl.get("column_properties", []) if isinstance(tbl.get("column_properties"), list) else []:
+                    for col in (
+                        tbl.get("column_properties", []) if isinstance(tbl.get("column_properties"), list) else []
+                    ):
                         if isinstance(col, dict) and isinstance(col.get("column_name"), str) and col["column_name"]:
                             report.add("formula_label", col["column_name"], f"{title} の表 #{index}")
 
@@ -389,12 +480,16 @@ def _locations(entry: Entry) -> str:
     return shown + (f" ほか{more}" if more > 0 else "")
 
 
-def render(report: Report, limit: int = 40, show_all: bool = False, source: str | None = None, size: int | None = None) -> str:
+def render(
+    report: Report, limit: int = 40, show_all: bool = False, source: str | None = None, size: int | None = None
+) -> str:
     lines = ["=== AIへ渡す前の確認用サマリ ==="]
     if source:
         lines.append(f"ファイル: {source}" + (f"（{size / 1024:.0f} KB）" if size is not None else ""))
-    lines.append(f"スプレッドシート {report.spreadsheets} 件，シート {report.sheets} 枚，数式パターン {report.formulas} 件"
-                 + (f"，取得 {report.extracted_at}" if report.extracted_at else ""))
+    lines.append(
+        f"スプレッドシート {report.spreadsheets} 件，シート {report.sheets} 枚，数式パターン {report.formulas} 件"
+        + (f"，取得 {report.extracted_at}" if report.extracted_at else "")
+    )
     lines.append("このJSONに含まれる，シート由来の文字列を，出どころ別に並べる．数値・セル参照は構造なので載せない．")
     lines.append("")
 
@@ -428,7 +523,9 @@ def render(report: Report, limit: int = 40, show_all: bool = False, source: str 
     if flagged:
         lines.append(f"--- ⚠ 個人情報の可能性がある値（{len(flagged)} 件）---")
         for label, text, found, entry in flagged[: None if show_all else limit]:
-            lines.append(f"  ⚠ [{label}] {_quote(text, None if show_all else 70)}  （{'・'.join(found)}）  {_locations(entry)}")
+            lines.append(
+                f"  ⚠ [{label}] {_quote(text, None if show_all else 70)}  （{'・'.join(found)}）  {_locations(entry)}"
+            )
         if not show_all and len(flagged) > limit:
             lines.append(f"  …ほか {len(flagged) - limit} 件（--all で全件）")
         lines.append("")
@@ -450,7 +547,11 @@ def render(report: Report, limit: int = 40, show_all: bool = False, source: str 
     if report.reviewed:
         lines.append(f"--- 承認済みセル値（{len(report.reviewed)} 件．人が選んで保存したもの）---")
         for item in report.reviewed[: None if show_all else limit]:
-            value = _quote(str(item.get("value")), None if show_all else 60) if item.get("value_type") == "string" else str(item.get("value"))
+            value = (
+                _quote(str(item.get("value")), None if show_all else 60)
+                if item.get("value_type") == "string"
+                else str(item.get("value"))
+            )
             kind = VALUE_TYPES.get(item.get("value_type"), item.get("value_type"))
             lines.append(f"  {item.get('sheet')}!{item.get('cell')}  {kind}  {value}")
         if not show_all and len(report.reviewed) > limit:
@@ -476,7 +577,9 @@ def load(path: Path) -> dict:
     except OSError as exc:
         raise ValueError(f"ファイルを開けない（{type(exc).__name__}）") from exc
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        raise ValueError("UTF-16のファイルである．Windows PowerShell 5.1のリダイレクトで作ると起きる．`structure -o` で作り直す")
+        raise ValueError(
+            "UTF-16のファイルである．Windows PowerShell 5.1のリダイレクトで作ると起きる．`structure -o` で作り直す"
+        )
     try:
         return json.loads(raw.decode("utf-8-sig"))
     except (UnicodeError, json.JSONDecodeError) as exc:
@@ -486,7 +589,8 @@ def load(path: Path) -> dict:
 def main(argv=None, prog=None) -> int:
     utf8_stdio(stderr=False)
     parser = argparse.ArgumentParser(
-        prog=prog, description="構造JSONをAIに渡す前に，含まれるシート由来の文字列と承認済みセル値を一覧にします．")
+        prog=prog, description="構造JSONをAIに渡す前に，含まれるシート由来の文字列と承認済みセル値を一覧にします．"
+    )
     parser.add_argument("path", help="構造JSON（承認済みセルを含んでもよい）")
     parser.add_argument("--limit", type=int, default=40, help="区分ごとの表示件数（既定 40）")
     parser.add_argument("--all", action="store_true", help="全件を表示")

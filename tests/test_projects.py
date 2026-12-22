@@ -24,8 +24,7 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(run_cli("project", "init", self.name)[0], 0)
 
     def test_init_and_notes_preserve_existing_work(self):
-        self.assertEqual({p.name for p in self.root.iterdir()},
-                         {"PROJECT.md", "notes", "data", "reviewed", "changes"})
+        self.assertEqual({p.name for p in self.root.iterdir()}, {"PROJECT.md", "notes", "data", "reviewed", "changes"})
         index = self.root / "PROJECT.md"
         self.assertIn("未調査", index.read_text(encoding="utf-8"))
         index.write_text("keep")
@@ -69,8 +68,7 @@ class ProjectTest(unittest.TestCase):
         Path("projects/other").mkdir()
         code, out, err = run_cli("project", "list")
         self.assertEqual(code, 0, err)
-        self.assertEqual(set(out.splitlines()), {"案件名\t最終調査日", f"{self.name}\t未調査",
-                                                f"{name}\t2026-12-14"})
+        self.assertEqual(set(out.splitlines()), {"案件名\t最終調査日", f"{self.name}\t未調査", f"{name}\t2026-12-14"})
         index.write_text("最終調査日　2026-02-30", encoding="utf-8")
         self.assertIn(f"{name}\t不明", run_cli("project", "list")[1])
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
@@ -81,16 +79,32 @@ class ProjectTest(unittest.TestCase):
         folder = self.root / "changes"
         proposal = plan(ADD)
         proposal.save(folder / "draft.json")
-        with patch.object(cli, "send", return_value=1) as send, \
-                redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.main(["plan", "--project", self.name, "--changes", "draft.json",
-                                       "-o", "変更 (1).json", "--send-for-review"]), 1)
+        with patch.object(cli, "send", return_value=1) as send, redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                cli.main(
+                    [
+                        "plan",
+                        "--project",
+                        self.name,
+                        "--changes",
+                        "draft.json",
+                        "-o",
+                        "変更 (1).json",
+                        "--send-for-review",
+                    ]
+                ),
+                1,
+            )
         saved = folder / "変更 (1).json"
         with patch.object(cli, "review") as review:
             cli.main(["review", str(saved.absolute())])
             review.assert_called_once_with(proposal, None, project=self.name)
-        send.assert_called_once_with(proposal, require_review=True, project=self.name,
-                                     path=Path("projects", self.name, "changes", "変更 (1).json"))
+        send.assert_called_once_with(
+            proposal,
+            require_review=True,
+            project=self.name,
+            path=Path("projects", self.name, "changes", "変更 (1).json"),
+        )
 
     def test_project_label_requires_valid_local_project(self):
         folder = self.root / "changes"
@@ -137,10 +151,13 @@ class ProjectTest(unittest.TestCase):
     def test_oversized_draft_is_rejected_before_execution(self):
         folder = self.root / "changes"
         plan(ADD).save(folder / "draft.json")
-        with patch("spsheet_write.changes.LIMIT", 8), patch.object(cli, "send") as send, \
-                redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            cli.main(["plan", "--project", self.name, "--changes", "draft.json",
-                      "-o", "saved.json", "--send"])
+        with (
+            patch("spsheet_write.changes.LIMIT", 8),
+            patch.object(cli, "send") as send,
+            redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            cli.main(["plan", "--project", self.name, "--changes", "draft.json", "-o", "saved.json", "--send"])
         send.assert_not_called()
         self.assertFalse((folder / "saved.json").exists())
 
@@ -157,8 +174,11 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(len(list((self.root / "data").glob("*.json"))), 2)
             self.assertFalse(Path("output").exists())
             auth.reset_mock()
-            for args in [("-o", "source.json"), ("-o", "../file.json"),
-                         ("--reviewed-cells", "../../other/reviewed/file.json")]:
+            for args in [
+                ("-o", "source.json"),
+                ("-o", "../file.json"),
+                ("--reviewed-cells", "../../other/reviewed/file.json"),
+            ]:
                 self.assertEqual(run_cli("structure", SID, "--project", self.name, *args)[0], 2)
             self.assertEqual(run_cli("structure", SID, "--project", "missing")[0], 2)
             auth.assert_not_called()
@@ -195,8 +215,12 @@ class ProjectTest(unittest.TestCase):
         store = access.Store(":memory:")
         self.addCleanup(store.db.close)
         store.update(SID, {"structure": ("許可", 0)})
-        with (patch.object(access, "run", side_effect=lambda callback: callback(store)),
-              patch.object(execution, "fetch_structure", return_value={"ok": True, "status": "構造を保存しました"}) as fetch):
+        with (
+            patch.object(access, "run", side_effect=lambda callback: callback(store)),
+            patch.object(
+                execution, "fetch_structure", return_value={"ok": True, "status": "構造を保存しました"}
+            ) as fetch,
+        ):
             code, out, err = run_cli("request", "structure", SID, "--project", self.name)
         self.assertEqual((code, out.strip()), (0, "構造を保存しました"), err)
         fetch.assert_called_once()
@@ -212,19 +236,25 @@ class ProjectTest(unittest.TestCase):
         args = parser.parse_args(["--project", self.name, "--save-as", "selected.json"])
         suggestion = suggestion_from_args(parser, args)
         self.assertEqual(suggestion.save_as, self.root / "reviewed/selected.json")
-        self.assertEqual(review_cells_logic.merged_path(suggestion.save_as.absolute()),
-                         self.root.absolute() / "data/structure-selected.json")
+        self.assertEqual(
+            review_cells_logic.merged_path(suggestion.save_as.absolute()),
+            self.root.absolute() / "data/structure-selected.json",
+        )
 
     def test_offline_plan_accepts_only_local_names(self):
         draft = self.root / "changes/draft.json"
         draft.write_text(json.dumps(vars(plan(ADD))))
-        with patch("spsheet_core.google.writer") as auth, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        with (
+            patch("spsheet_core.google.writer") as auth,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
             args = ["plan", "--project", self.name, "--changes", "draft.json", "-o", "proposal.json"]
             self.assertEqual(cli.main(args), 0)
             self.assertTrue(draft.with_name("proposal.json").is_file())
             for option in ["--changes", "-o"]:
                 invalid = args.copy()
-                invalid[invalid.index(option)+1] = "../escape.json"
+                invalid[invalid.index(option) + 1] = "../escape.json"
                 with self.assertRaises(SystemExit):
                     cli.main(invalid)
             auth.assert_not_called()

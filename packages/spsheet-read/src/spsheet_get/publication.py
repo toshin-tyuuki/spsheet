@@ -1,10 +1,12 @@
 """Local disclosure fence. The committed intent survives a process or DB failure."""
+
 import hashlib
 import json
 import os
 import sqlite3
 
 from spsheet_core import outcome, projects
+
 from . import cell_exports
 
 
@@ -30,8 +32,7 @@ def _settled_state(path, digest):
 
 def _reconcile_intent(db, root, identity, attempt_id, scope, locator, digest):
     try:
-        outcome.validate_public_artifact_ref(
-            dict(project=root.name, scope=scope, locator=locator, sha256=digest))
+        outcome.validate_public_artifact_ref(dict(project=root.name, scope=scope, locator=locator, sha256=digest))
         folder_name, filename = locator.split("/")
         folder = projects.direct(root / projects.component(folder_name))
         path = projects.direct(folder / projects.component(filename))
@@ -43,12 +44,11 @@ def _reconcile_intent(db, root, identity, attempt_id, scope, locator, digest):
             row = db.execute(
                 "SELECT scope,locator,digest FROM publication_intents "
                 "WHERE attempt_id=? AND project_id=? AND state='PENDING'",
-                (attempt_id, identity)).fetchone()
+                (attempt_id, identity),
+            ).fetchone()
             settled = _settled_state(path, digest) if row == (scope, locator, digest) else None
             if settled is not None:
-                current = db.execute(
-                    "SELECT state,effect FROM attempts WHERE attempt_id=?",
-                    (attempt_id,)).fetchone()
+                current = db.execute("SELECT state,effect FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
                 if current == ("HISTORY_PENDING", "published"):
                     # Placement was already established (only the index save
                     # failed); a later deletion must not rewrite it as never
@@ -59,15 +59,23 @@ def _reconcile_intent(db, root, identity, attempt_id, scope, locator, digest):
                     settled = None
             if settled is not None:
                 state, effect, receipt = settled
-                if db.execute(
+                if (
+                    db.execute(
                         "UPDATE attempts SET state=?,effect=? "
                         "WHERE attempt_id=? AND state IN ('VISIBLE_UNCONFIRMED','HISTORY_PENDING')",
-                        (state, effect, attempt_id)).rowcount != 1:
+                        (state, effect, attempt_id),
+                    ).rowcount
+                    != 1
+                ):
                     raise sqlite3.OperationalError("stale publication attempt")
-                if db.execute(
+                if (
+                    db.execute(
                         "UPDATE publication_intents SET state=? "
                         "WHERE attempt_id=? AND state='PENDING' AND scope=? AND locator=? AND digest=?",
-                        (receipt, attempt_id, scope, locator, digest)).rowcount != 1:
+                        (receipt, attempt_id, scope, locator, digest),
+                    ).rowcount
+                    != 1
+                ):
                     raise sqlite3.OperationalError("missing publication intent")
     except sqlite3.Error:
         pass  # Left pending for the next share to reconcile.
@@ -103,8 +111,9 @@ def reconcile_pending(store, project):
         rows = db.execute(
             "SELECT attempt_id,scope,locator,digest FROM publication_intents "
             "WHERE project_id=? AND state='PENDING' AND scope IN ('cells','header','structure')",
-            (identity,)).fetchall()
-    except (ValueError, OSError, sqlite3.Error):
+            (identity,),
+        ).fetchall()
+    except ValueError, OSError, sqlite3.Error:
         return
     for attempt_id, scope, locator, digest in rows:
         _reconcile_intent(db, root, identity, attempt_id, scope, locator, digest)
@@ -161,11 +170,27 @@ class Publication:
         # leaves an unresolved intent, never permission to publish a second time.
         with db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("INSERT INTO publication_intents VALUES (?,?,?,?,?,?,?,?)",
-                       (self.attempt, project_id, self.project.name, self.scope, locator, digest,
-                        json.dumps(self.basis, sort_keys=True), "PENDING"))
-            if db.execute("UPDATE attempts SET state='VISIBLE_UNCONFIRMED',effect='possibly_visible' "
-                          "WHERE attempt_id=? AND state='PREPARED'", (self.attempt,)).rowcount != 1:
+            db.execute(
+                "INSERT INTO publication_intents VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    self.attempt,
+                    project_id,
+                    self.project.name,
+                    self.scope,
+                    locator,
+                    digest,
+                    json.dumps(self.basis, sort_keys=True),
+                    "PENDING",
+                ),
+            )
+            if (
+                db.execute(
+                    "UPDATE attempts SET state='VISIBLE_UNCONFIRMED',effect='possibly_visible' "
+                    "WHERE attempt_id=? AND state='PREPARED'",
+                    (self.attempt,),
+                ).rowcount
+                != 1
+            ):
                 raise sqlite3.IntegrityError("stale publication attempt")
         self.phase = "VISIBLE_UNCONFIRMED"
         with db:
@@ -189,11 +214,21 @@ class Publication:
         db = self.store.db
         with db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("UPDATE attempts SET state=?,effect=? WHERE attempt_id=? AND state=?",
-                          (state, effect, self.attempt, self.phase)).rowcount != 1:
+            if (
+                db.execute(
+                    "UPDATE attempts SET state=?,effect=? WHERE attempt_id=? AND state=?",
+                    (state, effect, self.attempt, self.phase),
+                ).rowcount
+                != 1
+            ):
                 raise sqlite3.OperationalError("stale publication result")
             if self.phase == "VISIBLE_UNCONFIRMED":
                 receipt = "CONFIRMED" if state == "PUBLISHED" else "PENDING" if self.visible else "ABORTED"
-                if db.execute("UPDATE publication_intents SET state=? WHERE attempt_id=? AND state='PENDING'",
-                              (receipt, self.attempt)).rowcount != 1:
+                if (
+                    db.execute(
+                        "UPDATE publication_intents SET state=? WHERE attempt_id=? AND state='PENDING'",
+                        (receipt, self.attempt),
+                    ).rowcount
+                    != 1
+                ):
                     raise sqlite3.OperationalError("missing publication intent")

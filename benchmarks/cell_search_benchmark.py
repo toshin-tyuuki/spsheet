@@ -15,8 +15,8 @@ import time
 
 from spsheet_core import cell as cell_label
 from spsheet_get import cell_search
-from spsheet_get.cell_selection import CellRange, SelectionStore, parse_range
 from spsheet_get.cell_fetch import fetch_candidates
+from spsheet_get.cell_selection import CellRange, SelectionStore, parse_range
 
 SPREADSHEET_ID = "C" * 25
 SHEET = "SyntheticData"
@@ -62,22 +62,29 @@ class SyntheticClient:
             raise AssertionError(f"unexpected synthetic grid request: {spreadsheet_id}, {params}")
         self.calls += 1
         box = parse_range(params["ranges"], max_cells=None)
-        row_data = [{
-            "values": [
-                _cell_data(self.values.get(row) if box.sheet == SHEET and col == COLUMN_A else None)
-                for col in range(box.first_col, box.last_col + 1)
-            ]
-        } for row in range(box.first_row, box.last_row + 1)]
+        row_data = [
+            {
+                "values": [
+                    _cell_data(self.values.get(row) if box.sheet == SHEET and col == COLUMN_A else None)
+                    for col in range(box.first_col, box.last_col + 1)
+                ]
+            }
+            for row in range(box.first_row, box.last_row + 1)
+        ]
         return {
             "spreadsheetId": spreadsheet_id,
-            "sheets": [{
-                "properties": {"sheetId": SHEET_ID, "title": SHEET, "sheetType": "GRID"},
-                "data": [{
-                    "startRow": box.first_row - 1,
-                    "startColumn": box.first_col - 1,
-                    "rowData": row_data,
-                }],
-            }],
+            "sheets": [
+                {
+                    "properties": {"sheetId": SHEET_ID, "title": SHEET, "sheetType": "GRID"},
+                    "data": [
+                        {
+                            "startRow": box.first_row - 1,
+                            "startColumn": box.first_col - 1,
+                            "rowData": row_data,
+                        }
+                    ],
+                }
+            ],
         }
 
 
@@ -186,12 +193,8 @@ def run(rows: int, sheet_cols: int, repeats: int, latency_ms: float, mode: str) 
     }
     scenarios = {}
     for label, query in QUERIES:
-        old = _measure(
-            lambda q=query: _old_once(values, area, rows, sheet_cols, q, mode),
-            repeats, latency_ms)
-        new = _measure(
-            lambda q=query: _new_once(values, area, q, mode),
-            repeats, latency_ms)
+        old = _measure(lambda q=query: _old_once(values, area, rows, sheet_cols, q, mode), repeats, latency_ms)
+        new = _measure(lambda q=query: _new_once(values, area, q, mode), repeats, latency_ms)
         assert old["first_match_cell"] == expected[label], (label, old)
         assert new["first_match_cell"] == expected[label], (label, new)
         scenarios[label] = {
@@ -206,12 +209,9 @@ def run(rows: int, sheet_cols: int, repeats: int, latency_ms: float, mode: str) 
         old, new = item["old"], item["new"]
         summary = {}
         for part in ("first_match", "full_scan"):
-            summary[f"{part}_estimated_ms_reduction"] = round(
-                old[part]["estimated_ms"] - new[part]["estimated_ms"], 3)
-            summary[f"{part}_api_call_reduction"] = (
-                old[part]["api_calls"] - new[part]["api_calls"])
-            summary[f"{part}_fetched_cell_reduction"] = (
-                old[part]["fetched_cells"] - new[part]["fetched_cells"])
+            summary[f"{part}_estimated_ms_reduction"] = round(old[part]["estimated_ms"] - new[part]["estimated_ms"], 3)
+            summary[f"{part}_api_call_reduction"] = old[part]["api_calls"] - new[part]["api_calls"]
+            summary[f"{part}_fetched_cell_reduction"] = old[part]["fetched_cells"] - new[part]["fetched_cells"]
         comparison[label] = summary
 
     return {
@@ -241,12 +241,16 @@ def main() -> None:
     parser.add_argument("--mode", default="部分一致", choices=("部分一致", "完全一致", "正規表現"))
     opts = parser.parse_args()
     if opts.rows < 3 or opts.sheet_cols < 1 or opts.repeats < 1 or opts.latency_ms < 0:
-        parser.error("--rows must be at least 3; --sheet-cols and --repeats must be positive; --latency-ms cannot be negative")
+        parser.error(
+            "--rows must be at least 3; --sheet-cols and --repeats must be positive; --latency-ms cannot be negative"
+        )
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    print(json.dumps(
-        run(opts.rows, opts.sheet_cols, opts.repeats, opts.latency_ms, opts.mode),
-        ensure_ascii=False, indent=2))
+    print(
+        json.dumps(
+            run(opts.rows, opts.sheet_cols, opts.repeats, opts.latency_ms, opts.mode), ensure_ascii=False, indent=2
+        )
+    )
 
 
 if __name__ == "__main__":

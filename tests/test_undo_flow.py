@@ -1,4 +1,5 @@
 """Synthetic integration tests for recording, settling and undoing one trial."""
+
 import copy
 import json
 import re
@@ -9,11 +10,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from offline import OfflineProject, text_request
 from spsheet_core import access, column_number, guard
 from spsheet_write import cli as write_cli
 from spsheet_write import engine, sheet_review, undo, undo_flow
 from spsheet_write.changes import ChangePlan, Reviewed, ReviewError, approval_groups, selected_plan
-from offline import OfflineProject, text_request
 from test_write import SID, metadata
 
 BOOK = SID
@@ -44,21 +45,23 @@ class SyntheticSheets:
         for address in params["ranges"]:
             title_part, _, range_part = address.rpartition("!")
             title = title_part[1:-1].replace("''", "'") if title_part.startswith("'") else title_part
-            match = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]*)(?::([A-Z]{1,3})([1-9][0-9]*))?",
-                                 range_part)
+            match = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]*)(?::([A-Z]{1,3})([1-9][0-9]*))?", range_part)
             assert match is not None, address
             first_col, first_row, last_col, last_row = match.groups()
             top, left = int(first_row) - 1, column_number(first_col) - 1
             bottom = int(last_row) - 1 if last_row else top
             right = column_number(last_col) - 1 if last_col else left
-            rows = [{"values": [copy.deepcopy(self.state.get((0, row, col), {}))
-                                 for col in range(left, right + 1)]}
-                    for row in range(top, bottom + 1)]
+            rows = [
+                {"values": [copy.deepcopy(self.state.get((0, row, col), {})) for col in range(left, right + 1)]}
+                for row in range(top, bottom + 1)
+            ]
             blocks.append({"startRow": top, "startColumn": left, "rowData": rows})
             assert title == "明細", title
-        return {"spreadsheetId": BOOK, "properties": {"title": "合成データ"},
-                "sheets": [{"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
-                            "data": blocks}]}
+        return {
+            "spreadsheetId": BOOK,
+            "properties": {"title": "合成データ"},
+            "sheets": [{"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"}, "data": blocks}],
+        }
 
     def batch_update(self, _book, body):
         self.sent.append(copy.deepcopy(body))
@@ -70,8 +73,7 @@ class SyntheticSheets:
                 grid = update["range"]
                 for offset, row in enumerate(update["rows"]):
                     for side, cell in enumerate(row["values"]):
-                        key = (grid["sheetId"], grid["startRowIndex"] + offset,
-                               grid["startColumnIndex"] + side)
+                        key = (grid["sheetId"], grid["startRowIndex"] + offset, grid["startColumnIndex"] + side)
                         current = dict(self.state.get(key, {}))
                         entered = cell.get("userEnteredValue") if isinstance(cell, dict) else None
                         if entered:
@@ -121,8 +123,7 @@ def reviewed(previous):
 def applied_payload():
     """(prior payload text, undo plan) for B2: OLD overwritten by a new value."""
     source = plan(change("write", values=[["new-value"]]))
-    built = undo.build_undo_payload(
-        source, reviewed({(0, 1, 1): {"userEnteredValue": {"stringValue": OLD}}}))
+    built = undo.build_undo_payload(source, reviewed({(0, 1, 1): {"userEnteredValue": {"stringValue": OLD}}}))
     assert built.payload is not None, built.reason
     target = undo_flow.UndoTarget("att-prior", BOOK, json.loads(built.payload))
     return built.payload, undo_flow.prepare_undo_plan(target, {"明細": 0})
@@ -135,16 +136,16 @@ class UndoFlowBase(unittest.TestCase):
 
     def prior_attempt(self, *, state="APPLIED", ref=REF, payload=None, captured=None):
         attempt_id = self.store.create_attempt(
-            BOOK, "sheets_write", request_ref=ref, proposal_ref="b" * 64, state=state)
+            BOOK, "sheets_write", request_ref=ref, proposal_ref="b" * 64, state=state
+        )
         if payload is not None:
-            self.assertTrue(self.store.record_undo_snapshot(
-                attempt_id, BOOK, payload, captured=captured))
+            self.assertTrue(self.store.record_undo_snapshot(attempt_id, BOOK, payload, captured=captured))
         return attempt_id
 
     def snapshot_row(self, attempt_id):
         return self.store.db.execute(
-            "SELECT payload FROM write_attempt_undo_snapshots WHERE attempt_id=?",
-            (attempt_id,)).fetchone()
+            "SELECT payload FROM write_attempt_undo_snapshots WHERE attempt_id=?", (attempt_id,)
+        ).fetchone()
 
     def undo_attempt(self, prior_id, undo_plan):
         digest = self.store.claim(undo_plan)
@@ -159,8 +160,7 @@ class UndoFlowBase(unittest.TestCase):
         self.assertIsNotNone(digest)
         attempt_id = self.store.attempt_for(digest)
         self.assertTrue(self.store.transition_attempt(attempt_id, "PREPARED", "REVIEW"))
-        sess = session or engine.Session(self.store, digest, attempt_id=attempt_id,
-                                         proposal=proposal)
+        sess = session or engine.Session(self.store, digest, attempt_id=attempt_id, proposal=proposal)
         sess.before_send(proposal, reviewed(previous))
         return digest, attempt_id, sess
 
@@ -168,8 +168,7 @@ class UndoFlowBase(unittest.TestCase):
 class RecordingTest(UndoFlowBase):
     def test_selected_trial_records_pre_values_for_undo(self):
         proposal = plan(change("write", values=[["new-value"]]))
-        _digest, attempt_id, _sess = self.dispatch(
-            proposal, {(0, 1, 1): {"userEnteredValue": {"stringValue": OLD}}})
+        _digest, attempt_id, _sess = self.dispatch(proposal, {(0, 1, 1): {"userEnteredValue": {"stringValue": OLD}}})
         row = self.snapshot_row(attempt_id)
         self.assertIsNotNone(row)
         self.assertEqual(json.loads(row[0])["cells"], [[0, 1, 1, {"stringValue": OLD}]])
@@ -177,17 +176,17 @@ class RecordingTest(UndoFlowBase):
 
     def test_partial_exclusion_records_nothing_for_the_whole_trial(self):
         proposal = plan(change("write", range_text="A1:B1", values=[["a", "b"]]))
-        previous = {(0, 0, 0): {"userEnteredValue": {"stringValue": "old"},
-                                "textFormatRuns": True},
-                    (0, 0, 1): {"userEnteredValue": {"stringValue": "old"}}}
+        previous = {
+            (0, 0, 0): {"userEnteredValue": {"stringValue": "old"}, "textFormatRuns": True},
+            (0, 0, 1): {"userEnteredValue": {"stringValue": "old"}},
+        }
         _digest, attempt_id, _sess = self.dispatch(proposal, previous)
         self.assertIsNone(self.snapshot_row(attempt_id))
         self.assertEqual(self.store.attempt(attempt_id)[6], "DISPATCHING")
 
     def test_record_failure_never_blocks_the_send(self):
         proposal = plan(change("write", values=[["new-value"]]))
-        with patch.object(self.store, "record_undo_snapshot",
-                          side_effect=sqlite3.Error("broken")):
+        with patch.object(self.store, "record_undo_snapshot", side_effect=sqlite3.Error("broken")):
             _digest, attempt_id, _sess = self.dispatch(proposal, {})
         self.assertIsNone(self.snapshot_row(attempt_id))
         self.assertEqual(self.store.attempt(attempt_id)[6], "DISPATCHING")
@@ -210,11 +209,14 @@ class RecordingTest(UndoFlowBase):
         prior_id = self.prior_attempt(payload=payload)
         digest, attempt_id = self.undo_attempt(prior_id, undo_plan)
         undo_session = engine.Session(
-            self.store, digest, attempt_id=attempt_id, proposal=undo_plan,
-            undo_prior=prior_id, undo_payload=json.loads(payload))
-        undo_session.before_send(
-            undo_plan,
-            reviewed({(0, 1, 1): {"userEnteredValue": {"stringValue": "new-value"}}}))
+            self.store,
+            digest,
+            attempt_id=attempt_id,
+            proposal=undo_plan,
+            undo_prior=prior_id,
+            undo_payload=json.loads(payload),
+        )
+        undo_session.before_send(undo_plan, reviewed({(0, 1, 1): {"userEnteredValue": {"stringValue": "new-value"}}}))
         self.assertIsNone(self.snapshot_row(attempt_id))
         self.assertEqual(self.store.attempt(attempt_id)[6], "DISPATCHING")
 
@@ -225,8 +227,7 @@ class SettlementTest(UndoFlowBase):
         prior_id = self.prior_attempt(payload=payload)
         digest, attempt_id = self.undo_attempt(prior_id, undo_plan)
         self.assertTrue(self.store.transition_attempt(attempt_id, "REVIEW", "DISPATCHING"))
-        applied_review = Reviewed("合成", {}, {}, None,
-                                  ticket=Mock(payload=b'{"requests":[]}'))
+        applied_review = Reviewed("合成", {}, {}, None, ticket=Mock(payload=b'{"requests":[]}'))
         self.store.sent(digest, undo_plan, applied_review, 0, "確認して適用", attempt_id)
         self.assertIsNone(self.snapshot_row(prior_id))
 
@@ -235,19 +236,18 @@ class SettlementTest(UndoFlowBase):
         prior_id = self.prior_attempt(payload=payload)
         digest, attempt_id = self.undo_attempt(prior_id, undo_plan)
         self.assertTrue(self.store.transition_attempt(attempt_id, "REVIEW", "DISPATCHING"))
-        self.store.db.execute("UPDATE jobs SET status='送信中・結果未確認' WHERE digest=?",
-                              (digest,))
+        self.store.db.execute("UPDATE jobs SET status='送信中・結果未確認' WHERE digest=?", (digest,))
         self.store.db.commit()
         self.store.rejected(digest, undo_plan, None, attempt_id)
         self.assertIsNotNone(self.snapshot_row(prior_id))
 
         source2 = plan(change("write", range_text="A1", values=[["v2"]]))
-        built2 = undo.build_undo_payload(
-            source2, reviewed({(0, 0, 0): {"userEnteredValue": {"stringValue": "old2"}}}))
+        built2 = undo.build_undo_payload(source2, reviewed({(0, 0, 0): {"userEnteredValue": {"stringValue": "old2"}}}))
         self.assertIsNotNone(built2.payload)
         payload2 = built2.payload
         undo_plan2 = undo_flow.prepare_undo_plan(
-            undo_flow.UndoTarget("att-prior2", BOOK, json.loads(payload2)), {"明細": 0})
+            undo_flow.UndoTarget("att-prior2", BOOK, json.loads(payload2)), {"明細": 0}
+        )
         prior2 = self.prior_attempt(ref="R-" + "c" * 32, payload=payload2)
         digest2, attempt2 = self.undo_attempt(prior2, undo_plan2)
         self.assertTrue(self.store.close_attempt(digest2, attempt2, "見送り", "DECLINED"))
@@ -275,14 +275,12 @@ class SettlementTest(UndoFlowBase):
         attempt_id = self.store.attempt_for(digest)
         if self.store.attempt(attempt_id)[6] == "PREPARED":
             self.assertTrue(self.store.transition_attempt(attempt_id, "PREPARED", "REVIEW"))
-        session = engine.Session(self.store, digest, attempt_id=attempt_id, proposal=proposal,
-                                 retry_of=engine.fingerprint(proposal))
+        session = engine.Session(
+            self.store, digest, attempt_id=attempt_id, proposal=proposal, retry_of=engine.fingerprint(proposal)
+        )
         session.before_send(proposal, reviewed({}))
-        self.store.db.execute(
-            "UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?",
-            (attempt_id,))
-        self.store.db.execute(
-            "UPDATE jobs SET status='結果未確認' WHERE digest=?", (digest,))
+        self.store.db.execute("UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?", (attempt_id,))
+        self.store.db.execute("UPDATE jobs SET status='結果未確認' WHERE digest=?", (digest,))
         self.store.db.commit()
         return digest, attempt_id, session
 
@@ -301,11 +299,8 @@ class SettlementTest(UndoFlowBase):
         prior_id = self.prior_attempt(payload=payload)
         digest, attempt_id = self.undo_attempt(prior_id, undo_plan)
         self.assertTrue(self.store.transition_attempt(attempt_id, "REVIEW", "DISPATCHING"))
-        self.store.db.execute(
-            "UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?",
-            (attempt_id,))
-        self.store.db.execute(
-            "UPDATE jobs SET status='結果未確認' WHERE digest=?", (digest,))
+        self.store.db.execute("UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?", (attempt_id,))
+        self.store.db.execute("UPDATE jobs SET status='結果未確認' WHERE digest=?", (digest,))
         self.store.db.commit()
         self.assertTrue(self.store.resolve_write(attempt_id, "UNKNOWN", applied=False))
         self.assertIsNotNone(self.snapshot_row(prior_id))
@@ -329,8 +324,7 @@ class UndoReclaimTest(UndoFlowBase):
         """Same restore content for the same prior, with a different fingerprint."""
         changes = copy.deepcopy(self.undo_plan.changes)
         changes[0]["range"] = "B2:B2"
-        variant = ChangePlan(BOOK, self.undo_plan.purpose, dict(self.undo_plan.tabs),
-                             changes, self.undo_plan.checks)
+        variant = ChangePlan(BOOK, self.undo_plan.purpose, dict(self.undo_plan.tabs), changes, self.undo_plan.checks)
         self.assertNotEqual(engine.fingerprint(variant), self.digest)
         return variant
 
@@ -344,35 +338,30 @@ class UndoReclaimTest(UndoFlowBase):
         _digest, attempt_id = self.undo_attempt(self.prior_id, self.undo_plan)
         self.assertTrue(self.store.transition_attempt(attempt_id, "REVIEW", "DISPATCHING"))
         self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
-        self.store.db.execute(
-            "UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?",
-            (attempt_id,))
+        self.store.db.execute("UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?", (attempt_id,))
         self.store.db.commit()
         self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
 
     def test_vetoed_same_prior_stays_blocked_until_released(self):
         self.declined_undo()
         self.store.reject_groups(self.undo_plan, [1])
-        allowed, reason = self.store._undo_history_detail(
-            self.digest, self.prior_id, self.undo_plan, BOOK)
+        allowed, reason = self.store._undo_history_detail(self.digest, self.prior_id, self.undo_plan, BOOK)
         self.assertEqual((allowed, reason), (False, "vetoed"))
         self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
 
     def test_unlinked_legacy_applied_attempt_blocks_reclaim(self):
         legacy = self.store.create_attempt(
-            BOOK, "sheets_write", request_ref="R-" + "3" * 32,
-            proposal_ref=self.digest, state="APPLIED")
-        self.store.db.execute(
-            "UPDATE attempts SET effect='applied' WHERE attempt_id=?", (legacy,))
+            BOOK, "sheets_write", request_ref="R-" + "3" * 32, proposal_ref=self.digest, state="APPLIED"
+        )
+        self.store.db.execute("UPDATE attempts SET effect='applied' WHERE attempt_id=?", (legacy,))
         self.store.db.commit()
         self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
 
     def test_unlinked_legacy_declined_attempt_allows_reclaim(self):
         legacy = self.store.create_attempt(
-            BOOK, "sheets_write", request_ref="R-" + "4" * 32,
-            proposal_ref=self.digest, state="DECLINED")
-        self.store.db.execute(
-            "UPDATE attempts SET effect='none' WHERE attempt_id=?", (legacy,))
+            BOOK, "sheets_write", request_ref="R-" + "4" * 32, proposal_ref=self.digest, state="DECLINED"
+        )
+        self.store.db.execute("UPDATE attempts SET effect='none' WHERE attempt_id=?", (legacy,))
         self.store.db.commit()
         self.assertIsNotNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
 
@@ -380,14 +369,10 @@ class UndoReclaimTest(UndoFlowBase):
         other_id = self.prior_attempt(ref="R-" + "5" * 32)
         _digest, attempt_id = self.undo_attempt(other_id, self.undo_plan)
         self.assertTrue(self.store.transition_attempt(attempt_id, "REVIEW", "DISPATCHING"))
-        self.store.db.execute(
-            "UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?",
-            (attempt_id,))
+        self.store.db.execute("UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?", (attempt_id,))
         self.store.db.commit()
         self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
-        self.store.db.execute(
-            "UPDATE attempts SET state='APPLIED',effect='applied' WHERE attempt_id=?",
-            (attempt_id,))
+        self.store.db.execute("UPDATE attempts SET state='APPLIED',effect='applied' WHERE attempt_id=?", (attempt_id,))
         self.store.db.commit()
         self.assertIsNotNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
 
@@ -399,10 +384,13 @@ class UndoReclaimTest(UndoFlowBase):
         self.assertFalse(self.store._undo_prior_blocked(self.prior_id))
         with self.store.db:
             self.store.db.execute("DELETE FROM reservation_owners WHERE digest=?", (self.digest,))
-        self.assertIsNotNone(self.store.db.execute(
-            "SELECT 1 FROM reservations WHERE digest=?", (self.digest,)).fetchone())
-        self.assertEqual(self.store._undo_history_detail(
-            self.digest, self.prior_id, self.undo_plan, BOOK), (False, "already_submitted"))
+        self.assertIsNotNone(
+            self.store.db.execute("SELECT 1 FROM reservations WHERE digest=?", (self.digest,)).fetchone()
+        )
+        self.assertEqual(
+            self.store._undo_history_detail(self.digest, self.prior_id, self.undo_plan, BOOK),
+            (False, "already_submitted"),
+        )
         self.assertFalse(self.store._retry_history_detail(self.digest, self.undo_plan, BOOK)[0])
         self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
 
@@ -420,14 +408,11 @@ class UndoReclaimTest(UndoFlowBase):
         variant = self.variant_plan()
         self.assertTrue(self.store._undo_prior_blocked(self.prior_id))
         self.assertIsNone(self.store.claim_undo_review(variant, self.prior_id))
-        self.store.db.execute(
-            "UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?",
-            (attempt_id,))
+        self.store.db.execute("UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?", (attempt_id,))
         self.store.db.commit()
         self.assertTrue(self.store._undo_prior_blocked(self.prior_id))
         self.assertIsNone(self.store.claim_undo_review(variant, self.prior_id))
-        allowed, reason = self.store._undo_history_detail(
-            engine.fingerprint(variant), self.prior_id, variant, BOOK)
+        allowed, reason = self.store._undo_history_detail(engine.fingerprint(variant), self.prior_id, variant, BOOK)
         self.assertEqual((allowed, reason), (False, "already_submitted"))
 
     def test_declined_same_prior_allows_changed_fingerprint_via_normal_claim(self):
@@ -443,9 +428,7 @@ class UndoReclaimTest(UndoFlowBase):
         other_id = self.prior_attempt(ref="R-" + "6" * 32)
         _digest, attempt_id = self.undo_attempt(other_id, self.undo_plan)
         self.assertTrue(self.store.transition_attempt(attempt_id, "REVIEW", "DISPATCHING"))
-        self.store.db.execute(
-            "UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?",
-            (attempt_id,))
+        self.store.db.execute("UPDATE attempts SET state='UNKNOWN',effect='unknown' WHERE attempt_id=?", (attempt_id,))
         self.store.db.commit()
         self.assertTrue(self.store._undo_prior_blocked(other_id))
         self.assertFalse(self.store._undo_prior_blocked(self.prior_id))
@@ -467,8 +450,11 @@ class ResolveTargetTest(UndoFlowBase):
         with self.assertRaises(ReviewError) as stopped:
             undo_flow.resolve_undo_target(self.store, request_ref=REF)
         self.assertEqual(stopped.exception.reason, "request_invalid")
-        self.store.db.execute("DELETE FROM attempts WHERE request_ref=? AND attempt_id NOT IN "
-                              "(SELECT attempt_id FROM write_attempt_undo_snapshots)", (REF,))
+        self.store.db.execute(
+            "DELETE FROM attempts WHERE request_ref=? AND attempt_id NOT IN "
+            "(SELECT attempt_id FROM write_attempt_undo_snapshots)",
+            (REF,),
+        )
         self.store.db.commit()
 
         pending = self.prior_attempt(ref="R-" + "d" * 32, state="UNKNOWN", payload=payload)
@@ -476,24 +462,23 @@ class ResolveTargetTest(UndoFlowBase):
             undo_flow.resolve_undo_target(self.store, attempt_id=pending)
 
         expired = self.prior_attempt(
-            ref="R-" + "e" * 32, payload=payload,
-            captured=int(time.time()) - access.UNDO_RETENTION_SECONDS - 5)
+            ref="R-" + "e" * 32, payload=payload, captured=int(time.time()) - access.UNDO_RETENTION_SECONDS - 5
+        )
         with self.assertRaises(ReviewError):
             undo_flow.resolve_undo_target(self.store, attempt_id=expired)
 
         mismatched = self.prior_attempt(ref="R-" + "f" * 32)
         self.store.db.execute(
             "INSERT INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
-            (mismatched, "other-book", int(time.time()), payload,
-             len(payload.encode()), 1))
+            (mismatched, "other-book", int(time.time()), payload, len(payload.encode()), 1),
+        )
         self.store.db.commit()
         with self.assertRaises(ReviewError) as stopped:
             undo_flow.resolve_undo_target(self.store, attempt_id=mismatched)
         self.assertNotIn(OLD, str(stopped.exception))
 
     def test_identifier_shape_is_enforced(self):
-        for kwargs in ({"request_ref": "att-x"}, {"request_ref": REF, "attempt_id": "att-x"},
-                       {}, {"attempt_id": ""}):
+        for kwargs in ({"request_ref": "att-x"}, {"request_ref": REF, "attempt_id": "att-x"}, {}, {"attempt_id": ""}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ReviewError):
                 undo_flow.resolve_undo_target(self.store, **kwargs)
 
@@ -505,8 +490,13 @@ class UndoCheckTest(UndoFlowBase):
         self.prior_id = self.prior_attempt(payload=self.payload_text)
         self.digest, self.attempt_id = self.undo_attempt(self.prior_id, self.undo_plan)
         self.session = engine.Session(
-            self.store, self.digest, attempt_id=self.attempt_id, proposal=self.undo_plan,
-            undo_prior=self.prior_id, undo_payload=json.loads(self.payload_text))
+            self.store,
+            self.digest,
+            attempt_id=self.attempt_id,
+            proposal=self.undo_plan,
+            undo_prior=self.prior_id,
+            undo_payload=json.loads(self.payload_text),
+        )
 
     def applied_state(self, value="new-value"):
         return reviewed({(0, 1, 1): {"userEnteredValue": {"stringValue": value}}})
@@ -526,14 +516,19 @@ class UndoCheckTest(UndoFlowBase):
 
         payload2, _plan2 = applied_payload()
         prior2 = self.prior_attempt(ref="R-" + "1" * 32, payload=payload2)
-        session2 = engine.Session(self.store, "digest-x", attempt_id="att-x",
-                                  proposal=self.undo_plan,
-                                  undo_prior=prior2, undo_payload=json.loads(payload2))
+        session2 = engine.Session(
+            self.store,
+            "digest-x",
+            attempt_id="att-x",
+            proposal=self.undo_plan,
+            undo_prior=prior2,
+            undo_payload=json.loads(payload2),
+        )
         tampered = json.loads(payload2)
         tampered["cells"][0][3] = {"stringValue": "forged"}
         self.store.db.execute(
-            "UPDATE write_attempt_undo_snapshots SET payload=? WHERE attempt_id=?",
-            (json.dumps(tampered), prior2))
+            "UPDATE write_attempt_undo_snapshots SET payload=? WHERE attempt_id=?", (json.dumps(tampered), prior2)
+        )
         self.store.db.commit()
         with self.assertRaises(ReviewError) as stopped:
             session2.undo_check(self.applied_state())
@@ -546,11 +541,13 @@ class UndoCheckTest(UndoFlowBase):
         def fetch(_book, *, params):
             result = metadata()
             if "ranges" in params:
-                result["sheets"][0]["data"] = [{
-                    "startRow": 1, "startColumn": 1,
-                    "rowData": [{"values": [
-                        {"userEnteredValue": {"stringValue": "new-value"}}]}],
-                }]
+                result["sheets"][0]["data"] = [
+                    {
+                        "startRow": 1,
+                        "startColumn": 1,
+                        "rowData": [{"values": [{"userEnteredValue": {"stringValue": "new-value"}}]}],
+                    }
+                ]
             return result
 
         http.fetch_sheet_metadata.side_effect = fetch
@@ -560,9 +557,9 @@ class UndoCheckTest(UndoFlowBase):
         http = self._http()
         screen = sheet_review.target(http, self.undo_plan)
         with self.assertRaises(ReviewError) as stopped:
-            sheet_review.apply_once(http, self.undo_plan, screen,
-                                    undo_check=self.session.undo_check,
-                                    approval_origin="policy")
+            sheet_review.apply_once(
+                http, self.undo_plan, screen, undo_check=self.session.undo_check, approval_origin="policy"
+            )
         self.assertEqual(stopped.exception.reason, "manual_review_required")
         http.batch_update.assert_not_called()
 
@@ -575,25 +572,21 @@ class UndoCheckTest(UndoFlowBase):
             return self.session.undo_check(observed)
 
         with self.assertRaises(ReviewError) as stopped:
-            sheet_review.apply_once(http, self.undo_plan, screen,
-                                    undo_check=deleting_check)
+            sheet_review.apply_once(http, self.undo_plan, screen, undo_check=deleting_check)
         self.assertEqual(stopped.exception.reason, "observation_changed")
         self.assertEqual(len(calls), 2)
         http.batch_update.assert_not_called()
 
     def test_prepared_plan_is_one_group(self):
-        self.assertEqual(approval_groups(self.undo_plan),
-                         [list(range(len(self.undo_plan.changes)))])
-        self.assertTrue(all(item.get("group") == "取り消し"
-                            for item in self.undo_plan.changes))
+        self.assertEqual(approval_groups(self.undo_plan), [list(range(len(self.undo_plan.changes)))])
+        self.assertTrue(all(item.get("group") == "取り消し" for item in self.undo_plan.changes))
 
 
 class ProcessUndoTest(UndoFlowBase):
     def test_unknown_ref_stops_before_any_attempt(self):
         before = self.store.db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
         outcome = undo_flow.process_undo(self.store, Mock(), request_ref="R-" + "9" * 32)
-        self.assertEqual((outcome.status, outcome.reason, outcome.stage),
-                         ("rejected", "request_invalid", "prepare"))
+        self.assertEqual((outcome.status, outcome.reason, outcome.stage), ("rejected", "request_invalid", "prepare"))
         self.assertNotIn(OLD, outcome.message)
         after = self.store.db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
         self.assertEqual(after, before)
@@ -612,11 +605,13 @@ class IntegratedUndoProcessTest(unittest.TestCase):
         self.enterContext(patch.object(access, "home", return_value=self.folder / "state"))
         self.store = engine.Store(self.folder / "history.sqlite")
         self.addCleanup(self.store.db.close)
-        self.http = SyntheticSheets({
-            (0, 0, 0): {"userEnteredValue": {"formulaValue": OLD_FORMULA}},
-            (0, 0, 1): {"userEnteredValue": {"stringValue": OLD}},
-            (0, 1, 0): {"userEnteredValue": {"stringValue": OLD_NOTE_CELL}, "note": OLD_NOTE},
-        })
+        self.http = SyntheticSheets(
+            {
+                (0, 0, 0): {"userEnteredValue": {"formulaValue": OLD_FORMULA}},
+                (0, 0, 1): {"userEnteredValue": {"stringValue": OLD}},
+                (0, 1, 0): {"userEnteredValue": {"stringValue": OLD_NOTE_CELL}, "note": OLD_NOTE},
+            }
+        )
         self.connect = lambda: self.http
         self.check_partial_selection = False
         self.partial_rejected = False
@@ -625,8 +620,8 @@ class IntegratedUndoProcessTest(unittest.TestCase):
 
     def snapshot_row(self, attempt_id):
         return self.store.db.execute(
-            "SELECT payload FROM write_attempt_undo_snapshots WHERE attempt_id=?",
-            (attempt_id,)).fetchone()
+            "SELECT payload FROM write_attempt_undo_snapshots WHERE attempt_id=?", (attempt_id,)
+        ).fetchone()
 
     def attempt_count(self):
         return self.store.db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
@@ -636,9 +631,13 @@ class IntegratedUndoProcessTest(unittest.TestCase):
         if reviewed is None or session.reviewed_plan is not proposal:
             reviewed = write_cli.target(http, proposal)
         gid = write_cli.apply_once(
-            http, proposal, reviewed, before_send=session.before_send,
+            http,
+            proposal,
+            reviewed,
+            before_send=session.before_send,
             on_approval=session.on_approval,
-            undo_check=session.undo_check if session.undo_prior else None)
+            undo_check=session.undo_check if session.undo_prior else None,
+        )
         session.applied(gid)
         return 0
 
@@ -648,16 +647,20 @@ class IntegratedUndoProcessTest(unittest.TestCase):
         if session.undo_prior:
             self.undo_plan_seen = proposal
             if self.check_partial_selection and len(proposal.changes) > 1:
-                partial = ChangePlan(proposal.spreadsheet_id, proposal.purpose,
-                                     dict(proposal.tabs), proposal.changes[:1], proposal.checks)
+                partial = ChangePlan(
+                    proposal.spreadsheet_id,
+                    proposal.purpose,
+                    dict(proposal.tabs),
+                    proposal.changes[:1],
+                    proposal.checks,
+                )
                 before = self.http.send_count
                 try:
                     reviewed = write_cli.target(http, partial)
                     # Isolate the approval-time selection gate: the partial
                     # snapshot does not cover every undo cell, so the undo
                     # conflict check would stop it before on_approval ran.
-                    write_cli.apply_once(http, partial, reviewed,
-                                         on_approval=session.on_approval)
+                    write_cli.apply_once(http, partial, reviewed, on_approval=session.on_approval)
                 except ReviewError as exc:
                     self.partial_rejected = exc.reason == "selection_changed"
                 self.partial_sent_nothing = self.http.send_count == before
@@ -689,11 +692,12 @@ class IntegratedUndoProcessTest(unittest.TestCase):
     def other_snapshot(self):
         built = undo.build_undo_payload(
             plan(change("write", range_text="A1", values=[["x"]])),
-            reviewed({(0, 0, 0): {"userEnteredValue": {"stringValue": "other-old"}}}))
+            reviewed({(0, 0, 0): {"userEnteredValue": {"stringValue": "other-old"}}}),
+        )
         self.assertIsNotNone(built.payload, built.reason)
         other_id = self.store.create_attempt(
-            BOOK, "sheets_write", request_ref="R-" + "2" * 32, proposal_ref="c" * 64,
-            state="APPLIED")
+            BOOK, "sheets_write", request_ref="R-" + "2" * 32, proposal_ref="c" * 64, state="APPLIED"
+        )
         self.assertTrue(self.store.record_undo_snapshot(other_id, BOOK, built.payload))
         return other_id
 
@@ -712,13 +716,12 @@ class IntegratedUndoProcessTest(unittest.TestCase):
         self.assertTrue(self.partial_sent_nothing)
         self.assertEqual(self.http.send_count, 2)
         # The sheet itself is restored: formula, string, blank and note.
-        self.assertEqual(self.http.state[(0, 0, 0)],
-                         {"userEnteredValue": {"formulaValue": OLD_FORMULA}})
-        self.assertEqual(self.http.state[(0, 0, 1)],
-                         {"userEnteredValue": {"stringValue": OLD}})
+        self.assertEqual(self.http.state[(0, 0, 0)], {"userEnteredValue": {"formulaValue": OLD_FORMULA}})
+        self.assertEqual(self.http.state[(0, 0, 1)], {"userEnteredValue": {"stringValue": OLD}})
         self.assertNotIn((0, 0, 2), self.http.state)
-        self.assertEqual(self.http.state[(0, 1, 0)],
-                         {"userEnteredValue": {"stringValue": OLD_NOTE_CELL}, "note": OLD_NOTE})
+        self.assertEqual(
+            self.http.state[(0, 1, 0)], {"userEnteredValue": {"stringValue": OLD_NOTE_CELL}, "note": OLD_NOTE}
+        )
         # Only the prior trial's undo record is consumed.
         self.assertIsNone(self.snapshot_row(prior_id))
         self.assertIsNone(self.snapshot_row(outcome.attempt_id))
@@ -738,8 +741,7 @@ class IntegratedUndoProcessTest(unittest.TestCase):
             outcome = undo_flow.process_undo(self.store, self.connect, request_ref=prior_ref)
         self.assertEqual((outcome.status, outcome.reason), ("rejected", "observation_changed"))
         self.assertEqual(self.http.send_count, 1)
-        self.assertEqual(self.http.state[(0, 0, 1)],
-                         {"userEnteredValue": {"stringValue": EXTERNAL_EDIT}})
+        self.assertEqual(self.http.state[(0, 0, 1)], {"userEnteredValue": {"stringValue": EXTERNAL_EDIT}})
         self.assertEqual(self.http.state[(0, 0, 0)], {"userEnteredValue": {"numberValue": 42}})
         self.assertIsNotNone(self.snapshot_row(prior_id))
         self.assertEqual(self.store.attempt(outcome.attempt_id)[6], "ABORTED_PRE_SEND")
@@ -814,8 +816,7 @@ class IntegratedUndoProcessTest(unittest.TestCase):
         self.http.batch_update = Mock(side_effect=APIError(response))
         try:
             with patch.object(write_cli, "review", self.confirm):
-                first = undo_flow.process_undo(self.store, self.connect,
-                                                request_ref=prior_ref)
+                first = undo_flow.process_undo(self.store, self.connect, request_ref=prior_ref)
         finally:
             self.http.batch_update = real_batch_update
         self.assertEqual(first.status, "rejected", first.message)
@@ -845,11 +846,10 @@ class IntegratedUndoProcessTest(unittest.TestCase):
             if item.get("range") == "A2":
                 item["range"] = "A2:A2"
                 break
-        variant = ChangePlan(BOOK, self.undo_plan_seen.purpose,
-                             dict(self.undo_plan_seen.tabs), changes,
-                             self.undo_plan_seen.checks)
-        self.assertNotEqual(engine.fingerprint(variant),
-                            engine.fingerprint(self.undo_plan_seen))
+        variant = ChangePlan(
+            BOOK, self.undo_plan_seen.purpose, dict(self.undo_plan_seen.tabs), changes, self.undo_plan_seen.checks
+        )
+        self.assertNotEqual(engine.fingerprint(variant), engine.fingerprint(self.undo_plan_seen))
 
         self.http.fail_send = False
         attempts_before = self.attempt_count()
@@ -857,8 +857,7 @@ class IntegratedUndoProcessTest(unittest.TestCase):
         target = undo_flow.resolve_undo_target(self.store, request_ref=prior_ref)
         context = undo_flow.UndoContext(prior_id, BOOK, target.payload)
         with patch.object(write_cli, "review", review):
-            again = engine.process(self.store, variant, self.connect,
-                                   require_review=True, undo_context=context)
+            again = engine.process(self.store, variant, self.connect, require_review=True, undo_context=context)
         self.assertEqual((again.status, again.reason), ("duplicate", "already_submitted"))
         review.assert_not_called()
         self.assertEqual(self.http.send_count, 2)
@@ -877,14 +876,13 @@ class IntegratedUndoProcessTest(unittest.TestCase):
         # restore content; its undo must not be stopped as a duplicate.
         other_ref = "R-" + "2" * 32
         other_id = self.store.create_attempt(
-            BOOK, "sheets_write", request_ref=other_ref, proposal_ref="d" * 64,
-            state="APPLIED")
+            BOOK, "sheets_write", request_ref=other_ref, proposal_ref="d" * 64, state="APPLIED"
+        )
         self.assertTrue(self.store.record_undo_snapshot(other_id, BOOK, payload_text))
         self.http.state[(0, 0, 0)] = {"userEnteredValue": {"numberValue": 42}}
         self.http.state[(0, 0, 1)] = {"userEnteredValue": {"stringValue": "new-string"}}
         self.http.state[(0, 0, 2)] = {"userEnteredValue": {"stringValue": "filled-blank"}}
-        self.http.state[(0, 1, 0)] = {"userEnteredValue": {"stringValue": "new-note-cell"},
-                                      "note": "新メモ"}
+        self.http.state[(0, 1, 0)] = {"userEnteredValue": {"stringValue": "new-note-cell"}, "note": "新メモ"}
         with patch.object(write_cli, "review", self.confirm):
             again = undo_flow.process_undo(self.store, self.connect, request_ref=other_ref)
         self.assertEqual(again.status, "applied", again.message)
@@ -896,12 +894,12 @@ class IntegratedUndoProcessTest(unittest.TestCase):
 
 class CliUndoTest(OfflineProject):
     def test_request_undo_excludes_normal_proposal_arguments(self):
-        code = write_cli.main(["plan", "--request-undo", REF, "--changes", "draft.json",
-                               "-o", "out.json", "--result-format=json"])
+        code = write_cli.main(
+            ["plan", "--request-undo", REF, "--changes", "draft.json", "-o", "out.json", "--result-format=json"]
+        )
         self.assertEqual(code, 2)
         data = self.result("invalid")
-        self.assertEqual((data["reason"], data["safe_next"]),
-                         ("write_arguments_invalid", "correct_arguments"))
+        self.assertEqual((data["reason"], data["safe_next"]), ("write_arguments_invalid", "correct_arguments"))
 
     def test_missing_output_hint_survives_argparse_change(self):
         code = write_cli.main(["plan", "--changes", "draft.json", "--result-format=json"])
@@ -910,8 +908,7 @@ class CliUndoTest(OfflineProject):
         self.assertIn("-o/--output", data["hint"])
 
     def test_unknown_request_ref_returns_terminal_rejection(self):
-        code = write_cli.main(["plan", "--request-undo", "R-" + "9" * 32,
-                               "--result-format=json"])
+        code = write_cli.main(["plan", "--request-undo", "R-" + "9" * 32, "--result-format=json"])
         self.assertEqual(code, 1)
         data = self.result("rejected")
         self.assertEqual((data["reason"], data["stage"]), ("request_invalid", "prepare"))
@@ -921,30 +918,27 @@ class ReceiverUndoTest(OfflineProject):
     def test_dispatch_resolves_only_on_receiver_side(self):
         from spsheet_auto import server
 
-        code, text = server.dispatch(text_request(
-            {"undo_ref": "R-" + "9" * 32, "review": True, "project": None, "file": None}))
+        code, text = server.dispatch(
+            text_request({"undo_ref": "R-" + "9" * 32, "review": True, "project": None, "file": None})
+        )
         self.assertEqual(code, 1)
         self.assertIn("取り消す変更を確認できません", text)
 
-        code, text = server.dispatch(text_request(
-            {"undo_ref": "R-" + "9" * 32, "review": False, "project": None, "file": None}))
+        code, text = server.dispatch(
+            text_request({"undo_ref": "R-" + "9" * 32, "review": False, "project": None, "file": None})
+        )
         self.assertEqual(code, 2)
         self.assertIn("依頼の形式", text)
 
         with self.assertRaises(ValueError):
-            server.dispatch(text_request(
-                {"undo_ref": REF, "review": True, "project": None, "file": None,
-                 "write": {}}))
+            server.dispatch(text_request({"undo_ref": REF, "review": True, "project": None, "file": None, "write": {}}))
 
 
 class GuardUndoTest(OfflineProject):
     def test_request_undo_argument_contract(self):
         self.assertEqual(guard.CLI_ARGS["write plan"]["--request-undo"], 1)
-        self.assertEqual(
-            list(guard.cli_operands("spsheet-write",
-                                    ["plan", "--request-undo", "R-" + "0" * 32])), [])
-        self.assertIsNone(
-            guard.human_command("spsheet-write", ["plan", "--request-undo", REF]))
+        self.assertEqual(list(guard.cli_operands("spsheet-write", ["plan", "--request-undo", "R-" + "0" * 32])), [])
+        self.assertIsNone(guard.human_command("spsheet-write", ["plan", "--request-undo", REF]))
 
 
 class ManagementUndoTest(unittest.TestCase):
@@ -955,6 +949,7 @@ class ManagementUndoTest(unittest.TestCase):
         from pathlib import Path
 
         from tk_support import tk_root
+
         self.root = tk_root()
         self.addCleanup(self.root.destroy)
         home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -965,8 +960,8 @@ class ManagementUndoTest(unittest.TestCase):
         self.store.register_book(self.book, "合成台帳")
         payload, _undo_plan = applied_payload()
         self.prior_id = self.store.create_attempt(
-            self.book, "sheets_write", request_ref=REF, proposal_ref="b" * 64,
-            state="APPLIED")
+            self.book, "sheets_write", request_ref=REF, proposal_ref="b" * 64, state="APPLIED"
+        )
         self.assertTrue(self.store.record_undo_snapshot(self.prior_id, self.book, payload))
 
     def test_history_tab_start_and_delete_undo_record(self):
@@ -990,12 +985,12 @@ class ManagementUndoTest(unittest.TestCase):
                 start.invoke()  # cancelling the confirmation starts nothing
             self.assertEqual(window.state(), "normal")
 
-            with patch("tkinter.messagebox.askyesno", return_value=True), \
-                    patch.object(write_cli, "execute_undo_local",
-                                 return_value=Mock(code=0)) as execute:
+            with (
+                patch("tkinter.messagebox.askyesno", return_value=True),
+                patch.object(write_cli, "execute_undo_local", return_value=Mock(code=0)) as execute,
+            ):
                 start.invoke()
-                execute.assert_called_once_with(attempt_id=self.prior_id, project=None,
-                                                report=unittest.mock.ANY)
+                execute.assert_called_once_with(attempt_id=self.prior_id, project=None, report=unittest.mock.ANY)
             self.assertEqual(window.state(), "normal")
 
             history.selection_set(tree_find(history, "id", self.book))
@@ -1036,9 +1031,10 @@ class ManagementUndoTest(unittest.TestCase):
             self.assertNotEqual(status.cget("text"), auto_cli.FOOTER_DEFAULT)
             window.destroy()
 
-        with patch.object(management_reads, "overview", side_effect=flaky_overview), \
-                patch.object(access_scopes, "fetch_book_info",
-                             return_value=("合成台帳", [])):
+        with (
+            patch.object(management_reads, "overview", side_effect=flaky_overview),
+            patch.object(access_scopes, "fetch_book_info", return_value=("合成台帳", [])),
+        ):
             run_with_driver(mainloop, lambda: auto_cli.dashboard(self.store, auto_fetch=False))
 
 

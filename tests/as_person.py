@@ -2,6 +2,7 @@
 
 An AI agent may start the test run, and require_person would then stop those commands.
 """
+
 import os
 
 from spsheet_core import AGENT_VARIABLES

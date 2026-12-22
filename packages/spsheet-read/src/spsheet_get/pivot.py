@@ -3,16 +3,21 @@
 import math
 import re
 
-
-DATE_TYPES = set("""DATE_TIME_RULE_TYPE_UNSPECIFIED SECOND MINUTE HOUR HOUR_MINUTE HOUR_MINUTE_AMPM
-DAY_OF_WEEK DAY_OF_YEAR DAY_OF_MONTH DAY_MONTH MONTH QUARTER YEAR YEAR_MONTH YEAR_QUARTER YEAR_MONTH_DAY""".split())
-CONDITIONS = set("""CONDITION_TYPE_UNSPECIFIED NUMBER_GREATER NUMBER_GREATER_THAN_EQ NUMBER_LESS
+DATE_TYPES = set(
+    """DATE_TIME_RULE_TYPE_UNSPECIFIED SECOND MINUTE HOUR HOUR_MINUTE HOUR_MINUTE_AMPM
+DAY_OF_WEEK DAY_OF_YEAR DAY_OF_MONTH DAY_MONTH MONTH QUARTER YEAR YEAR_MONTH YEAR_QUARTER YEAR_MONTH_DAY""".split()
+)
+CONDITIONS = set(
+    """CONDITION_TYPE_UNSPECIFIED NUMBER_GREATER NUMBER_GREATER_THAN_EQ NUMBER_LESS
 NUMBER_LESS_THAN_EQ NUMBER_EQ NUMBER_NOT_EQ NUMBER_BETWEEN NUMBER_NOT_BETWEEN TEXT_CONTAINS
 TEXT_NOT_CONTAINS TEXT_STARTS_WITH TEXT_ENDS_WITH TEXT_EQ TEXT_IS_EMAIL TEXT_IS_URL DATE_EQ DATE_BEFORE
 DATE_AFTER DATE_ON_OR_BEFORE DATE_ON_OR_AFTER DATE_BETWEEN DATE_NOT_BETWEEN DATE_IS_VALID ONE_OF_RANGE
-ONE_OF_LIST BLANK NOT_BLANK CUSTOM_FORMULA BOOLEAN TEXT_NOT_EQ DATE_NOT_EQ FILTER_EXPRESSION""".split())
+ONE_OF_LIST BLANK NOT_BLANK CUSTOM_FORMULA BOOLEAN TEXT_NOT_EQ DATE_NOT_EQ FILTER_EXPRESSION""".split()
+)
 GROUP = {
-    "sourceColumnOffset": int, "showTotals": bool, "repeatHeadings": bool,
+    "sourceColumnOffset": int,
+    "showTotals": bool,
+    "repeatHeadings": bool,
     "sortOrder": {"SORT_ORDER_UNSPECIFIED", "ASCENDING", "DESCENDING"},
     "valueBucket": {"valuesIndex": int},
     "groupLimit": {"countLimit": int, "applyOrder": int},
@@ -22,14 +27,38 @@ SCHEMA = {
     "source": dict.fromkeys(("sheetId", "startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"), int),
     "rows": [GROUP],
     "columns": [GROUP],
-    "values": [{"sourceColumnOffset": int,
-                "summarizeFunction": {"SUM", "COUNTA", "COUNT", "COUNTUNIQUE", "AVERAGE", "MAX", "MIN",
-                                      "MEDIAN", "PRODUCT", "STDEV", "STDEVP", "VAR", "VARP", "CUSTOM", "NONE",
-                                      "PIVOT_STANDARD_VALUE_FUNCTION_UNSPECIFIED"},
-                "calculatedDisplayType": {"PIVOT_VALUE_CALCULATED_DISPLAY_TYPE_UNSPECIFIED", "PERCENT_OF_ROW_TOTAL",
-                                          "PERCENT_OF_COLUMN_TOTAL", "PERCENT_OF_GRAND_TOTAL"}}],
-    "filterSpecs": [{"columnOffsetIndex": int,
-                     "filterCriteria": {"visibleByDefault": bool, "condition": {"type": CONDITIONS}}}],
+    "values": [
+        {
+            "sourceColumnOffset": int,
+            "summarizeFunction": {
+                "SUM",
+                "COUNTA",
+                "COUNT",
+                "COUNTUNIQUE",
+                "AVERAGE",
+                "MAX",
+                "MIN",
+                "MEDIAN",
+                "PRODUCT",
+                "STDEV",
+                "STDEVP",
+                "VAR",
+                "VARP",
+                "CUSTOM",
+                "NONE",
+                "PIVOT_STANDARD_VALUE_FUNCTION_UNSPECIFIED",
+            },
+            "calculatedDisplayType": {
+                "PIVOT_VALUE_CALCULATED_DISPLAY_TYPE_UNSPECIFIED",
+                "PERCENT_OF_ROW_TOTAL",
+                "PERCENT_OF_COLUMN_TOTAL",
+                "PERCENT_OF_GRAND_TOTAL",
+            },
+        }
+    ],
+    "filterSpecs": [
+        {"columnOffsetIndex": int, "filterCriteria": {"visibleByDefault": bool, "condition": {"type": CONDITIONS}}}
+    ],
     "valueLayout": {"HORIZONTAL", "VERTICAL"},
 }
 
@@ -68,8 +97,11 @@ def project(value, schema=SCHEMA):
 
 
 def record(item):
-    if not isinstance(item, dict) or not isinstance(item.get("cell"), str) or not re.fullmatch(
-            r"[A-Z]{1,3}[1-9][0-9]{0,7}", item["cell"]):
+    if (
+        not isinstance(item, dict)
+        or not isinstance(item.get("cell"), str)
+        or not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,7}", item["cell"])
+    ):
         raise ValueError("ピボットテーブルの位置が不正です")
     if item.get("unsupported") is True:
         return {"cell": item["cell"], "unsupported": True}

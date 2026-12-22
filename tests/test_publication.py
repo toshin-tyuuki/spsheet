@@ -1,9 +1,10 @@
 """Real filesystem and independent SQLite connections, no Google calls."""
+
 import hashlib
 import io
 import json
-from contextlib import redirect_stdout, redirect_stderr
 import sqlite3
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 from offline import OfflineProject
@@ -29,6 +30,7 @@ class PublicationTest(OfflineProject):
         def check():
             if self.store.policy_revision("book") != self.gate.basis["book_rev"]:
                 raise ValueError("stale")
+
         self.gate.check = check
 
     def revoke(self):
@@ -36,6 +38,7 @@ class PublicationTest(OfflineProject):
 
     def test_revocation_during_private_stage_blocks_link(self):
         import os
+
         sync = os.fsync
 
         def revoke(fd):
@@ -51,6 +54,7 @@ class PublicationTest(OfflineProject):
 
     def test_visibility_precedes_later_management_commit(self):
         import os
+
         link = os.link
 
         def expose(src, dest):
@@ -64,9 +68,10 @@ class PublicationTest(OfflineProject):
         self.revoke()
         self.gate.complete("PUBLISHED", "published")
         self.assertEqual(self.path.read_bytes(), b"{}")
-        self.assertEqual(self.other.publication_receipt(self.attempt),
-                         ("demo", "structure", "data/" + self.path.name,
-                          hashlib.sha256(b"{}").hexdigest(), "CONFIRMED"))
+        self.assertEqual(
+            self.other.publication_receipt(self.attempt),
+            ("demo", "structure", "data/" + self.path.name, hashlib.sha256(b"{}").hexdigest(), "CONFIRMED"),
+        )
 
     def test_receipt_failure_preserves_unresolved_intent(self):
         cell_exports.publish_bytes(self.path, b"{}", self.gate)
@@ -80,15 +85,15 @@ class PublicationTest(OfflineProject):
 
     def next_share(self):
         """Starting the next share in this project settles what was left behind."""
-        return Publication(self.store, self.store.create_attempt("book", "read"),
-                           self.project, "structure")
+        return Publication(self.store, self.store.create_attempt("book", "read"), self.project, "structure")
 
     def test_next_share_confirms_placed_file(self):
         cell_exports.publish_bytes(self.path, b"{}", self.gate)
         self.next_share()
-        self.assertEqual(self.other.publication_receipt(self.attempt),
-                         ("demo", "structure", "data/" + self.path.name,
-                          hashlib.sha256(b"{}").hexdigest(), "CONFIRMED"))
+        self.assertEqual(
+            self.other.publication_receipt(self.attempt),
+            ("demo", "structure", "data/" + self.path.name, hashlib.sha256(b"{}").hexdigest(), "CONFIRMED"),
+        )
         self.assertEqual(self.other.attempt(self.attempt)[6], "PUBLISHED")
         self.assertEqual(self.other.attempt(self.attempt)[9], "published")
 
@@ -132,9 +137,10 @@ class PublicationTest(OfflineProject):
     def test_next_share_confirms_history_pending_placed_file(self):
         self._history_pending_gate()
         self.next_share()
-        self.assertEqual(self.other.publication_receipt(self.attempt),
-                         ("demo", "structure", "data/" + self.path.name,
-                          hashlib.sha256(b"{}").hexdigest(), "CONFIRMED"))
+        self.assertEqual(
+            self.other.publication_receipt(self.attempt),
+            ("demo", "structure", "data/" + self.path.name, hashlib.sha256(b"{}").hexdigest(), "CONFIRMED"),
+        )
         self.assertEqual(self.other.attempt(self.attempt)[6], "PUBLISHED")
         self.assertEqual(self.other.attempt(self.attempt)[9], "published")
 
@@ -157,14 +163,24 @@ class PublicationTest(OfflineProject):
     def test_verify_shared_settles_pending_only_on_writable_path(self):
         book = "A" * 30
         store = self.history()
-        payload = {"format_version": 2, "spreadsheet_id": book, "cells": [
-            {"sheet": "Tab", "cell": "A1", "source": "input", "value_type": "string",
-             "value": "synthetic", "display_value": "synthetic"}]}
+        payload = {
+            "format_version": 2,
+            "spreadsheet_id": book,
+            "cells": [
+                {
+                    "sheet": "Tab",
+                    "cell": "A1",
+                    "source": "input",
+                    "value_type": "string",
+                    "value": "synthetic",
+                    "display_value": "synthetic",
+                }
+            ],
+        }
         attempt = store.create_attempt(book, "read")
         gate = Publication(store, attempt, self.project, "cells")
         gate.check = lambda: None
-        path = cell_exports.publish(self.project, payload,
-                                     name="pending-cells.json", publisher=gate)
+        path = cell_exports.publish(self.project, payload, name="pending-cells.json", publisher=gate)
         # Completion recording never ran: the intent stays pending.
         self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
         self.assertEqual(store.attempt(attempt)[6], "VISIBLE_UNCONFIRMED")
@@ -174,7 +190,8 @@ class PublicationTest(OfflineProject):
         self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
         # A writable verification settles it from the placed bytes and passes.
         verified_path, digest, doc = cell_exports.verify_shared(
-            self.project, "pending-cells.json", book, kind="cells", store=store)
+            self.project, "pending-cells.json", book, kind="cells", store=store
+        )
         self.assertEqual(verified_path, path)
         self.assertEqual(digest, hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertEqual(len(doc["cells"]), 1)
@@ -185,14 +202,24 @@ class PublicationTest(OfflineProject):
     def test_verify_shared_settles_history_pending_only_on_writable_path(self):
         book = "A" * 30
         store = self.history()
-        payload = {"format_version": 2, "spreadsheet_id": book, "cells": [
-            {"sheet": "Tab", "cell": "A1", "source": "input", "value_type": "string",
-             "value": "synthetic", "display_value": "synthetic"}]}
+        payload = {
+            "format_version": 2,
+            "spreadsheet_id": book,
+            "cells": [
+                {
+                    "sheet": "Tab",
+                    "cell": "A1",
+                    "source": "input",
+                    "value_type": "string",
+                    "value": "synthetic",
+                    "display_value": "synthetic",
+                }
+            ],
+        }
         attempt = store.create_attempt(book, "read")
         gate = Publication(store, attempt, self.project, "cells")
         gate.check = lambda: None
-        path = cell_exports.publish(self.project, payload,
-                                     name="history-pending-cells.json", publisher=gate)
+        path = cell_exports.publish(self.project, payload, name="history-pending-cells.json", publisher=gate)
         gate.complete("HISTORY_PENDING", "published")
         self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
         self.assertEqual(store.attempt(attempt)[6], "HISTORY_PENDING")
@@ -203,7 +230,8 @@ class PublicationTest(OfflineProject):
         self.assertEqual(store.attempt(attempt)[6], "HISTORY_PENDING")
         # A writable verification settles it from the placed bytes and passes.
         verified_path, digest, doc = cell_exports.verify_shared(
-            self.project, "history-pending-cells.json", book, kind="cells", store=store)
+            self.project, "history-pending-cells.json", book, kind="cells", store=store
+        )
         self.assertEqual(verified_path, path)
         self.assertEqual(digest, hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertEqual(len(doc["cells"]), 1)
@@ -213,9 +241,20 @@ class PublicationTest(OfflineProject):
 
     def _placed_cells(self, store, name):
         book = "A" * 30
-        payload = {"format_version": 2, "spreadsheet_id": book, "cells": [
-            {"sheet": "Tab", "cell": "A1", "source": "input", "value_type": "string",
-             "value": "synthetic", "display_value": "synthetic"}]}
+        payload = {
+            "format_version": 2,
+            "spreadsheet_id": book,
+            "cells": [
+                {
+                    "sheet": "Tab",
+                    "cell": "A1",
+                    "source": "input",
+                    "value_type": "string",
+                    "value": "synthetic",
+                    "display_value": "synthetic",
+                }
+            ],
+        }
         attempt = store.create_attempt(book, "read")
         gate = Publication(store, attempt, self.project, "cells")
         gate.check = lambda: None
@@ -235,10 +274,12 @@ class PublicationTest(OfflineProject):
 
     def _registry_rows(self, identity, locator):
         with cell_exports._registry() as db:
-            return (db.execute("SELECT project,path,book,digest FROM releases "
-                               "WHERE project=? AND path=?", (identity, locator)).fetchone(),
-                    db.execute("SELECT 1 FROM pending_cells WHERE project=? AND path=?",
-                               (identity, locator)).fetchone())
+            return (
+                db.execute(
+                    "SELECT project,path,book,digest FROM releases WHERE project=? AND path=?", (identity, locator)
+                ).fetchone(),
+                db.execute("SELECT 1 FROM pending_cells WHERE project=? AND path=?", (identity, locator)).fetchone(),
+            )
 
     def _next_cells_share(self, store, book):
         return Publication(store, store.create_attempt(book, "read"), self.project, "cells")
@@ -252,8 +293,7 @@ class PublicationTest(OfflineProject):
         self._next_cells_share(store, book)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         self.assertEqual(cell_exports.read_shared(path, book), path.read_bytes())
-        self.assertEqual(self._registry_rows(identity, locator),
-                         ((identity, locator, book, digest), None))
+        self.assertEqual(self._registry_rows(identity, locator), ((identity, locator, book, digest), None))
         self.assertEqual(store.publication_receipt(attempt)[-1], "CONFIRMED")
 
     def test_next_share_frees_name_after_crash_before_placement(self):
@@ -267,9 +307,20 @@ class PublicationTest(OfflineProject):
         # The name is usable again and the retry verifies.
         gate = self._next_cells_share(store, book)
         gate.check = lambda: None
-        payload = {"format_version": 2, "spreadsheet_id": book, "cells": [
-            {"sheet": "Tab", "cell": "A1", "source": "input", "value_type": "string",
-             "value": "synthetic", "display_value": "synthetic"}]}
+        payload = {
+            "format_version": 2,
+            "spreadsheet_id": book,
+            "cells": [
+                {
+                    "sheet": "Tab",
+                    "cell": "A1",
+                    "source": "input",
+                    "value_type": "string",
+                    "value": "synthetic",
+                    "display_value": "synthetic",
+                }
+            ],
+        }
         path = cell_exports.publish(self.project, payload, name="crash-before.json", publisher=gate)
         self.assertEqual(cell_exports.read_shared(path, book), path.read_bytes())
 
@@ -322,13 +373,15 @@ class HandoffTest(OfflineProject):
         book = "A" * 30
         store = self.history()
         payload = {"spreadsheet_id": book, "cells": [{"sheet": "Tab", "cell": "A1", "value": "synthetic"}]}
-        args = ["request", "header", "--project", "demo", "--id", book,
-                "--suggest", "Tab!A1", "--result-format=json"]
+        args = ["request", "header", "--project", "demo", "--id", book, "--suggest", "Tab!A1", "--result-format=json"]
         for name in (None, "manual.json", "header-20261215-123456-123456-abcdef1234.json"):
             output = io.StringIO()
-            with self.subTest(name=name), patch.object(execution, "_review_cells",
-                    return_value={"ok": True, "release": (payload, name)}), \
-                    redirect_stdout(output), redirect_stderr(io.StringIO()):
+            with (
+                self.subTest(name=name),
+                patch.object(execution, "_review_cells", return_value={"ok": True, "release": (payload, name)}),
+                redirect_stdout(output),
+                redirect_stderr(io.StringIO()),
+            ):
                 code = cli.main(args + (["--save-as", name] if name else []))
                 result = json.loads(output.getvalue())
                 attempt = store.find_attempt(result["request_ref"])
@@ -355,8 +408,12 @@ class HandoffTest(OfflineProject):
             gate.ref["locator"] = "invalid"
 
         output = io.StringIO()
-        with patch.object(execution, "_review_cells", return_value={"ok": True, "release": (payload, None)}), \
-                patch.object(Publication, "complete", corrupt_handoff), redirect_stdout(output), redirect_stderr(io.StringIO()):
+        with (
+            patch.object(execution, "_review_cells", return_value={"ok": True, "release": (payload, None)}),
+            patch.object(Publication, "complete", corrupt_handoff),
+            redirect_stdout(output),
+            redirect_stderr(io.StringIO()),
+        ):
             code = cli.main(args)
         result = json.loads(output.getvalue())
         self.assertEqual((code, result["effect"]), (0, "published"))
@@ -368,19 +425,30 @@ class HandoffTest(OfflineProject):
         store = self.history()
         store.update(book, {"structure": ("許可", 0), "header": ("許可", 0)}, headers=[(0, 1, 1, 2)])
         client = self.enterContext(patch.object(execution.google, "reader")).return_value
-        props = {"title": "Tab", "sheetType": "GRID", "sheetId": 0,
-                 "gridProperties": {"rowCount": 1, "columnCount": 2}}
+        props = {"title": "Tab", "sheetType": "GRID", "sheetId": 0, "gridProperties": {"rowCount": 1, "columnCount": 2}}
         client.http_client.fetch_sheet_metadata.return_value = {
-            "spreadsheetId": book, "sheets": [{"properties": props, "data": [
-                {"rowData": [{"values": [{"userEnteredValue": {"stringValue": "synthetic"}}]}]}]}]}
+            "spreadsheetId": book,
+            "sheets": [
+                {
+                    "properties": props,
+                    "data": [{"rowData": [{"values": [{"userEnteredValue": {"stringValue": "synthetic"}}]}]}],
+                }
+            ],
+        }
         self.enterContext(patch.object(execution.structure, "extract", return_value=("{}", 0)))
         payload = {"spreadsheet_id": book, "cells": [{"sheet": "Tab", "cell": "A1", "value": "synthetic"}]}
-        self.enterContext(patch.object(execution, "_review_cells",
-                                       return_value={"ok": True, "release": (payload, "cell.json")}))
+        self.enterContext(
+            patch.object(execution, "_review_cells", return_value={"ok": True, "release": (payload, "cell.json")})
+        )
         folder = gas.ensure_folder(self.project, book)
         (folder / "gas" / "Code.gs").write_text("function hello() {}", encoding="utf-8")
-        self.enterContext(patch.object(gas, "review", side_effect=lambda project, sid, names, *_a, **_k:
-                                       gas.prepare(project, sid, "limited", names)))
+        self.enterContext(
+            patch.object(
+                gas,
+                "review",
+                side_effect=lambda project, sid, names, *_a, **_k: gas.prepare(project, sid, "limited", names),
+            )
+        )
         for scope in ("structure", "cells", "header", "gas"):
             with self.subTest(scope=scope):
                 args = [book] if scope == "structure" else ["--id", book]
@@ -409,11 +477,13 @@ class HandoffTest(OfflineProject):
         attempts = []
         for _ in range(2):
             output = io.StringIO()
-            with patch.object(execution.google, "reader", return_value=object()), \
-                    patch.object(execution.structure, "extract", return_value=("{}", 0)), \
-                    patch.object(execution.cell_exports, "save_index",
-                                 side_effect=OSError("synthetic index failure")), \
-                    redirect_stdout(output), redirect_stderr(io.StringIO()):
+            with (
+                patch.object(execution.google, "reader", return_value=object()),
+                patch.object(execution.structure, "extract", return_value=("{}", 0)),
+                patch.object(execution.cell_exports, "save_index", side_effect=OSError("synthetic index failure")),
+                redirect_stdout(output),
+                redirect_stderr(io.StringIO()),
+            ):
                 code = cli.main(args)
             self.assertEqual(code, 3, output.getvalue())
             result = json.loads(output.getvalue())

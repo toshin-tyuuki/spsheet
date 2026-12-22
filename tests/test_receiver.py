@@ -1,24 +1,26 @@
 """Loopback in an isolated workspace. Both Google clients are synthetic."""
-from contextlib import chdir, redirect_stderr, redirect_stdout
-from dataclasses import asdict
+
 import io
 import json
 import os
-from pathlib import Path
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from dataclasses import asdict
+from pathlib import Path
 from unittest.mock import patch
 
 import as_person  # noqa: F401
-from spsheet_auto import cli as auto, server
+from offline import text_request
+from spsheet_auto import cli as auto
+from spsheet_auto import server
 from spsheet_core import access, google, outcome, projects, receiver
 from spsheet_get import cli as read
 from spsheet_write import cli as write
-from offline import text_request
 from test_changes import ADD, plan
 from test_write import SID
 
@@ -26,7 +28,9 @@ from test_write import SID
 class RangeValidationTest(unittest.TestCase):
     def test_cell_positions_keep_first_proposal_and_separate_tabs(self):
         from types import SimpleNamespace
+
         from spsheet_core.receiver import _validate_cell_positions
+
         proposals = (
             SimpleNamespace(sheet="TabA", sheet_id=None, first_row=1, first_col=1, last_row=2, last_col=2),
             SimpleNamespace(sheet="TabA", sheet_id=None, first_row=1, first_col=2, last_row=2, last_col=3),
@@ -82,12 +86,14 @@ class ReceiverTest(unittest.TestCase):
                     connect()
         # Non-boolean text flag is rejected, and non-json --result-format does not enable JSON mode.
         with self.assertRaises(ValueError):
-            server.dispatch({
-                "schema": outcome.SCHEMA,
-                "request_ref": "R-" + "0" * 32,
-                "text": 1,
-                "payload": {"read": "structure", "args": {}},
-            })
+            server.dispatch(
+                {
+                    "schema": outcome.SCHEMA,
+                    "request_ref": "R-" + "0" * 32,
+                    "text": 1,
+                    "payload": {"read": "structure", "args": {}},
+                }
+            )
         self.assertFalse(outcome.json_requested(["--result-format", "text"]))
         self.assertTrue(outcome.json_requested(["--result-format", "json"]))
         self.assertTrue(outcome.json_requested(["--result-format=json"]))
@@ -102,10 +108,11 @@ class ReceiverTest(unittest.TestCase):
         proposal.save(Path("manual.json"))
         with patch.object(receiver, "submit", return_value=0) as submit:
             self.assertEqual(write.main(["apply", "manual.json"]), 0)
-            submit.assert_called_once_with({"write": asdict(proposal), "review": True, "project": None,
-                                            "file": None})
-        with patch.object(access.protection, "warning", return_value="blocked"), patch.object(
-                receiver.socket, "create_connection") as connect:
+            submit.assert_called_once_with({"write": asdict(proposal), "review": True, "project": None, "file": None})
+        with (
+            patch.object(access.protection, "warning", return_value="blocked"),
+            patch.object(receiver.socket, "create_connection") as connect,
+        ):
             self.assertEqual(write.send(proposal), 1)
             connect.assert_not_called()
         self.auth.assert_not_called()
@@ -126,12 +133,14 @@ class ReceiverTest(unittest.TestCase):
         self.assertNotIn("filename", self.auth.call_args.kwargs)
 
     def test_revalidate(self):
-        for request in ({"read": "structure", "args": self.args[2:] + ["--output", "x.json"]},
-                        {"write": {}, "review": False, "project": None, "file": None},
-                        {"write": asdict(plan(ADD)), "review": 0, "project": None, "file": None},
-                        {"write": asdict(plan(ADD)), "review": False, "project": "../bad", "file": None},
-                        {"write": asdict(plan(ADD)), "review": False, "project": "demo", "file": "../x.json"},
-                        {"write": asdict(plan(ADD)), "review": False, "project": None, "file": "x.json"}):
+        for request in (
+            {"read": "structure", "args": self.args[2:] + ["--output", "x.json"]},
+            {"write": {}, "review": False, "project": None, "file": None},
+            {"write": asdict(plan(ADD)), "review": 0, "project": None, "file": None},
+            {"write": asdict(plan(ADD)), "review": False, "project": "../bad", "file": None},
+            {"write": asdict(plan(ADD)), "review": False, "project": "demo", "file": "../x.json"},
+            {"write": asdict(plan(ADD)), "review": False, "project": None, "file": "x.json"},
+        ):
             with self.assertRaises(ValueError):
                 server.dispatch(request)
         self.auth.assert_not_called()
@@ -139,9 +148,10 @@ class ReceiverTest(unittest.TestCase):
     def test_retry_is_never_forwarded(self):
         # The session key is readable by the sender, so a forwarded retry cannot prove a human asked.
         proposal = plan(ADD)
-        for payload in ({"write": asdict(proposal), "review": True, "project": None, "file": None, "retry": True},
-                        text_request({"write": asdict(proposal), "review": True, "project": None, "file": None,
-                                      "retry": True})):
+        for payload in (
+            {"write": asdict(proposal), "review": True, "project": None, "file": None, "retry": True},
+            text_request({"write": asdict(proposal), "review": True, "project": None, "file": None, "retry": True}),
+        ):
             with patch.object(server.cli, "execute_local") as execute, self.assertRaises(ValueError):
                 server.dispatch(payload)
             execute.assert_not_called()
@@ -155,8 +165,10 @@ class ReceiverTest(unittest.TestCase):
     def test_other_versions_are_refused_before_execution(self):
         ref = "R-" + "0" * 32
         payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo", "file": None}
-        old = [{"schema": schema, "request_ref": ref, "payload": payload}
-               for schema in ("spsheet.result/3", "spsheet.result/1")]
+        old = [
+            {"schema": schema, "request_ref": ref, "payload": payload}
+            for schema in ("spsheet.result/3", "spsheet.result/1")
+        ]
         old += [payload, {"read": "structure", "args": [SID, "--project", "demo"]}]  # display-format senders
         with patch.object(write, "execute_local") as execute, patch.object(server.execution, "execute") as read:
             for request in old:
@@ -168,11 +180,14 @@ class ReceiverTest(unittest.TestCase):
         with patch.object(write, "execute_local", side_effect=lambda *a, **kw: duplicate):
             code, wire = server.dispatch({"schema": outcome.SCHEMA, "request_ref": ref, "payload": payload})
         self.assertEqual(code, 1)
-        self.assertEqual({k: v for k, v in json.loads(wire).items() if k in ("reason", "history", "safe_next")},
-                         {"reason": "retry_available", "history": "not_asserted", "safe_next": "ask_human_review"})
+        self.assertEqual(
+            {k: v for k, v in json.loads(wire).items() if k in ("reason", "history", "safe_next")},
+            {"reason": "retry_available", "history": "not_asserted", "safe_next": "ask_human_review"},
+        )
 
     def test_disconnect_after_submission_is_unknown(self):
         from concurrent.futures import ThreadPoolExecutor
+
         def fail_after_probe(request):
             if "capabilities" in request:
                 return 0, outcome.SCHEMA
@@ -206,22 +221,21 @@ class ReceiverTest(unittest.TestCase):
                     with server.listen():
                         self.fail("a failed session must not be published")
                 self.assertFalse(receiver.SESSION.exists())
-                leftovers = [path.name for path in receiver.FOLDER.iterdir()
-                             if path.name != "execution.lock"]
+                leftovers = [path.name for path in receiver.FOLDER.iterdir() if path.name != "execution.lock"]
                 self.assertEqual(leftovers, [])
 
     def test_dispatch_projects_the_directly_returned_applied_result(self):
         ref = "R-" + "a" * 32
         payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo", "file": None}
 
-        with patch.object(server.cli, "execute_local",
-                          return_value=outcome.Outcome("applied", "合成")) as execute, \
-                patch.object(access, "record_error") as error:
+        with (
+            patch.object(server.cli, "execute_local", return_value=outcome.Outcome("applied", "合成")) as execute,
+            patch.object(access, "record_error") as error,
+        ):
             code, wire = server.dispatch({"schema": outcome.SCHEMA, "request_ref": ref, "payload": payload})
         execute.assert_called_once()
         data = json.loads(wire)
-        self.assertEqual((code, data["status"], data["effect"], data["safe_next"]),
-                         (0, "applied", "applied", "none"))
+        self.assertEqual((code, data["status"], data["effect"], data["safe_next"]), (0, "applied", "applied", "none"))
         error.assert_not_called()
 
     def test_dispatch_unsettled_failure_is_unknown_not_applied(self):
@@ -232,8 +246,10 @@ class ReceiverTest(unittest.TestCase):
             outcome.Outcome("applied", "合成")
             raise RuntimeError("private-canary")
 
-        with patch.object(server.cli, "execute_local", side_effect=fail_before_settling) as execute, \
-                patch.object(access, "record_error") as error:
+        with (
+            patch.object(server.cli, "execute_local", side_effect=fail_before_settling) as execute,
+            patch.object(access, "record_error") as error,
+        ):
             code, wire = server.dispatch({"schema": outcome.SCHEMA, "request_ref": ref, "payload": payload})
         execute.assert_called_once()
         data = json.loads(wire)
@@ -246,9 +262,11 @@ class ReceiverTest(unittest.TestCase):
         ref = "R-" + "c" * 32
         payload = {"write": asdict(plan(ADD)), "review": True, "project": "demo", "file": None}
         for failure in (SystemExit(2), KeyboardInterrupt()):
-            with self.subTest(failure=type(failure).__name__), \
-                    patch.object(server.cli, "execute_local", side_effect=failure), \
-                    patch.object(access, "record_error") as error:
+            with (
+                self.subTest(failure=type(failure).__name__),
+                patch.object(server.cli, "execute_local", side_effect=failure),
+                patch.object(access, "record_error") as error,
+            ):
                 with self.assertRaises(type(failure)):
                     server.dispatch({"schema": outcome.SCHEMA, "request_ref": ref, "payload": payload})
                 error.assert_not_called()
@@ -259,11 +277,14 @@ class ReceiverTest(unittest.TestCase):
 
         def return_with_bad_feedback(*_args, **_kwargs):
             from spsheet_core import feedback
+
             feedback.messages.set([{"target": True, "text": "合成"}])
             return outcome.Outcome("applied", "合成")
 
-        with patch.object(server.cli, "execute_local", side_effect=return_with_bad_feedback), \
-                patch.object(access, "record_error") as error:
+        with (
+            patch.object(server.cli, "execute_local", side_effect=return_with_bad_feedback),
+            patch.object(access, "record_error") as error,
+        ):
             code, wire = server.dispatch({"schema": outcome.SCHEMA, "request_ref": ref, "payload": payload})
         data = json.loads(wire)
         self.assertEqual((code, data["status"], data["effect"]), (0, "applied", "applied"))
@@ -278,15 +299,17 @@ class ReceiverTest(unittest.TestCase):
 
         def return_with_feedback(*_args, **_kwargs):
             from spsheet_core import feedback
+
             feedback.messages.set(message)
             return outcome.Outcome("applied", "合成")
 
-        with patch.object(server.cli, "execute_local", side_effect=return_with_feedback), \
-                patch.object(access, "record_error") as error:
+        with (
+            patch.object(server.cli, "execute_local", side_effect=return_with_feedback),
+            patch.object(access, "record_error") as error,
+        ):
             code, wire = server.dispatch({"schema": outcome.SCHEMA, "request_ref": ref, "payload": payload})
         data = json.loads(wire)
-        self.assertEqual((code, data["status"], data["effect"], data["feedback"]),
-                         (0, "applied", "applied", message))
+        self.assertEqual((code, data["status"], data["effect"], data["feedback"]), (0, "applied", "applied", message))
         error.assert_not_called()
 
     def test_separate_process(self):
@@ -333,9 +356,10 @@ with server.listen() as (listener, key):
             try:
                 self.assertEqual(proc.stdout.readline().strip(), b"ready")
                 self.assertEqual(receiver.check_receiver(), 0)
-                self.assertEqual(read.main(["request", "cells", "--project", "demo", "--id", SID,
-                                            "--suggest", "Tab!A1"]), 1)
-                private, = (receiver_home / "private").glob("*.json")
+                self.assertEqual(
+                    read.main(["request", "cells", "--project", "demo", "--id", SID, "--suggest", "Tab!A1"]), 1
+                )
+                (private,) = (receiver_home / "private").glob("*.json")
                 self.assertIn("private-canary", private.read_text(encoding="utf-8"))
                 self.assertFalse(sender_home.exists())
                 self.assertFalse(Path("projects/demo/shared").exists())
@@ -343,15 +367,21 @@ with server.listen() as (listener, key):
                 self.assertIn("保存のみ", messages)
                 for text in ("private-canary", private.name, "receiver-home"):
                     self.assertNotIn(text, messages)
-                with socket.create_connection((receiver.HOST, json.loads(
-                        receiver.SESSION.read_bytes())[0]), timeout=3) as sock:
+                with socket.create_connection(
+                    (receiver.HOST, json.loads(receiver.SESSION.read_bytes())[0]), timeout=3
+                ) as sock:
                     sock.sendall(b"x" * 32)
                     self.assertEqual(len(sock.makefile("rb").read(64)), 64)
                     sock.sendall(b"x" * 32 + b"{}\n")
                     self.assertEqual(sock.recv(1), b"")
                 self.assertEqual(read.main(self.args), 0, self.err.getvalue())
-                self.assertEqual(write.main(["plan", "--project", "demo", "--changes", "draft.json",
-                                             "-o", "p.json", "--send-for-review"]), 0, self.err.getvalue())
+                self.assertEqual(
+                    write.main(
+                        ["plan", "--project", "demo", "--changes", "draft.json", "-o", "p.json", "--send-for-review"]
+                    ),
+                    0,
+                    self.err.getvalue(),
+                )
                 self.assertEqual(proc.wait(timeout=5), 0)
             finally:
                 if proc.poll() is None:

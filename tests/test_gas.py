@@ -1,21 +1,23 @@
 """Apps Script sources with synthetic code, keys and spreadsheets only."""
-from contextlib import redirect_stderr, redirect_stdout
+
 import getpass
 import io
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from offline import OfflineProject, text_request
 from spsheet_core import access, guard, projects
-from spsheet_get import cell_exports, cli as read, execution, gas, gas_records, gas_redact
+from spsheet_get import cell_exports, execution, gas, gas_records, gas_redact
+from spsheet_get import cli as read
 from spsheet_get.redact import Pseudonyms, limited
 from tk_support import pump, tk_root
 
@@ -59,16 +61,47 @@ HTML = """<!DOCTYPE html>
 <script>var rows = <?!= JSON.stringify(data) ?>; const k = 'xoxp-1234567890-abcdefghij';</script>
 <!-- 内部メモ：単価は据え置き --></body></html>
 """
-MANIFEST = json.dumps({
-    "timeZone": "Asia/Tokyo", "runtimeVersion": "V8",
-    "dependencies": {"libraries": [{"userSymbol": "Common", "libraryId": "1LibraryScriptIdQwErTyUiOpAsDfGhJkL", "version": "7"}]},
-    "oauthScopes": ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/script.external_request"],
-    "urlFetchWhitelist": ["https://hooks.slack.com/"],
-})
-CANARIES = (SLACK, "1357" * 4, WEBHOOK, "T0SYNTH", "S3cr3tValue99", "hunter2", "Pa55-w0rd-Synthetic",
-            "plain-signing-value", "xoxp-1234567890", "1LibraryScriptId")
-TEXT = ("山田", "株式会社サンプル", "売上明細", "顧客台帳", "集計表", "消費税率", "社外秘", "内部メモ", "処理済み",
-        "田中", "api.example.test/v1", BOUND, MASTER)
+MANIFEST = json.dumps(
+    {
+        "timeZone": "Asia/Tokyo",
+        "runtimeVersion": "V8",
+        "dependencies": {
+            "libraries": [{"userSymbol": "Common", "libraryId": "1LibraryScriptIdQwErTyUiOpAsDfGhJkL", "version": "7"}]
+        },
+        "oauthScopes": [
+            "https://www.googleapis.com/auth/spreadsheets",
+            "https://www.googleapis.com/auth/script.external_request",
+        ],
+        "urlFetchWhitelist": ["https://hooks.slack.com/"],
+    }
+)
+CANARIES = (
+    SLACK,
+    "1357" * 4,
+    WEBHOOK,
+    "T0SYNTH",
+    "S3cr3tValue99",
+    "hunter2",
+    "Pa55-w0rd-Synthetic",
+    "plain-signing-value",
+    "xoxp-1234567890",
+    "1LibraryScriptId",
+)
+TEXT = (
+    "山田",
+    "株式会社サンプル",
+    "売上明細",
+    "顧客台帳",
+    "集計表",
+    "消費税率",
+    "社外秘",
+    "内部メモ",
+    "処理済み",
+    "田中",
+    "api.example.test/v1",
+    BOUND,
+    MASTER,
+)
 
 
 def processed(disclosure, key=b"k" * 32, files=None):
@@ -110,7 +143,9 @@ class RedactionTest(unittest.TestCase):
             if os.name == "nt":
                 result = subprocess.run(
                     ["icacls.exe", str(root), "/grant", "*S-1-1-0:(OI)(CI)(F)"],
-                    capture_output=True, text=True, timeout=10,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
                 )
                 self.assertEqual(result.returncode, 0)
             else:
@@ -146,7 +181,10 @@ class RedactionTest(unittest.TestCase):
                 else:
                     result = subprocess.run(
                         ["icacls.exe", str(root), "/grant", "*S-1-1-0:(OI)(CI)(RX)"],
-                        capture_output=True, text=True, timeout=10)
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
                     self.assertEqual(result.returncode, 0)
                 # The project folder's other-principal check is skipped; owner/link checks remain.
                 self.assertTrue(gas.verify_release_acl((root,)))
@@ -170,7 +208,10 @@ class RedactionTest(unittest.TestCase):
                 if os.name == "nt":
                     result = subprocess.run(
                         ["icacls.exe", str(sample), "/grant:r", "*S-1-5-11:(M)"],
-                        capture_output=True, text=True, timeout=10)
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
                     self.assertEqual(result.returncode, 0)
                 else:
                     sample.chmod(0o660)
@@ -179,8 +220,11 @@ class RedactionTest(unittest.TestCase):
     def test_release_acl_reader_config_errors_are_rejected(self):
         unknown = "no-such-account-spsheet-xyz" if os.name == "nt" else "no-such-group-spsheet-xyz"
         for value in ("", "   ", unknown):
-            with self.subTest(value=value), patch.dict(os.environ, {"SPSHEET_GAS_READER": value}), \
-                    tempfile.TemporaryDirectory() as temporary:
+            with (
+                self.subTest(value=value),
+                patch.dict(os.environ, {"SPSHEET_GAS_READER": value}),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
                 with self.assertRaises(ValueError):
                     gas._gas_reader()
                 self.assertFalse(gas.verify_release_acl((Path(temporary),)))
@@ -199,8 +243,10 @@ class RedactionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             sample = Path(temporary) / "Code.gs"
             sample.write_text("synthetic", encoding="utf-8")
-            with patch.dict(os.environ, {"SPSHEET_GAS_READER": "*S-1-5-11"}), \
-                    patch.object(gas.subprocess, "run", fake_run):
+            with (
+                patch.dict(os.environ, {"SPSHEET_GAS_READER": "*S-1-5-11"}),
+                patch.object(gas.subprocess, "run", fake_run),
+            ):
                 gas._grant_gas_reader((sample,), gas._gas_reader())
             argv, kwargs = calls[0]
             self.assertTrue(argv[0].endswith("icacls.exe"))
@@ -208,8 +254,10 @@ class RedactionTest(unittest.TestCase):
             self.assertIn("/grant:r", argv)
             self.assertIn("*S-1-5-11:(RX)", argv)
             self.assertFalse(kwargs.get("shell"))
-            with patch.dict(os.environ, {"SPSHEET_GAS_READER": "*S-1-5-11"}), \
-                    patch.object(gas.subprocess, "run", lambda argv, **kw: SimpleNamespace(returncode=1, stderr="denied")):
+            with (
+                patch.dict(os.environ, {"SPSHEET_GAS_READER": "*S-1-5-11"}),
+                patch.object(gas.subprocess, "run", lambda argv, **kw: SimpleNamespace(returncode=1, stderr="denied")),
+            ):
                 with self.assertRaises(OSError):
                     gas._grant_gas_reader((sample,), gas._gas_reader())
 
@@ -226,13 +274,13 @@ class RedactionTest(unittest.TestCase):
                 gas._grant_gas_reader(paths, gas._gas_reader(), staged_tree=True)
                 self.assertEqual(run.call_count, 1)
             self.assertTrue(gas.verify_release_acl(paths))
-            gas.subprocess.run(["icacls.exe", str(paths[1]), "/deny", "*S-1-5-11:(R)"],
-                               capture_output=True, check=True, timeout=10)
+            gas.subprocess.run(
+                ["icacls.exe", str(paths[1]), "/deny", "*S-1-5-11:(R)"], capture_output=True, check=True, timeout=10
+            )
             self.assertFalse(gas.verify_release_acl(paths))
 
     def test_release_relative_names_reject_portability_and_prefix_collisions(self):
-        for names in (("Code.gs", "code.GS"), ("é.gs", "e\u0301.gs"),
-                      ("lib", "lib/Code.gs"), ("a.gs/b.js", "A.GS")):
+        for names in (("Code.gs", "code.GS"), ("é.gs", "e\u0301.gs"), ("lib", "lib/Code.gs"), ("a.gs/b.js", "A.GS")):
             with self.subTest(names=names), self.assertRaises(ValueError):
                 gas.validate_relative_names(names)
 
@@ -243,10 +291,20 @@ class RedactionTest(unittest.TestCase):
             self.assertNotIn(value, output)
         code = results["Code.gs"].text
         self.assertEqual(code.count("\n"), CODE.count("\n"))  # line numbers survive
-        for kept in ("SpreadsheetApp.getActiveSpreadsheet()", "UrlFetchApp.fetch(HOOK, options)", ".getValues()",
-                     "getRange('A2:F')", "method: 'post'", "'application/json'", "Authorization: 'Bearer ' + SLACK_TOKEN",
-                     "setProperty('SLACK_SIGNING', '〈秘密〉')", "https://internal.example.test/〈秘密〉",
-                     "rows.length", "function onEdit(e)", "/〈正規表現_"):
+        for kept in (
+            "SpreadsheetApp.getActiveSpreadsheet()",
+            "UrlFetchApp.fetch(HOOK, options)",
+            ".getValues()",
+            "getRange('A2:F')",
+            "method: 'post'",
+            "'application/json'",
+            "Authorization: 'Bearer ' + SLACK_TOKEN",
+            "setProperty('SLACK_SIGNING', '〈秘密〉')",
+            "https://internal.example.test/〈秘密〉",
+            "rows.length",
+            "function onEdit(e)",
+            "/〈正規表現_",
+        ):
             self.assertIn(kept, code)
         self.assertIn("// 〈コメント〉", code)
         self.assertIn("〈未解決シート_", code)  # helper(other): the spreadsheet is unknown
@@ -283,10 +341,12 @@ class RedactionTest(unittest.TestCase):
         self.assertEqual(context.revealed, {BOUND, MASTER})
 
     def test_modern_syntax_is_kept_as_code(self):
-        source = ("class R { #n = 0; get size() { return this.#n; } }\n"
-                  "async function run({a, ...rest}) { const re = /[/\\]]+/u; const v = rest?.items?.(a) ?? 10n;\n"
-                  "  const s = `x ${`y ${a}`} z`; label: for (const k of []) { continue label; } return re; }\n"
-                  "var b = 1\n(function () {})()\n")
+        source = (
+            "class R { #n = 0; get size() { return this.#n; } }\n"
+            "async function run({a, ...rest}) { const re = /[/\\]]+/u; const v = rest?.items?.(a) ?? 10n;\n"
+            "  const s = `x ${`y ${a}`} z`; label: for (const k of []) { continue label; } return re; }\n"
+            "var b = 1\n(function () {})()\n"
+        )
         for mode in ("limited", "full"):
             result = processed(mode, files={"Modern.gs": source})["Modern.gs"]
             self.assertIsNotNone(result.text, result.reason)
@@ -295,25 +355,31 @@ class RedactionTest(unittest.TestCase):
             self.assertIn("this.#n", result.text)
 
     def test_unparsable_and_unknown_files_are_withheld(self):
-        results = processed("full", files={
-            "Broken.gs": "const t = 'xoxb-unterminated;\nfunction (",
-            "View.html": "<div><?= if (a > b) { ?></div>",
-            "appsscript.json": "{not json",
-            "Notes.txt": "社外秘",
-        })
+        results = processed(
+            "full",
+            files={
+                "Broken.gs": "const t = 'xoxb-unterminated;\nfunction (",
+                "View.html": "<div><?= if (a > b) { ?></div>",
+                "appsscript.json": "{not json",
+                "Notes.txt": "社外秘",
+            },
+        )
         for result in results.values():
             self.assertIsNone(result.text, result.name)
             self.assertTrue(result.reason)
 
     def test_manifest_hides_sensitive_fields_even_in_full_disclosure(self):
-        source = json.dumps({
-            "timeZone": "Asia/Tokyo",
-            "dependencies": {"libraries": [{"userSymbol": "Calendar", "libraryId": "synthetic-id"}]},
-            "api_token": "short-synthetic-token",
-            "customerPrivateCode": 53917,
-        })
-        output = gas_redact.manifest("appsscript.json", source, gas_redact.Context(
-            Pseudonyms(b"k" * 32), "full", BOUND)).text
+        source = json.dumps(
+            {
+                "timeZone": "Asia/Tokyo",
+                "dependencies": {"libraries": [{"userSymbol": "Calendar", "libraryId": "synthetic-id"}]},
+                "api_token": "short-synthetic-token",
+                "customerPrivateCode": 53917,
+            }
+        )
+        output = gas_redact.manifest(
+            "appsscript.json", source, gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND)
+        ).text
         self.assertIsNotNone(output)
         self.assertIn('"timeZone": "Asia/Tokyo"', output)
         self.assertIn('"userSymbol": "Calendar"', output)
@@ -321,13 +387,16 @@ class RedactionTest(unittest.TestCase):
         self.assertNotIn("short-synthetic-token", output)
 
     def test_limited_manifest_drops_unknown_business_fields(self):
-        source = json.dumps({
-            "timeZone": "Asia/Tokyo",
-            "customerAcme": {"privateCaseId": 53917},
-            "oauthScopes": ["https://www.googleapis.com/auth/script.external_request"],
-        })
-        output = gas_redact.manifest("appsscript.json", source, gas_redact.Context(
-            Pseudonyms(b"k" * 32), "limited", BOUND)).text
+        source = json.dumps(
+            {
+                "timeZone": "Asia/Tokyo",
+                "customerAcme": {"privateCaseId": 53917},
+                "oauthScopes": ["https://www.googleapis.com/auth/script.external_request"],
+            }
+        )
+        output = gas_redact.manifest(
+            "appsscript.json", source, gas_redact.Context(Pseudonyms(b"k" * 32), "limited", BOUND)
+        ).text
         self.assertNotIn("customerAcme", output)
         self.assertNotIn("privateCaseId", output)
         self.assertNotIn("53917", output)
@@ -343,21 +412,31 @@ class RedactionTest(unittest.TestCase):
 
     def test_sheets_and_apps_script_use_the_same_labels(self):
         names = Pseudonyms(b"k" * 32)
-        document = {"format_version": 2, "spreadsheets": [
-            {"spreadsheet_id": BOUND, "title": "売上", "named_ranges": [{"name": "消費税率", "range": "'集計表'!B1"}],
-             "sheets": [{"name": "売上明細", "sheet_id": 1}, {"name": "集計表", "sheet_id": 2}]},
-            {"spreadsheet_id": MASTER, "title": "台帳", "sheets": [{"name": "顧客台帳", "sheet_id": 5},
-                                                                 {"name": "売上明細", "sheet_id": 6}]},
-        ]}
+        document = {
+            "format_version": 2,
+            "spreadsheets": [
+                {
+                    "spreadsheet_id": BOUND,
+                    "title": "売上",
+                    "named_ranges": [{"name": "消費税率", "range": "'集計表'!B1"}],
+                    "sheets": [{"name": "売上明細", "sheet_id": 1}, {"name": "集計表", "sheet_id": 2}],
+                },
+                {
+                    "spreadsheet_id": MASTER,
+                    "title": "台帳",
+                    "sheets": [{"name": "顧客台帳", "sheet_id": 5}, {"name": "売上明細", "sheet_id": 6}],
+                },
+            ],
+        }
         structure = limited(document, (), names)
         books = {s["spreadsheet_id"]: [sheet["name"] for sheet in s["sheets"]] for s in structure["spreadsheets"]}
         script = gas_redact.process({"Code.gs": CODE}, gas_redact.Context(names, "limited", BOUND))[0]
         refs = {(r["spreadsheet"], r["target"]) for r in script.references if r["target"]}
         bound, master = names.spreadsheet(BOUND), names.spreadsheet(MASTER)
         self.assertEqual(set(books), {bound, master})
-        self.assertIn((bound, books[bound][0]), refs)          # getSheetByName(SHEET) on the bound file
-        self.assertIn((bound, books[bound][1]), refs)          # getRange("'集計表'!B2")
-        self.assertIn((master, books[master][0]), refs)        # openById(MASTER_ID).getSheetByName('顧客台帳')
+        self.assertIn((bound, books[bound][0]), refs)  # getSheetByName(SHEET) on the bound file
+        self.assertIn((bound, books[bound][1]), refs)  # getRange("'集計表'!B2")
+        self.assertIn((master, books[master][0]), refs)  # openById(MASTER_ID).getSheetByName('顧客台帳')
         self.assertIn((bound, structure["spreadsheets"][0]["named_ranges"][0]["name"]), refs)
         # The same tab name in another file is another tab.
         self.assertNotEqual(books[bound][0], books[master][1])
@@ -414,8 +493,7 @@ class RedactionTest(unittest.TestCase):
         self.assertIn(MASTER, selected)
         self.assertEqual(revisions.versions, {})
         # The revision is observed when the context actually shows the book in detail.
-        context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, selected,
-                                     revisions=revisions)
+        context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND, selected, revisions=revisions)
         self.assertTrue(context.reveals(BOUND))
         self.assertEqual(revisions.versions, {BOUND: 3})
         self.assertTrue(context.reveals(MASTER))
@@ -436,18 +514,12 @@ class RedactionTest(unittest.TestCase):
     def test_reassigned_constant_is_recorded_unresolved_but_masking_unchanged(self):
         names = Pseudonyms(b"k" * 32)
         cases = {
-            "object member": (
-                f"const C = {{id: '{BOUND}'}}\nC.id = '{MASTER}';\n"
-                "SpreadsheetApp.openById(C.id);\n"),
-            "plain name": (
-                f"let X = '{BOUND}';\nX = '{MASTER}';\n"
-                "SpreadsheetApp.openById(X);\n"),
+            "object member": (f"const C = {{id: '{BOUND}'}}\nC.id = '{MASTER}';\nSpreadsheetApp.openById(C.id);\n"),
+            "plain name": (f"let X = '{BOUND}';\nX = '{MASTER}';\nSpreadsheetApp.openById(X);\n"),
         }
         for label, source in cases.items():
             with self.subTest(label=label):
-                result = gas_redact.process(
-                    {"Code.gs": source},
-                    gas_redact.Context(names, "limited", BOUND))[0]
+                result = gas_redact.process({"Code.gs": source}, gas_redact.Context(names, "limited", BOUND))[0]
                 refs = [r for r in result.references if r["api"] == "openById"]
                 self.assertEqual(len(refs), 2, result.references)
                 self.assertEqual([r["resolved"] for r in refs], [False, False])
@@ -457,43 +529,44 @@ class RedactionTest(unittest.TestCase):
                 self.assertNotIn(MASTER, result.text)
 
         # 一意に決まる定数と直接リテラルは，従来どおり解決済みとして記録する．
-        unique = (
-            f"const C = {{id: '{BOUND}'}}\nSpreadsheetApp.openById(C.id);\n"
-            f"SpreadsheetApp.openById('{MASTER}');\n")
-        result = gas_redact.process(
-            {"Code.gs": unique}, gas_redact.Context(names, "limited", BOUND))[0]
+        unique = f"const C = {{id: '{BOUND}'}}\nSpreadsheetApp.openById(C.id);\nSpreadsheetApp.openById('{MASTER}');\n"
+        result = gas_redact.process({"Code.gs": unique}, gas_redact.Context(names, "limited", BOUND))[0]
         refs = [r for r in result.references if r["api"] == "openById"]
         self.assertEqual([r["resolved"] for r in refs], [True, True])
-        self.assertEqual([r["spreadsheet"] for r in refs],
-                         [names.spreadsheet(BOUND), names.spreadsheet(MASTER)])
+        self.assertEqual([r["spreadsheet"] for r in refs], [names.spreadsheet(BOUND), names.spreadsheet(MASTER)])
 
     def test_open_calls_without_same_file_literal_record_unresolved_at_call(self):
         names = Pseudonyms(b"k" * 32)
         files = {
             "Defs.gs": f"const SHARED_ID = '{MASTER}';\n",
-            "Main.gs": "\n".join([
-                "SpreadsheetApp.openById(SHARED_ID);",
-                "function byParam(id) { SpreadsheetApp.openById(id); }",
-                "function byCall() { return SpreadsheetApp.openById(makeId()); }",
-                "function byUrl(url) { return SpreadsheetApp.openByUrl(url); }",
-                "SpreadsheetApp.openById('short');",
-            ]) + "\n",
+            "Main.gs": "\n".join(
+                [
+                    "SpreadsheetApp.openById(SHARED_ID);",
+                    "function byParam(id) { SpreadsheetApp.openById(id); }",
+                    "function byCall() { return SpreadsheetApp.openById(makeId()); }",
+                    "function byUrl(url) { return SpreadsheetApp.openByUrl(url); }",
+                    "SpreadsheetApp.openById('short');",
+                ]
+            )
+            + "\n",
         }
-        results = {r.name: r for r in gas_redact.process(
-            files, gas_redact.Context(names, "limited", BOUND))}
-        main_refs = [r for r in results["Main.gs"].references
-                     if r["api"] in ("openById", "openByUrl")]
+        results = {r.name: r for r in gas_redact.process(files, gas_redact.Context(names, "limited", BOUND))}
+        main_refs = [r for r in results["Main.gs"].references if r["api"] in ("openById", "openByUrl")]
         self.assertEqual(
             [(r["api"], r["line"], r["spreadsheet"], r["resolved"]) for r in main_refs],
-            [("openById", 1, None, False),
-             ("openById", 2, None, False),
-             ("openById", 3, None, False),
-             ("openByUrl", 4, None, False),
-             ("openById", 5, None, False)])
+            [
+                ("openById", 1, None, False),
+                ("openById", 2, None, False),
+                ("openById", 3, None, False),
+                ("openByUrl", 4, None, False),
+                ("openById", 5, None, False),
+            ],
+        )
         # 定義側ファイルでは既存どおり解決済みとして記録する（追跡範囲は広げない）．
         defs_refs = [r for r in results["Defs.gs"].references if r["api"] == "openById"]
-        self.assertEqual([(r["line"], r["spreadsheet"], r["resolved"]) for r in defs_refs],
-                         [(1, names.spreadsheet(MASTER), True)])
+        self.assertEqual(
+            [(r["line"], r["spreadsheet"], r["resolved"]) for r in defs_refs], [(1, names.spreadsheet(MASTER), True)]
+        )
         self.assertNotIn(MASTER, results["Main.gs"].text)
 
     def test_each_file_records_the_books_it_reveals_whatever_their_order(self):
@@ -517,22 +590,34 @@ class RedactionTest(unittest.TestCase):
                 self.assertEqual(context.revealed, {MASTER})
 
                 def disclosed(names):
-                    bundle = gas.Bundle(BOUND, "", Path("synthetic"), "full", "",
-                                        [results[name] for name in names], [],
-                                        frozenset(context.revealed))
+                    bundle = gas.Bundle(
+                        BOUND,
+                        "",
+                        Path("synthetic"),
+                        "full",
+                        "",
+                        [results[name] for name in names],
+                        [],
+                        frozenset(context.revealed),
+                    )
                     return bundle.disclosed_books()
 
                 self.assertEqual(disclosed(["B.gs"]), frozenset({MASTER}))  # first revealing file excluded
-                self.assertEqual(disclosed(["Broken.gs"]), frozenset())     # withheld body discloses nothing
+                self.assertEqual(disclosed(["Broken.gs"]), frozenset())  # withheld body discloses nothing
                 self.assertEqual(disclosed(["A.gs", "B.gs", "Broken.gs"]), frozenset({MASTER}))
 
     def test_range_sheet_prefix_preserves_quotes_and_rejects_unquoted_special_names(self):
         names = Pseudonyms(b"k" * 32)
-        names.remember(BOUND, {"sheets": [
-            {"sheet_id": 1, "name": "集計表"},
-            {"sheet_id": 2, "name": "2026-04"},
-            {"sheet_id": 3, "name": "重要!集計"},
-        ]})
+        names.remember(
+            BOUND,
+            {
+                "sheets": [
+                    {"sheet_id": 1, "name": "集計表"},
+                    {"sheet_id": 2, "name": "2026-04"},
+                    {"sheet_id": 3, "name": "重要!集計"},
+                ]
+            },
+        )
         source = (
             "function read() {\n"
             "  const ss = SpreadsheetApp.getActiveSpreadsheet();\n"
@@ -548,8 +633,8 @@ class RedactionTest(unittest.TestCase):
         summary = names.sheet(BOUND, "集計表")
         month = names.sheet(BOUND, "2026-04")
         important = names.sheet(BOUND, "重要!集計")
-        self.assertIn(f'ss.getRange("\'{month}\'!B2");', result.text)
-        self.assertIn(f'ss.getRange("\'{important}\'!C3");', result.text)
+        self.assertIn(f"ss.getRange(\"'{month}'!B2\");", result.text)
+        self.assertIn(f"ss.getRange(\"'{important}'!C3\");", result.text)
         self.assertIn(f"ss.getRange('{summary}!D4');", result.text)
         self.assertNotIn(f"{month}!E5", result.text)
         self.assertNotIn(f"{important}!F6", result.text)
@@ -601,13 +686,28 @@ class AnalysisTest(unittest.TestCase):
 
     def test_config_objects_menus_comparisons_and_formulas_keep_their_meaning(self):
         names = Pseudonyms(b"k" * 32)
-        structure = limited({"format_version": 2, "spreadsheets": [
-            {"spreadsheet_id": BOUND, "sheets": [{"name": "受注", "sheet_id": 0}, {"name": "月次集計", "sheet_id": 1}]},
-            {"spreadsheet_id": MASTER, "sheets": [{"name": "顧客マスタ", "sheet_id": 0}]}]}, (), names)
+        structure = limited(
+            {
+                "format_version": 2,
+                "spreadsheets": [
+                    {
+                        "spreadsheet_id": BOUND,
+                        "sheets": [{"name": "受注", "sheet_id": 0}, {"name": "月次集計", "sheet_id": 1}],
+                    },
+                    {"spreadsheet_id": MASTER, "sheets": [{"name": "顧客マスタ", "sheet_id": 0}]},
+                ],
+            },
+            (),
+            names,
+        )
         context = gas_redact.Context(names, "limited", BOUND)
         results = {r.name: r for r in gas_redact.process(PROJECT_FILES, context)}
         output = "".join(r.text for r in results.values())
-        orders, summary, customers = names.sheet(BOUND, "受注"), names.sheet(BOUND, "月次集計"), names.sheet(MASTER, "顧客マスタ")
+        orders, summary, customers = (
+            names.sheet(BOUND, "受注"),
+            names.sheet(BOUND, "月次集計"),
+            names.sheet(MASTER, "顧客マスタ"),
+        )
         self.assertIn(f"ORDER_SHEET: '{orders}'", results["Config.gs"].text)
         self.assertIn(f"CUSTOMER_SHEET: '{customers}'", results["Config.gs"].text)
         self.assertIn(f"MASTER_ID: '{names.spreadsheet(MASTER)}'", results["Config.gs"].text)
@@ -617,12 +717,24 @@ class AnalysisTest(unittest.TestCase):
         # Formulas follow the structure's rules: tab labels shared, literals hidden.
         self.assertIn(f"=SUMIFS('{orders}'!F:F,'{orders}'!E:E,\\\"〈伏せ字〉\\\")", results["Main.gs"].text)
         self.assertIn(f"=COUNTA({orders}!A:A)", results["Main.gs"].text)
-        for value in ("受注", "月次集計", "顧客マスタ", "出荷済", "受注管理", "Sup3rSecretPw", "sato@", "signing-secret", MASTER):
+        for value in (
+            "受注",
+            "月次集計",
+            "顧客マスタ",
+            "出荷済",
+            "受注管理",
+            "Sup3rSecretPw",
+            "sato@",
+            "signing-secret",
+            MASTER,
+        ):
             self.assertNotIn(value, output)
         refs = {(r["api"], r["target"]) for r in results["Config.gs"].references}
         self.assertIn(("getSheetByName", customers), refs)
-        self.assertEqual([[s["name"] for s in book["sheets"]] for book in structure["spreadsheets"]],
-                         [[orders, summary], [customers]])
+        self.assertEqual(
+            [[s["name"] for s in book["sheets"]] for book in structure["spreadsheets"]],
+            [[orders, summary], [customers]],
+        )
 
     def test_full_disclosure_still_hides_credentials_in_calls_and_properties(self):
         context = gas_redact.Context(Pseudonyms(b"k" * 32), "full", BOUND)
@@ -721,10 +833,11 @@ class FolderTest(OfflineProject):
     def test_unmigrated_legacy_registration_stops_marker_creation(self):
         legacy_id = "project-" + "cd" * 16
         with cell_exports._registry() as db, db:
-            db.execute("CREATE TABLE IF NOT EXISTS gas_projects "
-                       "(path TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL)")
-            db.execute("INSERT INTO gas_projects VALUES (?,?)",
-                       (os.path.normcase(str(self.project.absolute().resolve())), legacy_id))
+            db.execute("CREATE TABLE IF NOT EXISTS gas_projects (path TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL)")
+            db.execute(
+                "INSERT INTO gas_projects VALUES (?,?)",
+                (os.path.normcase(str(self.project.absolute().resolve())), legacy_id),
+            )
         marker = self.project / cell_exports.PROJECT_ID_FILE
         self.assertFalse(marker.exists())
         with self.assertRaises(ValueError) as caught:
@@ -743,15 +856,19 @@ class FolderTest(OfflineProject):
             return "{}", 0
 
         self.history().update(BOUND, {"structure": ("許可", 0)})
-        with patch.object(execution.structure, "extract", side_effect=extract), \
-                patch("spsheet_core.google.reader"), \
-                patch.object(execution, "_choose_structure_disclosure", side_effect=AssertionError):
-            self.assertEqual(read.main(["request", "structure", BOUND, "--project", self.project.name]), 0,
-                             self.err.getvalue())
+        with (
+            patch.object(execution.structure, "extract", side_effect=extract),
+            patch("spsheet_core.google.reader"),
+            patch.object(execution, "_choose_structure_disclosure", side_effect=AssertionError),
+        ):
+            self.assertEqual(
+                read.main(["request", "structure", BOUND, "--project", self.project.name]), 0, self.err.getvalue()
+            )
         folder = gas.find(gas.private_root(self.project), BOUND)
         self.assertIn("合成の売上ブック", folder.name)
-        self.assertEqual(seen["pseudonyms"].sheet(BOUND, "x"),
-                         cell_exports.project_pseudonyms(self.project).sheet(BOUND, "x"))
+        self.assertEqual(
+            seen["pseudonyms"].sheet(BOUND, "x"), cell_exports.project_pseudonyms(self.project).sheet(BOUND, "x")
+        )
         self.assertNotIn("合成の売上ブック", self.out.getvalue() + self.err.getvalue())
 
     def request(self, *args, review=None):
@@ -763,6 +880,7 @@ class FolderTest(OfflineProject):
         def review(project, sid, pseudonyms, full_books=None, **_):
             # The preview choice is one-time; nothing stored gates it.
             return gas.prepare(project, sid, disclosure, pseudonyms, full_books)
+
         return review
 
     def test_nested_release_and_archive_are_private_and_attested(self):
@@ -775,7 +893,7 @@ class FolderTest(OfflineProject):
         for root in (active, retained):
             self.assertTrue(gas.verify_release_acl((root, *root.rglob("*"))))
             self.assertEqual((root / "lib/sub/Util.gs").read_bytes(), b"function util() {}")
-        attempt, = store.db.execute("SELECT attempt_id FROM publication_intents").fetchone()
+        (attempt,) = store.db.execute("SELECT attempt_id FROM publication_intents").fetchone()
         receipt = store.publication_receipt(attempt)
         self.assertEqual(receipt[-1], "CONFIRMED")
         self.assertEqual(receipt[3], gas_records.gas_receipt(active))
@@ -829,10 +947,11 @@ class FolderTest(OfflineProject):
     def test_reader_timeout_and_missing_grant_stop_publication(self):
         bundle, pseudonyms = self._publish_bundle()
         with patch.dict(os.environ, {"SPSHEET_GAS_READER": "*S-1-5-11"}):
-            for effect in (gas.subprocess.TimeoutExpired("icacls", 60),
-                           SimpleNamespace(returncode=0)):
-                with patch.object(gas.subprocess, "run", side_effect=[effect] * 3), \
-                        self.assertRaises(gas.PublicationRejected) as caught:
+            for effect in (gas.subprocess.TimeoutExpired("icacls", 60), SimpleNamespace(returncode=0)):
+                with (
+                    patch.object(gas.subprocess, "run", side_effect=[effect] * 3),
+                    self.assertRaises(gas.PublicationRejected) as caught,
+                ):
                     gas.publish(self.project, bundle, pseudonyms, publisher=self.fail)
                 self.assertEqual(caught.exception.reason, "gas_release_acl")
 
@@ -861,8 +980,9 @@ class FolderTest(OfflineProject):
         return gas.prepare(self.project, BOUND, "limited", pseudonyms), pseudonyms
 
     def test_readonly_gas_registration_lookup_creates_nothing(self):
-        from contextlib import closing
         import sqlite3
+        from contextlib import closing
+
         with tempfile.TemporaryDirectory() as temporary:
             missing_home = Path(temporary) / "no-home"
             with patch.object(access, "home", return_value=missing_home):
@@ -880,8 +1000,9 @@ class FolderTest(OfflineProject):
                 with self.assertRaises(ValueError):
                     cell_exports.gas_project_id(self.project, create=False)
             with closing(sqlite3.connect(registry)) as db:
-                self.assertIsNone(db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gas_projects'").fetchone())
+                self.assertIsNone(
+                    db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gas_projects'").fetchone()
+                )
             registry.write_bytes(b"not a database")
             with patch.object(access, "home", return_value=home):
                 with self.assertRaises(ValueError):
@@ -923,8 +1044,7 @@ class FolderTest(OfflineProject):
         self.assertEqual(len(releases), 1)
         archive = gas.private_root(self.project) / "archive"
         self.assertEqual([path.name for path in archive.iterdir()], [releases[0].name])
-        self.assertEqual((releases[0] / "Code.gs").read_bytes(),
-                         (archive / releases[0].name / "Code.gs").read_bytes())
+        self.assertEqual((releases[0] / "Code.gs").read_bytes(), (archive / releases[0].name / "Code.gs").read_bytes())
 
     def test_publish_exposure_rename_failure_preserves_stage_and_archive(self):
         bundle, pseudonyms = self._publish_bundle()
@@ -972,16 +1092,15 @@ class FolderTest(OfflineProject):
         exposed_bytes = (exposed / "Code.gs").read_bytes()
         [(release_id, _path, digest, state)] = gas_records.unresolved_gas_generations(self.project, label)
         self.assertEqual((release_id, state), (exposed.name, "READY"))
-        gas_records.gas_release(self.project, label, release_id, exposed, digest,
-                                "VISIBLE_UNCONFIRMED", expected="READY")
-        current = gas.publish(self.project, bundle, pseudonyms,
-                              publisher=lambda path, digest, expose: expose())
+        gas_records.gas_release(
+            self.project, label, release_id, exposed, digest, "VISIBLE_UNCONFIRMED", expected="READY"
+        )
+        current = gas.publish(self.project, bundle, pseudonyms, publisher=lambda path, digest, expose: expose())
         self.assertNotEqual(current, exposed)
         # The exposed folder was confirmed, never deleted, and superseded.
         self.assertEqual((exposed / "Code.gs").read_bytes(), exposed_bytes)
         with gas_records._registry() as db:
-            states = dict(db.execute(
-                "SELECT release_id,state FROM gas_release_generations").fetchall())
+            states = dict(db.execute("SELECT release_id,state FROM gas_release_generations").fetchall())
         self.assertEqual(states, {exposed.name: "PUBLISHED", current.name: "PUBLISHED"})
         active = gas_records.active_gas_release(self.project, label)
         self.assertEqual(active[0].name, current.name)
@@ -1000,8 +1119,7 @@ class FolderTest(OfflineProject):
         with self.assertRaises(gas.PublicationUncertain):
             gas.publish(self.project, bundle, pseudonyms, publisher=expose_then_lose)
         lost_id = next((gas.private_root(self.project) / "archive").iterdir()).name
-        current = gas.publish(self.project, bundle, pseudonyms,
-                              publisher=lambda path, digest, expose: expose())
+        current = gas.publish(self.project, bundle, pseudonyms, publisher=lambda path, digest, expose: expose())
         self.assertEqual(current.name, next((self.project / "sources" / label / "releases").iterdir()).name)
         self.assertEqual(gas_records.unresolved_gas_generations(self.project, label), [])
         self.assertIsNone(gas_records.gas_receipt(self.project / "sources" / label / "releases" / lost_id))
@@ -1021,8 +1139,7 @@ class FolderTest(OfflineProject):
         exposed = next(releases.iterdir())
         (exposed / "Code.gs").write_bytes(b"tampered synthetic\n")
         with self.assertRaises(gas.PublicationRejected) as failure:
-            gas.publish(self.project, bundle, pseudonyms,
-                        publisher=lambda path, digest, expose: expose())
+            gas.publish(self.project, bundle, pseudonyms, publisher=lambda path, digest, expose: expose())
         self.assertEqual(failure.exception.reason, "gas_release_mismatch")
         self.assertIn(exposed.name, str(failure.exception))
         self.assertEqual((exposed / "Code.gs").read_bytes(), b"tampered synthetic\n")
@@ -1031,8 +1148,7 @@ class FolderTest(OfflineProject):
     def _first_active_then_exposed(self):
         bundle, pseudonyms = self._publish_bundle()
         label = pseudonyms.spreadsheet(BOUND)[1:-1]
-        first = gas.publish(self.project, bundle, pseudonyms,
-                            publisher=lambda path, digest, expose: expose())
+        first = gas.publish(self.project, bundle, pseudonyms, publisher=lambda path, digest, expose: expose())
 
         def expose_then_fail(path, digest, expose):
             expose()
@@ -1049,8 +1165,7 @@ class FolderTest(OfflineProject):
         exposed_bytes = (exposed / "Code.gs").read_bytes()
         shutil.rmtree(gas.private_root(self.project) / "archive" / exposed.name)
         with self.assertRaises(gas.PublicationRejected) as failure:
-            gas.publish(self.project, bundle, _pseudonyms,
-                        publisher=lambda path, digest, expose: expose())
+            gas.publish(self.project, bundle, _pseudonyms, publisher=lambda path, digest, expose: expose())
         self.assertEqual(failure.exception.reason, "gas_release_mismatch")
         self.assertIn(exposed.name, str(failure.exception))
         self.assertEqual((exposed / "Code.gs").read_bytes(), exposed_bytes)
@@ -1065,8 +1180,7 @@ class FolderTest(OfflineProject):
         retained = gas.private_root(self.project) / "archive" / exposed.name
         (retained / "Code.gs").write_bytes(b"tampered synthetic\n")
         with self.assertRaises(gas.PublicationRejected) as failure:
-            gas.publish(self.project, bundle, pseudonyms,
-                        publisher=lambda path, digest, expose: expose())
+            gas.publish(self.project, bundle, pseudonyms, publisher=lambda path, digest, expose: expose())
         self.assertEqual(failure.exception.reason, "gas_release_mismatch")
         self.assertIn(exposed.name, str(failure.exception))
         releases = self.project / "sources" / label / "releases"
@@ -1089,10 +1203,17 @@ class FolderTest(OfflineProject):
                 project TEXT NOT NULL, label TEXT NOT NULL, release_id TEXT NOT NULL,
                 path TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL,
                 PRIMARY KEY(project,label,release_id))""")
-            db.execute("INSERT INTO gas_release_generations VALUES (?,?,?,?,?,?)",
-                       (gas_records.gas_project_id(self.project), label, release_id,
-                        (Path("sources") / label / "releases" / release_id).as_posix(),
-                        generation_digest or digest, "READY"))
+            db.execute(
+                "INSERT INTO gas_release_generations VALUES (?,?,?,?,?,?)",
+                (
+                    gas_records.gas_project_id(self.project),
+                    label,
+                    release_id,
+                    (Path("sources") / label / "releases" / release_id).as_posix(),
+                    generation_digest or digest,
+                    "READY",
+                ),
+            )
         if drop_generation:
             with gas_records._registry() as db, db:
                 db.execute("DELETE FROM gas_release_generations WHERE release_id=?", (release_id,))
@@ -1112,22 +1233,24 @@ class FolderTest(OfflineProject):
         self.assertEqual(gas_records.gas_originals_and_books(folder), (originals, [MASTER]))
         with gas_records._registry() as db:
             self.assertEqual(
-                db.execute("SELECT files FROM gas_originals WHERE path=?", (folder.name,)).fetchone()[0],
-                recorded)
+                db.execute("SELECT files FROM gas_originals WHERE path=?", (folder.name,)).fetchone()[0], recorded
+            )
 
     def test_ensure_gas_receipt_refuses_unconfirmed_originals_without_overwriting(self):
-        for label, kwargs in (("generation digest mismatch", {"generation_digest": "b" * 64}),
-                              ("no generation", {"drop_generation": True}),
-                              ("damaged record", {"damage_originals": True})):
+        for label, kwargs in (
+            ("generation digest mismatch", {"generation_digest": "b" * 64}),
+            ("no generation", {"drop_generation": True}),
+            ("damaged record", {"damage_originals": True}),
+        ):
             with self.subTest(label=label):
                 folder, _release_id, digest, _originals, recorded = self._receipt_fixture(**kwargs)
                 self.assertFalse(gas_records.ensure_gas_receipt(folder, digest))
                 self.assertIsNone(gas_records.gas_receipt(folder))
                 with gas_records._registry() as db:
                     self.assertEqual(
-                        db.execute("SELECT files FROM gas_originals WHERE path=?",
-                                   (folder.name,)).fetchone()[0],
-                        recorded)
+                        db.execute("SELECT files FROM gas_originals WHERE path=?", (folder.name,)).fetchone()[0],
+                        recorded,
+                    )
 
     def test_ensure_gas_receipt_without_originals_completes_receipt(self):
         pseudonyms = cell_exports.project_pseudonyms(self.project)
@@ -1153,14 +1276,13 @@ class FolderTest(OfflineProject):
         self.assertEqual(code, 0, self.err.getvalue())
         pseudonyms = cell_exports.project_pseudonyms(self.project)
         active = gas.verify(self.project, BOUND, pseudonyms)
-        attempt, = store.db.execute(
-            "SELECT attempt_id FROM publication_intents WHERE scope='gas'").fetchone()
+        (attempt,) = store.db.execute("SELECT attempt_id FROM publication_intents WHERE scope='gas'").fetchone()
         with store.db:
             store.db.execute(
-                "UPDATE attempts SET state='VISIBLE_UNCONFIRMED',effect='possibly_visible' "
-                "WHERE attempt_id=?", (attempt,))
-            store.db.execute(
-                "UPDATE publication_intents SET state='PENDING' WHERE attempt_id=?", (attempt,))
+                "UPDATE attempts SET state='VISIBLE_UNCONFIRMED',effect='possibly_visible' WHERE attempt_id=?",
+                (attempt,),
+            )
+            store.db.execute("UPDATE publication_intents SET state='PENDING' WHERE attempt_id=?", (attempt,))
         return store, pseudonyms, active, attempt
 
     def test_writable_verify_settles_history_pending_for_published_generation(self):
@@ -1207,9 +1329,7 @@ class FolderTest(OfflineProject):
     def test_second_publish_does_not_settle_active_history_when_receipt_mismatches(self):
         store, pseudonyms, active, attempt = self._history_pending_after_releases_published()
         with gas_records._registry() as db, db:
-            changed = db.execute(
-                "UPDATE gas_releases SET digest=? WHERE path=?",
-                ("0" * 64, active.name)).rowcount
+            changed = db.execute("UPDATE gas_releases SET digest=? WHERE path=?", ("0" * 64, active.name)).rowcount
         self.assertEqual(changed, 1)
         # A receipt contradiction leaves the old intent unsettled, but the
         # share being started is not blocked by this best-effort scan.
@@ -1222,15 +1342,16 @@ class FolderTest(OfflineProject):
         store, pseudonyms, active, attempt = self._history_pending_after_releases_published()
         duplicate_attempt = store.create_attempt(BOUND, "read")
         row = store.db.execute(
-            "SELECT project_id,project,scope,locator,digest,basis,state "
-            "FROM publication_intents WHERE attempt_id=?", (attempt,)).fetchone()
+            "SELECT project_id,project,scope,locator,digest,basis,state FROM publication_intents WHERE attempt_id=?",
+            (attempt,),
+        ).fetchone()
         with store.db:
             store.db.execute(
-                "INSERT INTO publication_intents VALUES (?,?,?,?,?,?,?,?)",
-                (duplicate_attempt, *row[:6], "CONFIRMED"))
+                "INSERT INTO publication_intents VALUES (?,?,?,?,?,?,?,?)", (duplicate_attempt, *row[:6], "CONFIRMED")
+            )
             store.db.execute(
-                "UPDATE attempts SET state='PUBLISHED',effect='published' WHERE attempt_id=?",
-                (duplicate_attempt,))
+                "UPDATE attempts SET state='PUBLISHED',effect='published' WHERE attempt_id=?", (duplicate_attempt,)
+            )
         current = self._publish_again_with_store(store)
         self.assertNotEqual(current.name, active.name)
         self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")
@@ -1257,8 +1378,7 @@ class FolderTest(OfflineProject):
         self.assertEqual(store.publication_receipt(first_attempt)[-1], "PENDING")
         self.assertEqual(store.attempt(first_attempt)[6], "VISIBLE_UNCONFIRMED")
         label = pseudonyms.spreadsheet(BOUND)[1:-1]
-        [(first_id, _path, _digest, first_state)] = gas_records.unresolved_gas_generations(
-            self.project, label)
+        [(first_id, _path, _digest, first_state)] = gas_records.unresolved_gas_generations(self.project, label)
         self.assertEqual(first_state, "READY")
 
         second_attempt = store.create_attempt(BOUND, "read")
@@ -1273,8 +1393,7 @@ class FolderTest(OfflineProject):
         self.assertEqual(store.attempt(first_attempt)[6], "PUBLISHED")
         self.assertEqual(store.publication_receipt(second_attempt)[-1], "PENDING")
         with gas_records._registry() as db:
-            states = dict(db.execute(
-                "SELECT release_id,state FROM gas_release_generations").fetchall())
+            states = dict(db.execute("SELECT release_id,state FROM gas_release_generations").fetchall())
         self.assertEqual(states, {first_id: "PUBLISHED", current.name: "PUBLISHED"})
         self.assertEqual(gas_records.active_gas_release(self.project, label)[0].name, current.name)
 
@@ -1283,8 +1402,10 @@ class FolderTest(OfflineProject):
 
         bundle, pseudonyms = self._publish_bundle()
         label = pseudonyms.spreadsheet(BOUND)[1:-1]
-        for recorded, state, receipt in (("READY", ("ABORTED_PRE_SEND", "none"), "ABORTED"),
-                                         ("VISIBLE_UNCONFIRMED", ("VISIBLE_UNCONFIRMED", "possibly_visible"), "PENDING")):
+        for recorded, state, receipt in (
+            ("READY", ("ABORTED_PRE_SEND", "none"), "ABORTED"),
+            ("VISIBLE_UNCONFIRMED", ("VISIBLE_UNCONFIRMED", "possibly_visible"), "PENDING"),
+        ):
             with self.subTest(recorded=recorded):
                 store = self.history()
                 attempt = store.create_attempt(BOUND, "read")
@@ -1294,8 +1415,9 @@ class FolderTest(OfflineProject):
                 def expose_then_lose(path, digest, expose):
                     gate(path, digest, expose)
                     if recorded != "READY":
-                        gas_records.gas_release(self.project, label, path.name, path, digest,
-                                                recorded, expected="READY")
+                        gas_records.gas_release(
+                            self.project, label, path.name, path, digest, recorded, expected="READY"
+                        )
                     shutil.rmtree(path)
                     raise RuntimeError("synthetic failure after loss")
 
@@ -1304,6 +1426,7 @@ class FolderTest(OfflineProject):
 
                 def share(path, digest, expose):
                     expose()
+
                 share.store = store
                 if recorded == "READY":
                     # While the ledger cannot be written, the evidence stays for the next share.
@@ -1312,8 +1435,10 @@ class FolderTest(OfflineProject):
                     self.assertEqual(len(gas_records.unresolved_gas_generations(self.project, label)), 1)
                 gas.publish(self.project, bundle, pseudonyms, publisher=share)
                 self.assertEqual(gas_records.unresolved_gas_generations(self.project, label), [])
-                self.assertEqual(store.db.execute(
-                    "SELECT state,effect FROM attempts WHERE attempt_id=?", (attempt,)).fetchone(), state)
+                self.assertEqual(
+                    store.db.execute("SELECT state,effect FROM attempts WHERE attempt_id=?", (attempt,)).fetchone(),
+                    state,
+                )
                 self.assertEqual(store.publication_receipt(attempt)[-1], receipt)
 
     def test_publish_staging_collision_keeps_the_existing_folder(self):
@@ -1328,8 +1453,12 @@ class FolderTest(OfflineProject):
 
         with patch.object(Path, "mkdir", colliding):
             with self.assertRaises(gas.PublicationRejected):
-                gas.publish(self.project, bundle, pseudonyms,
-                            publisher=lambda path, digest, expose: (_ for _ in ()).throw(AssertionError()))
+                gas.publish(
+                    self.project,
+                    bundle,
+                    pseudonyms,
+                    publisher=lambda path, digest, expose: (_ for _ in ()).throw(AssertionError()),
+                )
         staging = gas.private_root(self.project) / "release-staging"
         self.assertEqual(len(list(staging.iterdir())), 1)
 
@@ -1345,8 +1474,12 @@ class FolderTest(OfflineProject):
 
         with patch.object(Path, "mkdir", colliding):
             with self.assertRaises(gas.PublicationRejected):
-                gas.publish(self.project, bundle, pseudonyms,
-                            publisher=lambda path, digest, expose: (_ for _ in ()).throw(AssertionError()))
+                gas.publish(
+                    self.project,
+                    bundle,
+                    pseudonyms,
+                    publisher=lambda path, digest, expose: (_ for _ in ()).throw(AssertionError()),
+                )
         archive = gas.private_root(self.project) / "archive"
         self.assertEqual(len(list(archive.iterdir())), 1)
         staging = gas.private_root(self.project) / "release-staging"
@@ -1354,14 +1487,27 @@ class FolderTest(OfflineProject):
 
     def test_confirmed_sources_are_shared_and_replaced_on_reimport(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
-        self.place(folder, {"Code.gs": CODE, "index.html": HTML, "appsscript.json": MANIFEST, ".clasp.json": "{}", ".clasprc.json": "{}",
-                            "keys/secret.txt": SLACK, "Broken.gs": "function (", "lib/Util.gs": "function util() {}"})
+        self.place(
+            folder,
+            {
+                "Code.gs": CODE,
+                "index.html": HTML,
+                "appsscript.json": MANIFEST,
+                ".clasp.json": "{}",
+                ".clasprc.json": "{}",
+                "keys/secret.txt": SLACK,
+                "Broken.gs": "function (",
+                "lib/Util.gs": "function util() {}",
+            },
+        )
         code, _ = self.request("--id", BOUND, review=self.confirm())
         self.assertEqual(code, 0, self.err.getvalue())
         label = cell_exports.project_pseudonyms(self.project).spreadsheet(BOUND)[1:-1]
         shared = gas.verify(self.project, BOUND, cell_exports.project_pseudonyms(self.project))
-        self.assertEqual({p.relative_to(shared).as_posix() for p in shared.rglob("*") if p.is_file()},
-                         {"Code.gs", "index.html", "appsscript.json", "lib/Util.gs", "manifest.json"})
+        self.assertEqual(
+            {p.relative_to(shared).as_posix() for p in shared.rglob("*") if p.is_file()},
+            {"Code.gs", "index.html", "appsscript.json", "lib/Util.gs", "manifest.json"},
+        )
         everything = "".join(p.read_text(encoding="utf-8") for p in shared.rglob("*") if p.is_file())
         everything += self.out.getvalue() + self.err.getvalue()
         for value in CANARIES + TEXT + (".clasp.json", ".clasprc.json", "secret.txt"):
@@ -1374,19 +1520,24 @@ class FolderTest(OfflineProject):
         self.assertTrue(any(r["api"] == "getSheetByName" and not r["resolved"] for r in manifest["references"]))
         self.assertIn(f"sources/{label}/releases/", self.out.getvalue())
         previous = shared
-        previous_bytes = {p.relative_to(previous).as_posix(): p.read_bytes()
-                          for p in previous.rglob("*") if p.is_file()}
+        previous_bytes = {
+            p.relative_to(previous).as_posix(): p.read_bytes() for p in previous.rglob("*") if p.is_file()
+        }
         # Re-import creates a new immutable generation and leaves the old release intact.
         (folder / "gas" / "index.html").unlink()
         self.assertEqual(self.request("--id", BOUND, review=self.confirm())[0], 0)
         current = gas.verify(self.project, BOUND, cell_exports.project_pseudonyms(self.project))
         self.assertNotEqual(previous, current)
         self.assertTrue((previous / "index.html").exists())
-        self.assertEqual({p.relative_to(previous).as_posix(): p.read_bytes()
-                          for p in previous.rglob("*") if p.is_file()}, previous_bytes)
+        self.assertEqual(
+            {p.relative_to(previous).as_posix(): p.read_bytes() for p in previous.rglob("*") if p.is_file()},
+            previous_bytes,
+        )
         self.assertFalse((current / "index.html").exists())
-        self.assertIn(cell_exports.project_pseudonyms(self.project).sheet(BOUND, "売上明細"),
-                      (current / "Code.gs").read_text(encoding="utf-8"))
+        self.assertIn(
+            cell_exports.project_pseudonyms(self.project).sheet(BOUND, "売上明細"),
+            (current / "Code.gs").read_text(encoding="utf-8"),
+        )
 
     def test_source_limits_before_loading_contents(self):
         folder = gas.ensure_folder(self.project, BOUND, "売上")
@@ -1400,8 +1551,11 @@ class FolderTest(OfflineProject):
         names = cell_exports.project_pseudonyms(self.project)
 
         def snapshot(title, sid, rid):
-            data = {"spreadsheet_id": BOUND, "sheets": [{"sheet_id": sid, "name": title}],
-                    "named_ranges": [{"name": title, "namedRangeId": rid}]}
+            data = {
+                "spreadsheet_id": BOUND,
+                "sheets": [{"sheet_id": sid, "name": title}],
+                "named_ranges": [{"name": title, "namedRangeId": rid}],
+            }
             book = limited({"spreadsheets": [data]}, (), names)["spreadsheets"][0]
             cell_exports.save_index(self.project, names)
             return book["sheets"][0]["name"], book["named_ranges"][0]["name"]
@@ -1424,9 +1578,13 @@ ss.getRangeByName("invoices");"""
 
     def test_normalized_collisions_are_not_identities(self):
         names = Pseudonyms(b"k" * 32)
-        names.remember(BOUND, {"sheets": [{"name": "Straße", "sheet_id": 0}, {"name": "Strasse", "sheet_id": 1}],
-                               "named_ranges": [{"name": "Rate", "namedRangeId": "a"},
-                                                {"name": "RATE", "namedRangeId": "b"}]})
+        names.remember(
+            BOUND,
+            {
+                "sheets": [{"name": "Straße", "sheet_id": 0}, {"name": "Strasse", "sheet_id": 1}],
+                "named_ranges": [{"name": "Rate", "namedRangeId": "a"}, {"name": "RATE", "namedRangeId": "b"}],
+            },
+        )
         self.assertNotEqual(names.sheet(BOUND, "Straße"), names.sheet(BOUND, "Strasse"))
         self.assertNotEqual(names.named_range(BOUND, "Rate"), names.named_range(BOUND, "RATE"))
         code = """const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -1443,10 +1601,13 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
 
     def test_formula_dependencies_do_not_select_the_last_normalized_match(self):
         from spsheet_get import formula
-        names = formula.workbook_names({
-            "sheets": [{"properties": {"title": "First"}}, {"properties": {"title": "Second", "sheetId": 1}}],
-            "namedRanges": [{"name": "Rate", "range": {}}, {"name": "RATE", "range": {"sheetId": 1}}],
-        })
+
+        names = formula.workbook_names(
+            {
+                "sheets": [{"properties": {"title": "First"}}, {"properties": {"title": "Second", "sheetId": 1}}],
+                "namedRanges": [{"name": "Rate", "range": {}}, {"name": "RATE", "range": {"sheetId": 1}}],
+            }
+        )
         self.assertEqual(formula.dependencies("=Rate", names)["sheets"], ["First"])
         self.assertEqual(formula.dependencies("=RATE", names)["sheets"], ["Second"])
         unresolved = formula.dependencies("=rate", names)
@@ -1458,8 +1619,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
 
         def rejected(reason):
             with redirect_stdout(io.StringIO()) as output:
-                code, store = self.request("--id", BOUND, "--verify", "--result-format=json",
-                                           review=AssertionError)
+                code, store = self.request("--id", BOUND, "--verify", "--result-format=json", review=AssertionError)
             result = json.loads(output.getvalue())
             self.assertEqual((code, result["status"], result["reason"]), (1, "rejected", reason))
             self.assertNotIn("public_artifact_ref", result)
@@ -1512,18 +1672,27 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         folder = gas.ensure_folder(self.project, BOUND)
         self.place(folder, {"Code.gs": CODE})
         for stage, reason in (("review", "review_ui"), ("publish", "gas_release_acl")):
-            with (self.subTest(stage=stage), patch("spsheet_core.task_shell.TaskReviewShell"),
-                  patch.object(gas, "GasReview") as screen, patch.object(gas, "verify_release_acl", return_value=False),
-                  redirect_stdout(io.StringIO()) as output):
+            with (
+                self.subTest(stage=stage),
+                patch("spsheet_core.task_shell.TaskReviewShell"),
+                patch.object(gas, "GasReview") as screen,
+                patch.object(gas, "verify_release_acl", return_value=False),
+                redirect_stdout(io.StringIO()) as output,
+            ):
                 # A failed, closed preview has neither a usable bundle nor consent.
                 screen.return_value.result = screen.return_value.bundle = (
                     gas.prepare(self.project, BOUND, "limited", cell_exports.project_pseudonyms(self.project))
-                    if stage == "publish" else None)
-                code = read.main(["request", "gas", "--project", self.project.name, "--id", BOUND,
-                                  "--result-format=json"])
+                    if stage == "publish"
+                    else None
+                )
+                code = read.main(
+                    ["request", "gas", "--project", self.project.name, "--id", BOUND, "--result-format=json"]
+                )
                 result = json.loads(output.getvalue())
-                self.assertEqual((code, result["status"], result["effect"], result.get("stage"), result.get("reason")),
-                                 (1, "rejected", "none", stage, reason))
+                self.assertEqual(
+                    (code, result["status"], result["effect"], result.get("stage"), result.get("reason")),
+                    (1, "rejected", "none", stage, reason),
+                )
                 store = self.history()
                 self.assertIsNone(store.publication_receipt(store.find_attempt(result["request_ref"])[0]))
         self.assertFalse(list((self.project / "sources").rglob("manifest.json")))
@@ -1540,8 +1709,10 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         with patch.object(Path, "rename", fail_after_rename), redirect_stdout(io.StringIO()) as output:
             code, store = self.request("--id", BOUND, "--result-format=json", review=self.confirm())
         result = json.loads(output.getvalue())
-        self.assertEqual((code, result["status"], result["effect"], result["safe_next"]),
-                         (3, "publication_unknown", "possibly_visible", "ask_human_reconcile"))
+        self.assertEqual(
+            (code, result["status"], result["effect"], result["safe_next"]),
+            (3, "publication_unknown", "possibly_visible", "ask_human_reconcile"),
+        )
         self.assertNotIn("public_artifact_ref", result)
         attempt = store.find_attempt(result["request_ref"])
         self.assertEqual(attempt[6], "VISIBLE_UNCONFIRMED")
@@ -1554,6 +1725,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
 
     def test_manifest_lists_digests_and_a_failed_replace_keeps_the_previous_copy(self):
         import hashlib
+
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"Code.gs": CODE, "lib/Util.gs": "function util() {}"})
         self.assertEqual(self.request("--id", BOUND, review=self.confirm())[0], 0)
@@ -1572,15 +1744,18 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertEqual(gas.verify(self.project, BOUND, pseudonyms), shared)
 
         real_release = gas_records.gas_release
+
         def fail_active(project, label, release_id, path, digest, state, **kwargs):
             if state == "PUBLISHED":
                 raise OSError("synthetic journal failure")
             return real_release(project, label, release_id, path, digest, state, **kwargs)
+
         with patch.object(gas_records, "gas_release", side_effect=fail_active):
             code, store = self.request("--id", BOUND, review=self.confirm())
         self.assertEqual(code, 3)
-        self.assertEqual(store.db.execute("SELECT count(*) FROM publication_intents WHERE state='PENDING'").fetchone(),
-                         (1,))
+        self.assertEqual(
+            store.db.execute("SELECT count(*) FROM publication_intents WHERE state='PENDING'").fetchone(), (1,)
+        )
         self.assertEqual(gas.verify(self.project, BOUND, pseudonyms), shared)
 
     def test_a_reference_changed_during_review_stops_detailed_sharing(self):
@@ -1596,12 +1771,15 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             store.update(MASTER, {}, auto_disclosure="full")
             store.update(MASTER, {}, auto_disclosure="limited")
             return bundle
+
         self.assertEqual(self.request("--id", BOUND, review=selecting)[0], 1)
         self.assertFalse(list((self.project / "sources").rglob("manifest.json")))
         self.assertEqual(self.request("--id", BOUND, review=self.confirm("full"))[0], 0)
-        body = (gas.verify(self.project, BOUND, cell_exports.project_pseudonyms(self.project)) / "Code.gs").read_text(encoding="utf-8")
-        self.assertIn("売上明細", body)       # the bound book, chosen in full for this share
-        self.assertNotIn(MASTER, body)      # an unselected reference stays a pseudonym
+        body = (gas.verify(self.project, BOUND, cell_exports.project_pseudonyms(self.project)) / "Code.gs").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("売上明細", body)  # the bound book, chosen in full for this share
+        self.assertNotIn(MASTER, body)  # an unselected reference stays a pseudonym
         self.assertNotIn("顧客台帳", body)
 
     def test_a_reference_revealed_in_a_later_included_file_still_stops_the_share_on_change(self):
@@ -1658,6 +1836,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
 
         def full(project, sid, pseudonyms, full_books=None, **_):
             return gas.prepare(project, sid, "full", pseudonyms, {sid})
+
         self.assertEqual(self.request("--id", BOUND, review=full)[0], 0)
         # Chosen for this share only: nothing stored changes, and the share-time
         # revealed set is recorded only in the private record. The public manifest carries
@@ -1674,18 +1853,28 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
 
     def test_gas_target_must_be_unambiguous_before_share_or_verify(self):
         base = ["--project", self.project.name]
-        for target in (["--standalone", ""], ["--standalone="], ["--standalone", "集計①"],
-                       ["--standalone", "申込", "--standalone=集計"],
-                       ["--standalone", "申込", "--standalone"], ["--standalone", "--standalone"],
-                       ["--id", BOUND, "--id=" + MASTER], ["--id", BOUND, "--id", BOUND]):
+        for target in (
+            ["--standalone", ""],
+            ["--standalone="],
+            ["--standalone", "集計①"],
+            ["--standalone", "申込", "--standalone=集計"],
+            ["--standalone", "申込", "--standalone"],
+            ["--standalone", "--standalone"],
+            ["--id", BOUND, "--id=" + MASTER],
+            ["--id", BOUND, "--id", BOUND],
+        ):
             for mode in ([], ["--verify"]):
                 with self.subTest(target=target, mode=mode), self.assertRaises(execution.Rejected):
                     execution.read_request("gas", base + target + mode)
 
     def test_standalone_labels_allow_width_and_case_but_not_compatibility_aliases(self):
         self.assertEqual(gas.standalone_label("ｶﾞｽＡ１"), gas.standalone_label("ガスa1"))
-        for alias, existing in (("集計①", "集計1"), ("第Ⅳ期", "第iv期"), ("㍿管理", "株式会社管理"),
-                                ("Straße", "strasse")):
+        for alias, existing in (
+            ("集計①", "集計1"),
+            ("第Ⅳ期", "第iv期"),
+            ("㍿管理", "株式会社管理"),
+            ("Straße", "strasse"),
+        ):
             with self.subTest(alias=alias):
                 with self.assertRaises(ValueError):
                     gas.standalone_label(alias)
@@ -1695,8 +1884,10 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
     def test_standalone_detail_is_per_review_and_selects_its_references(self):
         names = cell_exports.project_pseudonyms(self.project)
         store = self.history()
-        code = (f"// 合成コメント\nconst SLACK_TOKEN = '{SLACK}';\n"
-                f"SpreadsheetApp.openById('{MASTER}').getSheetByName('顧客台帳');")
+        code = (
+            f"// 合成コメント\nconst SLACK_TOKEN = '{SLACK}';\n"
+            f"SpreadsheetApp.openById('{MASTER}').getSheetByName('顧客台帳');"
+        )
 
         def detail(project, sid, pseudonyms, full_books, *, standalone, **_):
             self.assertIsNone(sid)
@@ -1745,8 +1936,13 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
 
     def test_standalone_scripts_have_their_own_folder(self):
         folder = gas.ensure_folder(self.project)
-        self.place(folder, {"Main.gs": "function run() { SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); "
-                                       "SpreadsheetApp.getActiveSpreadsheet(); }" % MASTER})
+        self.place(
+            folder,
+            {
+                "Main.gs": "function run() { SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); "
+                "SpreadsheetApp.getActiveSpreadsheet(); }" % MASTER
+            },
+        )
         code, store = self.request("--standalone", review=self.confirm())
         self.assertEqual(code, 0, self.err.getvalue())
         names = cell_exports.project_pseudonyms(self.project)
@@ -1761,10 +1957,13 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
 
     def test_receiver_runs_the_same_request(self):
         from spsheet_auto import server
+
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         self.place(folder, {"Code.gs": CODE})
         with patch.object(gas, "review", side_effect=self.confirm()):
-            code, message = server.dispatch(text_request({"read": "gas", "args": ["--project", self.project.name, "--id", BOUND]}))
+            code, message = server.dispatch(
+                text_request({"read": "gas", "args": ["--project", self.project.name, "--id", BOUND]})
+            )
         self.assertEqual(code, 0, message)
         self.assertIn("sources/spreadsheet-", message)
         for value in CANARIES + TEXT:
@@ -1773,6 +1972,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
 
     def test_window_shares_only_after_confirmation(self):
         import tkinter as tk
+
         root = tk_root()
 
         def close():
@@ -1780,6 +1980,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
                 root.destroy()
             except tk.TclError:
                 pass
+
         self.addCleanup(close)
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         names = cell_exports.project_pseudonyms(self.project)
@@ -1802,8 +2003,10 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertTrue(root.winfo_exists())
         self.assertIsNone(app.result)
         # A failure inside the window is logged by type only and disables sharing.
-        with patch.object(gas, "prepare", side_effect=UnicodeDecodeError("utf-8", SLACK.encode(), 0, 1, "canary")), \
-                redirect_stderr(io.StringIO()) as stderr:
+        with (
+            patch.object(gas, "prepare", side_effect=UnicodeDecodeError("utf-8", SLACK.encode(), 0, 1, "canary")),
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
             root.after(0, app.reload)  # Tk routes the exception to report_callback_exception
             pump(root)
         self.assertEqual(str(app.share_button.cget("state")), "disabled")
@@ -1811,6 +2014,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         app.reload()
         if os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
             from tk_screenshot import capture_tk_window
+
             root.deiconify()
             root.title("spsheet-test-gas-share-review")
             capture_tk_window(root, "gas-share-review.png")
@@ -1860,7 +2064,10 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertEqual([r.name for r in app.result.shared], ["Code.gs"])
 
     def test_preview_discloses_only_shared_bodies(self):
-        shared, unparsed = gas_redact.Result("Code.gs", "body"), gas_redact.Result("Bad.gs", None, "構文を解析できません")
+        shared, unparsed = (
+            gas_redact.Result("Code.gs", "body"),
+            gas_redact.Result("Bad.gs", None, "構文を解析できません"),
+        )
         self.assertEqual(gas.preview_body(shared, {"Code.gs"}), ("body", True))
         for result, included in ((shared, set()), (unparsed, {"Bad.gs"})):
             text, disclosed = gas.preview_body(result, included)
@@ -1872,32 +2079,42 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             return {(tag, text[start:end]) for tag, start, end in gas.syntax_spans(name, text)}
 
         # Offsets index the original text, CRLF and non-ASCII included.
-        js = spans("Code.GS", "// メモ\r\nconst ifx = \"a // b\"; return 0x1F;")
-        self.assertLessEqual({("syn_keyword", "const"), ("syn_keyword", "return"), ("syn_string", "\"a // b\""),
-                              ("syn_number", "0x1F")}, js)
+        js = spans("Code.GS", '// メモ\r\nconst ifx = "a // b"; return 0x1F;')
+        self.assertLessEqual(
+            {("syn_keyword", "const"), ("syn_keyword", "return"), ("syn_string", '"a // b"'), ("syn_number", "0x1F")},
+            js,
+        )
         self.assertTrue(any(tag == "syn_comment" and value.startswith("// メモ") for tag, value in js))
         self.assertNotIn(("syn_keyword", "if"), js)  # keywords inside names stay plain
-        page = spans("Page.htm", "<!-- c --><div class=\"x\"><?= f(1) ?><script>var a = 'b';</script>"
-                                 "<p>if return</p>")
-        self.assertLessEqual({("syn_comment", "<!-- c -->"), ("syn_tag", "div"), ("syn_name", "class"),
-                              ("syn_string", "\"x\""), ("syn_tag", "<?= f(1) ?>"), ("syn_keyword", "var"),
-                              ("syn_string", "'b'")}, page)
+        page = spans("Page.htm", "<!-- c --><div class=\"x\"><?= f(1) ?><script>var a = 'b';</script><p>if return</p>")
+        self.assertLessEqual(
+            {
+                ("syn_comment", "<!-- c -->"),
+                ("syn_tag", "div"),
+                ("syn_name", "class"),
+                ("syn_string", '"x"'),
+                ("syn_tag", "<?= f(1) ?>"),
+                ("syn_keyword", "var"),
+                ("syn_string", "'b'"),
+            },
+            page,
+        )
         self.assertNotIn(("syn_keyword", "return"), page)  # page text is not script
         manifest = spans("appsscript.json", '{"timeZone": "Asia/Tokyo", "x": [1, true]}')
-        self.assertLessEqual({("syn_string", '"Asia/Tokyo"'), ("syn_number", "1"), ("syn_keyword", "true")},
-                             manifest)
+        self.assertLessEqual({("syn_string", '"Asia/Tokyo"'), ("syn_number", "1"), ("syn_keyword", "true")}, manifest)
         self.assertEqual(gas.syntax_spans("notes.txt", "if"), [])
         # Unterminated constructs stay within the text instead of failing.
         for name in ("a.gs", "a.html", "a.json"):
-            for text in ("/* open", "\"open", "<!-- open", "<? open", "<script>var", '{"a": '):
+            for text in ("/* open", '"open', "<!-- open", "<? open", "<script>var", '{"a": '):
                 spans_ = gas.syntax_spans(name, text)
                 self.assertTrue(all(0 <= s < e <= len(text) and tag in gas.SYNTAX_TAGS for tag, s, e in spans_))
 
     def test_full_disclosure_block_comment_preserves_delimiters_and_uppercase_ext(self):
         names = Pseudonyms(b"k" * 32)
         src = "/*password=secret12345*/\n/*https://example.com/hook?token=mysecret*/\nfunction f() { return 1; }\n"
-        results = gas_redact.process({"Code.GS": src, "Page.HTML": "<div>ok</div>"},
-                                     gas_redact.Context(names, "full", BOUND))
+        results = gas_redact.process(
+            {"Code.GS": src, "Page.HTML": "<div>ok</div>"}, gas_redact.Context(names, "full", BOUND)
+        )
         self.assertEqual([r.name for r in results], ["Code.GS", "Page.HTML"])
         self.assertIsNotNone(results[0].text)
         self.assertIsNotNone(results[1].text)
@@ -1916,12 +2133,12 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             'const w = "https://hooks.slack.com./services/T0SYNTH/B0SYNTH/abc123";\n'
             f'const other = SpreadsheetApp.openById("{MASTER}");\n'
             'const sharedName = "秘密タブ名";\n'
-            'other.getSheetByName(sharedName);\n'
-            'other.getRangeByName(sharedName);\n'
-            'const selfBook = SpreadsheetApp.getActiveSpreadsheet();\n'
+            "other.getSheetByName(sharedName);\n"
+            "other.getRangeByName(sharedName);\n"
+            "const selfBook = SpreadsheetApp.getActiveSpreadsheet();\n"
             'const selfName = "自ブックタブ";\n'
-            'selfBook.getSheetByName(selfName);\n'
-            'selfBook.getRangeByName(selfName);\n'
+            "selfBook.getSheetByName(selfName);\n"
+            "selfBook.getRangeByName(selfName);\n"
         )
         full = gas_redact.process({"Code.gs": src}, gas_redact.Context(names, "full", BOUND))[0]
         self.assertIsNotNone(full.text)
@@ -1931,14 +2148,14 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertIn("自ブックタブ", full.text)
 
         tmpl = (
-            'const a = `${p}SECRET123`;\n'
-            'const b = `${p}APIKEY${q}`;\n'
-            'const c = `${p}!SECRET123`;\n'
-            'const r1 = `${sheet}!A1:B2`;\n'
-            'const r2 = `A1:${row}`;\n'
-            'const r3 = `${sheet}!A${row}:C${last}`;\n'
-            'const r4 = `$A$1:${col}$10`;\n'
-            'const r5 = `${sheet}!A2:F`;\n'
+            "const a = `${p}SECRET123`;\n"
+            "const b = `${p}APIKEY${q}`;\n"
+            "const c = `${p}!SECRET123`;\n"
+            "const r1 = `${sheet}!A1:B2`;\n"
+            "const r2 = `A1:${row}`;\n"
+            "const r3 = `${sheet}!A${row}:C${last}`;\n"
+            "const r4 = `$A$1:${col}$10`;\n"
+            "const r5 = `${sheet}!A2:F`;\n"
         )
         lim = gas_redact.process({"Code.gs": tmpl}, gas_redact.Context(names, "limited", BOUND))[0]
         self.assertIsNotNone(lim.text)
@@ -1957,8 +2174,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             "  other.getRange('B2').setFormula(`=SUM('顧客台帳'!A1)`);\n"
             "}\n"
         )
-        full = gas_redact.process({"Code.gs": source},
-                                  gas_redact.Context(names, "full", BOUND, {BOUND}))[0]
+        full = gas_redact.process({"Code.gs": source}, gas_redact.Context(names, "full", BOUND, {BOUND}))[0]
         self.assertIsNotNone(full.text, full.reason)
         for leaked in (MASTER, "顧客台帳", "消費税率"):
             self.assertNotIn(leaked, full.text)
@@ -1967,16 +2183,17 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
         self.assertIn(names.named_range(MASTER, "消費税率"), full.text)
         refs = {(r["api"], r["target"]) for r in full.references}
         self.assertIn(("getSheetByName", names.sheet(MASTER, "顧客台帳")), refs)
-        limited = gas_redact.process({"Code.gs": source},
-                                     gas_redact.Context(names, "limited", BOUND))[0]
+        limited = gas_redact.process({"Code.gs": source}, gas_redact.Context(names, "limited", BOUND))[0]
         self.assertIsNotNone(limited.text, limited.reason)
         for leaked in (MASTER, "顧客台帳", "消費税率"):
             self.assertNotIn(leaked, limited.text)
         self.assertIn(names.spreadsheet(MASTER), limited.text)
 
     def test_html_scriptlets_survive_in_links_and_limited_styles(self):
-        page = ("<html><head><style>.x { color: red; }<?= cssClass ?></style></head>"
-                '<body><a href="https://example.invalid/sheet/<?= rowId ?>">続き</a></body></html>\n')
+        page = (
+            "<html><head><style>.x { color: red; }<?= cssClass ?></style></head>"
+            '<body><a href="https://example.invalid/sheet/<?= rowId ?>">続き</a></body></html>\n'
+        )
         for mode in ("limited", "full"):
             with self.subTest(mode=mode):
                 result = processed(mode, files={"Page.html": page})["Page.html"]
@@ -1986,8 +2203,10 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
                 self.assertNotIn("__spsheet_scriptlet_", result.text)
 
     def test_html_scriptlet_split_secrets_are_hidden_as_a_whole(self):
-        page = ('<html><body><a href="https://example.invalid/sheet?tok<?= x ?>en=synthetic-secret-value">続き</a>'
-                '<span data-note="Bearer abc<?= x ?>defghijklmnopqrstuvwxyz0123456789">メモ</span></body></html>\n')
+        page = (
+            '<html><body><a href="https://example.invalid/sheet?tok<?= x ?>en=synthetic-secret-value">続き</a>'
+            '<span data-note="Bearer abc<?= x ?>defghijklmnopqrstuvwxyz0123456789">メモ</span></body></html>\n'
+        )
         for mode in ("full", "limited"):
             with self.subTest(mode=mode):
                 result = processed(mode, files={"Page.html": page})["Page.html"]
@@ -1998,8 +2217,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
                 self.assertIn("<?= x ?>", result.text)
 
     def test_html_limited_style_line_count_matches_the_original(self):
-        page = ("<html><head><style>\n.x { color: red; }\n<?=\n  cssClass\n?>\n</style></head>"
-                "<body>本文</body></html>\n")
+        page = "<html><head><style>\n.x { color: red; }\n<?=\n  cssClass\n?>\n</style></head><body>本文</body></html>\n"
         for mode in ("limited", "full"):
             with self.subTest(mode=mode):
                 result = processed(mode, files={"Page.html": page})["Page.html"]
@@ -2017,6 +2235,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
                 root.destroy()
             except tk.TclError:
                 pass
+
         self.addCleanup(close)
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         names = cell_exports.project_pseudonyms(self.project)
@@ -2067,6 +2286,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
                 root.destroy()
             except tk.TclError:
                 pass
+
         self.addCleanup(close)
         folder = gas.ensure_folder(self.project, BOUND, "売上")
         names = cell_exports.project_pseudonyms(self.project)
@@ -2090,21 +2310,28 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
 
     def test_non_gui_gas_modules_import_without_tkinter_or_pygments(self):
         roots = Path(__file__).resolve().parent.parent
-        sources = [roots / "packages" / name / "src" for name in
-                   ("spsheet-core", "spsheet-read", "spsheet-write")]
-        script = ("import sys\n"
-                  "sys.modules['tkinter'] = None\n"
-                  "sys.modules['pygments'] = None\n"
-                  "import spsheet_get.gas as read_gas\n"
-                  "import spsheet_write.gas as write_gas\n"
-                  "assert callable(read_gas.publish) and callable(read_gas.verified_contents)\n"
-                  "assert callable(write_gas.Change) and callable(write_gas.process)\n"
-                  "print('ok')\n")
+        sources = [roots / "packages" / name / "src" for name in ("spsheet-core", "spsheet-read", "spsheet-write")]
+        script = (
+            "import sys\n"
+            "sys.modules['tkinter'] = None\n"
+            "sys.modules['pygments'] = None\n"
+            "import spsheet_get.gas as read_gas\n"
+            "import spsheet_write.gas as write_gas\n"
+            "assert callable(read_gas.publish) and callable(read_gas.verified_contents)\n"
+            "assert callable(write_gas.Change) and callable(write_gas.process)\n"
+            "print('ok')\n"
+        )
         env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join(str(path) for path in sources)
         with tempfile.TemporaryDirectory() as temporary:
-            result = subprocess.run([sys.executable, "-P", "-c", script], cwd=temporary,
-                                    env=env, capture_output=True, text=True, timeout=180)
+            result = subprocess.run(
+                [sys.executable, "-P", "-c", script],
+                cwd=temporary,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("ok", result.stdout)
 
@@ -2112,11 +2339,20 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
 class HookTest(unittest.TestCase):
     def test_ai_reads_but_never_writes_shared_sources(self):
         with patch.dict(os.environ, {"SPSHEET_GUARD_DEV": "", "SPSHEET_WRITE_KEY": ""}):
-            read_event = {"tool_name": "Read", "tool_input": {"file_path": "projects/a/sources/spreadsheet-1/gas/Code.gs"}}
+            read_event = {
+                "tool_name": "Read",
+                "tool_input": {"file_path": "projects/a/sources/spreadsheet-1/gas/Code.gs"},
+            }
             self.assertIsNone(guard.inspect_event(read_event))
-            write_event = {"tool_name": "Write", "tool_input": {"file_path": "projects/a/sources/x/gas/Code.gs", "content": ""}}
+            write_event = {
+                "tool_name": "Write",
+                "tool_input": {"file_path": "projects/a/sources/x/gas/Code.gs", "content": ""},
+            }
             self.assertIn("sources/", guard.inspect_event(write_event))
-            private = {"tool_name": "Read", "tool_input": {"file_path": str(Path.home() / ".spsheet-auto/sources/a/gas/Code.gs")}}
+            private = {
+                "tool_name": "Read",
+                "tool_input": {"file_path": str(Path.home() / ".spsheet-auto/sources/a/gas/Code.gs")},
+            }
             self.assertIsNotNone(guard.inspect_event(private))
 
     def test_copy_sources_preserves_existing_file_on_create_race(self):
@@ -2173,6 +2409,7 @@ class HookTest(unittest.TestCase):
     def test_pasted_source_rejects_a_bad_name_and_never_replaces_a_file(self):
         import tkinter as tk
         from tkinter import ttk
+
         from tk_support import find_named, widgets
 
         helper = OfflineProject()
@@ -2201,21 +2438,44 @@ class HookTest(unittest.TestCase):
         dialog.destroy()
 
     def test_gas_share_unsaved_items(self):
-        self.assertEqual(gas.gas_share_unsaved_items(
-            bundle_present=True, choice="limited", excluded=(), shared_names=("a.gs",)), ())
-        self.assertEqual(gas.gas_share_unsaved_items(
-            bundle_present=True, choice="full", excluded=(), shared_names=("a.gs",)), ("選択の変更",))
-        self.assertEqual(gas.gas_share_unsaved_items(
-            bundle_present=True, choice="limited", excluded=("a.gs",), shared_names=("a.gs",)), ("選択の変更",))
+        self.assertEqual(
+            gas.gas_share_unsaved_items(bundle_present=True, choice="limited", excluded=(), shared_names=("a.gs",)), ()
+        )
+        self.assertEqual(
+            gas.gas_share_unsaved_items(bundle_present=True, choice="full", excluded=(), shared_names=("a.gs",)),
+            ("選択の変更",),
+        )
+        self.assertEqual(
+            gas.gas_share_unsaved_items(
+                bundle_present=True, choice="limited", excluded=("a.gs",), shared_names=("a.gs",)
+            ),
+            ("選択の変更",),
+        )
         # Excluding a name that is not currently shared does not count as changed.
-        self.assertEqual(gas.gas_share_unsaved_items(
-            bundle_present=True, choice="limited", excluded=("gone.gs",), shared_names=("a.gs",)), ())
-        self.assertEqual(gas.gas_share_unsaved_items(
-            bundle_present=True, choice="limited", selected_books=("b1", "b2"), initial_books=("b1",)), ("選択の変更",))
-        self.assertEqual(gas.gas_share_unsaved_items(
-            bundle_present=False, choice="full", feedback_texts=("メモ",), feedback_sent=False), ("AIへのメッセージ",))
-        self.assertEqual(gas.gas_share_unsaved_items(
-            bundle_present=False, choice="full", feedback_texts=("メモ",), feedback_sent=True), ())
+        self.assertEqual(
+            gas.gas_share_unsaved_items(
+                bundle_present=True, choice="limited", excluded=("gone.gs",), shared_names=("a.gs",)
+            ),
+            (),
+        )
+        self.assertEqual(
+            gas.gas_share_unsaved_items(
+                bundle_present=True, choice="limited", selected_books=("b1", "b2"), initial_books=("b1",)
+            ),
+            ("選択の変更",),
+        )
+        self.assertEqual(
+            gas.gas_share_unsaved_items(
+                bundle_present=False, choice="full", feedback_texts=("メモ",), feedback_sent=False
+            ),
+            ("AIへのメッセージ",),
+        )
+        self.assertEqual(
+            gas.gas_share_unsaved_items(
+                bundle_present=False, choice="full", feedback_texts=("メモ",), feedback_sent=True
+            ),
+            (),
+        )
 
     def test_preview_find_state_reaches_end_for_boundary_counts(self):
         def make_finder(text):

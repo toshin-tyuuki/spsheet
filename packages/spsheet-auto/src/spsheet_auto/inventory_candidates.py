@@ -5,6 +5,7 @@ Apps Script API の ``processes.list``（本人の最近の実行履歴）をペ
 推定も保持もしない．結果は ``candidates``／``truncated``／``status`` だけを持つ．
 例外は呼び出し元へ伝播させず，status で失敗・部分成功を示す．
 """
+
 __all__ = ["collect_candidates"]
 
 _PROCESSES_URL = "https://script.googleapis.com/v1/processes"
@@ -13,8 +14,7 @@ _FIELDS = "nextPageToken,processes(projectName)"
 
 def _result(counts, truncated, status):
     candidates = [
-        {"name": name, "count": count}
-        for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        {"name": name, "count": count} for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
     ]
     return {"candidates": candidates, "truncated": truncated, "status": status}
 

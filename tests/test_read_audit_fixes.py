@@ -1,13 +1,14 @@
 """Synthetic end-to-end and Tk tests for spsheet-read audit fixes and extensions."""
+
 from __future__ import annotations
 
 import argparse
 import io
 import json
-from contextlib import redirect_stderr, redirect_stdout
-from pathlib import Path
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 from offline import OfflineProject
@@ -54,10 +55,13 @@ class CellSelectionAndGridFixesTest(unittest.TestCase):
         self.assertTrue(store.is_selected(("S", 1, 2)))
 
         # Refetch shows B1 now has a value -> dropped.
-        dropped = store.update(tile, [
-            Candidate("S", "A1", "input", "string", "x", "x"),
-            Candidate("S", "B1", "input", "string", "filled", "filled"),
-        ])
+        dropped = store.update(
+            tile,
+            [
+                Candidate("S", "A1", "input", "string", "x", "x"),
+                Candidate("S", "B1", "input", "string", "filled", "filled"),
+            ],
+        )
         self.assertEqual(dropped, 1)
         self.assertFalse(store.is_selected(("S", 1, 2)))
 
@@ -114,16 +118,25 @@ class CellSelectionAndGridFixesTest(unittest.TestCase):
         req = parse_range("'S'!A1:B1")
         resp = {
             "spreadsheetId": SID,
-            "sheets": [{
-                "properties": {"sheetId": 0, "title": "S", "sheetType": "GRID"},
-                "data": [{
-                    "startRow": 0, "startColumn": 0,
-                    "rowData": [{"values": [
-                        {"userEnteredValue": {"formulaValue": "=SUM(Z1:Z10)"}},
-                        {},
-                    ]}],
-                }],
-            }],
+            "sheets": [
+                {
+                    "properties": {"sheetId": 0, "title": "S", "sheetType": "GRID"},
+                    "data": [
+                        {
+                            "startRow": 0,
+                            "startColumn": 0,
+                            "rowData": [
+                                {
+                                    "values": [
+                                        {"userEnteredValue": {"formulaValue": "=SUM(Z1:Z10)"}},
+                                        {},
+                                    ]
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
         }
         cands = candidates_from_response(resp, req, expected_gid=0)
         self.assertEqual(cands[0].source, "formula")
@@ -202,10 +215,13 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         store = SelectionStore()
         store.reset(SID, ["明細"], epoch="1", sheet_ids={"明細": 42})
         box = CellRange("明細", 1, 1, 1, 2)
-        store.update(box, [
-            Candidate("明細", "A1", "input", "string", "secret-person", "secret-person"),
-            Candidate("明細", "B1", "input", "number", 100, "100"),
-        ])
+        store.update(
+            box,
+            [
+                Candidate("明細", "A1", "input", "string", "secret-person", "secret-person"),
+                Candidate("明細", "B1", "input", "number", 100, "100"),
+            ],
+        )
         store.mark_loaded(box)
         store.set_selected([("明細", 1, 1), ("明細", 1, 2)], True)
         store.apply_groups({("明細", 1, 1): "氏名"})
@@ -223,10 +239,13 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         store = SelectionStore()
         store.reset(SID, ["明細"], epoch="1", sheet_ids={"明細": 42})
         box = CellRange("明細", 1, 1, 1, 2)
-        store.update(box, [
-            Candidate("明細", "A1", "input", "string", "secret-person", "secret-person"),
-            Candidate("明細", "B1", "input", "number", 100, "100"),
-        ])
+        store.update(
+            box,
+            [
+                Candidate("明細", "A1", "input", "string", "secret-person", "secret-person"),
+                Candidate("明細", "B1", "input", "number", 100, "100"),
+            ],
+        )
         store.mark_loaded(box)
         store.set_selected([("明細", 1, 1), ("明細", 1, 2)], True)
         store.apply_groups({("明細", 1, 1): "氏名"})
@@ -251,8 +270,9 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         self.err.seek(0)
         self.err.truncate(0)
         with patch.object(execution, "_review_cells") as review_mock:
-            code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
-                             "--verify", "prov.json", "--result-format=json"])
+            code = cli.main(
+                ["request", "cells", "--project", "demo", "--id", SID, "--verify", "prov.json", "--result-format=json"]
+            )
         self.assertEqual(code, 0)
         review_mock.assert_not_called()
         self.reader.assert_not_called()
@@ -275,8 +295,9 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         target.write_bytes(target.read_bytes() + b"\n")
         self.out.seek(0)
         self.out.truncate(0)
-        code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
-                         "--verify", "prov.json", "--result-format=json"])
+        code = cli.main(
+            ["request", "cells", "--project", "demo", "--id", SID, "--verify", "prov.json", "--result-format=json"]
+        )
         self.assertEqual(code, 1)
         res = json.loads(self.out.getvalue().strip().splitlines()[-1])
         self.assertEqual(res["status"], "rejected")
@@ -286,12 +307,21 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
     def test_legacy_v1_shared_cells_are_rejected(self):
         legacy_payload = {
             "spreadsheet_id": SID,
-            "cells": [{"sheet": "旧シート", "cell": "A1", "source": "input",
-                       "value_type": "string", "value": "old", "display_value": "old"}],
+            "cells": [
+                {
+                    "sheet": "旧シート",
+                    "cell": "A1",
+                    "source": "input",
+                    "value_type": "string",
+                    "value": "old",
+                    "display_value": "old",
+                }
+            ],
         }
         path = cell_exports.publish(self.project, legacy_payload, name="legacy.json")
-        code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
-                         "--verify", path.name, "--result-format=json"])
+        code = cli.main(
+            ["request", "cells", "--project", "demo", "--id", SID, "--verify", path.name, "--result-format=json"]
+        )
         self.assertEqual(code, 1)
         res = json.loads(self.out.getvalue().strip().splitlines()[-1])
         self.assertEqual(res["reason"], "cells_release_mismatch")
@@ -302,11 +332,11 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
     def test_verify_of_unshared_project_registers_nothing(self):
         # History attempts are recorded as before, but verification itself must
         # not create the release registry, pseudonym key/index or marker file.
-        code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
-                         "--verify", "never.json", "--result-format=json"])
+        code = cli.main(
+            ["request", "cells", "--project", "demo", "--id", SID, "--verify", "never.json", "--result-format=json"]
+        )
         self.assertEqual(code, 1)
-        code = cli.main(["request", "gas", "--project", "demo", "--id", SID,
-                         "--verify", "--result-format=json"])
+        code = cli.main(["request", "gas", "--project", "demo", "--id", SID, "--verify", "--result-format=json"])
         self.assertEqual(code, 1)
         self.reader.assert_not_called()
         self.assertFalse((self.home / "releases.sqlite").exists())
@@ -315,8 +345,9 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
     def test_forbidden_setting_allows_verify_but_blocks_new_share(self):
         self._publish_provenance()
         self.store.update(SID, {"cells": ("禁止", 0)})
-        code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
-                         "--verify", "prov.json", "--result-format=json"])
+        code = cli.main(
+            ["request", "cells", "--project", "demo", "--id", SID, "--verify", "prov.json", "--result-format=json"]
+        )
         self.assertEqual(code, 0)
         res = json.loads(self.out.getvalue().strip().splitlines()[-1])
         self.assertEqual(res["status"], "verified")
@@ -324,8 +355,19 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
             stream.seek(0)
             stream.truncate(0)
         with patch.object(execution, "_review_cells") as review:
-            code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
-                             "--suggest", "'明細'!A1:B1", "--result-format=json"])
+            code = cli.main(
+                [
+                    "request",
+                    "cells",
+                    "--project",
+                    "demo",
+                    "--id",
+                    SID,
+                    "--suggest",
+                    "'明細'!A1:B1",
+                    "--result-format=json",
+                ]
+            )
         self.assertEqual(code, 1)
         review.assert_not_called()
         self.assertEqual([p.name for p in (self.project / "shared").iterdir()], ["prov.json"])
@@ -333,20 +375,52 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
     def test_limited_disclosure_sheet_id_header_and_cells_never_leak_real_sheet_name(self):
         secret_title = "極秘シート_人事給与"
         self.store.update(SID, {"header": ("許可", 0)}, headers=[(42, 1, 1, 2)])
-        props = {"title": secret_title, "sheetType": "GRID", "sheetId": 42,
-                 "gridProperties": {"rowCount": 5, "columnCount": 3}}
+        props = {
+            "title": secret_title,
+            "sheetType": "GRID",
+            "sheetId": 42,
+            "gridProperties": {"rowCount": 5, "columnCount": 3},
+        }
         metadata = {"spreadsheetId": SID, "properties": {"title": "極秘ブック"}, "sheets": [{"properties": props}]}
-        values = {"spreadsheetId": SID, "sheets": [{"properties": props, "data": [{"startRow": 0, "startColumn": 0,
-            "rowData": [{"values": [
-                {"userEnteredValue": {"stringValue": "項目A"}},
-                {"userEnteredValue": {"stringValue": "項目B"}},
-            ]}]}]}]}
+        values = {
+            "spreadsheetId": SID,
+            "sheets": [
+                {
+                    "properties": props,
+                    "data": [
+                        {
+                            "startRow": 0,
+                            "startColumn": 0,
+                            "rowData": [
+                                {
+                                    "values": [
+                                        {"userEnteredValue": {"stringValue": "項目A"}},
+                                        {"userEnteredValue": {"stringValue": "項目B"}},
+                                    ]
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
         fetch = self.reader.return_value.http_client.fetch_sheet_metadata
         fetch.side_effect = [metadata, values]
 
         # 1) request header with sheet_id:42!A1:B1 only (no real tab name in request).
-        code = cli.main(["request", "header", "--project", "demo", "--id", SID,
-                         "--suggest", "sheet_id:42!A1:B1", "--result-format=json"])
+        code = cli.main(
+            [
+                "request",
+                "header",
+                "--project",
+                "demo",
+                "--id",
+                SID,
+                "--suggest",
+                "sheet_id:42!A1:B1",
+                "--result-format=json",
+            ]
+        )
         self.assertEqual(code, 0)
         res = json.loads(self.out.getvalue().strip().splitlines()[-1])
         self.assertEqual(res["status"], "artifact_released")
@@ -365,8 +439,19 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         self.out.seek(0)
         self.out.truncate(0)
         fetch.reset_mock()
-        code = cli.main(["request", "header", "--project", "demo", "--id", SID,
-                         "--verify", header_file.name, "--result-format=json"])
+        code = cli.main(
+            [
+                "request",
+                "header",
+                "--project",
+                "demo",
+                "--id",
+                SID,
+                "--verify",
+                header_file.name,
+                "--result-format=json",
+            ]
+        )
         self.assertEqual(code, 0)
         fetch.assert_not_called()
         vres = json.loads(self.out.getvalue().strip().splitlines()[-1])
@@ -380,6 +465,7 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         def drive(root, **kwargs):
             app = original(root, **kwargs)
             close_on_failure(root, errors)
+
             def step():
                 if not app.sheets or not app.store.is_loaded(secret_title, 1, 1):
                     root.after(25, step)  # close_on_failure bounds the wait
@@ -387,6 +473,7 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
                 app.approve_suggestion()
                 with patch.object(app, "confirm_values", return_value="share"):
                     app.save()
+
             root.after(25, step)
             return app
 
@@ -396,8 +483,19 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         self.err.truncate(0)
         try:
             with patch.object(review_cells, "CellReview", drive):
-                code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
-                                 "--suggest", "sheet_id:42!A1:B1", "--result-format=json"])
+                code = cli.main(
+                    [
+                        "request",
+                        "cells",
+                        "--project",
+                        "demo",
+                        "--id",
+                        SID,
+                        "--suggest",
+                        "sheet_id:42!A1:B1",
+                        "--result-format=json",
+                    ]
+                )
         finally:
             raise_first(errors)
         self.assertEqual(code, 0)
@@ -411,25 +509,57 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         self.assertEqual(cells_doc["cells"][0]["sheet"], header_doc["cells"][0]["sheet"])
         self.assertEqual(cells_doc["cells"][0]["sheet_id"], 42)
 
-
     def _limited_header_mocks(self, secret_title):
-        props = {"title": secret_title, "sheetType": "GRID", "sheetId": 42,
-                 "gridProperties": {"rowCount": 5, "columnCount": 3}}
+        props = {
+            "title": secret_title,
+            "sheetType": "GRID",
+            "sheetId": 42,
+            "gridProperties": {"rowCount": 5, "columnCount": 3},
+        }
         metadata = {"spreadsheetId": SID, "properties": {"title": "極秘ブック"}, "sheets": [{"properties": props}]}
-        values = {"spreadsheetId": SID, "sheets": [{"properties": props, "data": [{"startRow": 0, "startColumn": 0,
-            "rowData": [{"values": [
-                {"userEnteredValue": {"stringValue": "項目A"}},
-                {"userEnteredValue": {"stringValue": "項目B"}},
-            ]}]}]}]}
+        values = {
+            "spreadsheetId": SID,
+            "sheets": [
+                {
+                    "properties": props,
+                    "data": [
+                        {
+                            "startRow": 0,
+                            "startColumn": 0,
+                            "rowData": [
+                                {
+                                    "values": [
+                                        {"userEnteredValue": {"stringValue": "項目A"}},
+                                        {"userEnteredValue": {"stringValue": "項目B"}},
+                                    ]
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
         return metadata, values
 
     def test_automatic_header_share_persists_sheet_pseudonym_index(self):
         secret_title = "極秘シート_人事給与"
         self.store.update(SID, {"header": ("許可", 0)}, headers=[(42, 1, 1, 2)])
         self.reader.return_value.http_client.fetch_sheet_metadata.side_effect = list(
-            self._limited_header_mocks(secret_title))
-        code = cli.main(["request", "header", "--project", "demo", "--id", SID,
-                         "--suggest", "sheet_id:42!A1:B1", "--result-format=json"])
+            self._limited_header_mocks(secret_title)
+        )
+        code = cli.main(
+            [
+                "request",
+                "header",
+                "--project",
+                "demo",
+                "--id",
+                SID,
+                "--suggest",
+                "sheet_id:42!A1:B1",
+                "--result-format=json",
+            ]
+        )
         self.assertEqual(code, 0)
         res = json.loads(self.out.getvalue().strip().splitlines()[-1])
         header_doc = json.loads((self.project / res["public_artifact_ref"]["locator"]).read_text(encoding="utf-8"))
@@ -459,13 +589,25 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
                 app.approve_suggestion()
                 with patch.object(app, "confirm_values", return_value="share"):
                     app.save()
+
             root.after(25, step)
             return app
 
         try:
             with patch.object(review_cells, "CellReview", drive):
-                code = cli.main(["request", "cells", "--project", "demo", "--id", SID,
-                                 "--suggest", "sheet_id:42!A1:B1", "--result-format=json"])
+                code = cli.main(
+                    [
+                        "request",
+                        "cells",
+                        "--project",
+                        "demo",
+                        "--id",
+                        SID,
+                        "--suggest",
+                        "sheet_id:42!A1:B1",
+                        "--result-format=json",
+                    ]
+                )
         finally:
             raise_first(errors)
         self.assertEqual(code, 0)
@@ -487,7 +629,7 @@ class RichStructureShowAndFormatFilterTest(unittest.TestCase):
                 "autoRecalc": "ON_CHANGE",
                 "defaultFormat": {
                     "textFormat": {"fontFamily": "Noto Sans JP", "fontSize": 10},
-                    "numberFormat": {"type": "NUMBER", "pattern": "#,##0\"秘密通貨\""},
+                    "numberFormat": {"type": "NUMBER", "pattern": '#,##0"秘密通貨"'},
                 },
                 "spreadsheetTheme": {
                     "primaryFontFamily": "Noto Sans JP",
@@ -495,39 +637,100 @@ class RichStructureShowAndFormatFilterTest(unittest.TestCase):
                 },
             },
             "namedRanges": [
-                {"namedRangeId": "nr-100", "name": "秘密範囲名",
-                 "range": {"sheetId": 10, "startRowIndex": 0, "endRowIndex": 2, "startColumnIndex": 0, "endColumnIndex": 2}},
+                {
+                    "namedRangeId": "nr-100",
+                    "name": "秘密範囲名",
+                    "range": {
+                        "sheetId": 10,
+                        "startRowIndex": 0,
+                        "endRowIndex": 2,
+                        "startColumnIndex": 0,
+                        "endColumnIndex": 2,
+                    },
+                },
             ],
-            "sheets": [{
-                "properties": {
-                    "sheetId": 10, "title": "明細タブ", "sheetType": "GRID",
-                    "gridProperties": {"rowCount": 4, "columnCount": 3, "frozenRowCount": 1, "hideGridlines": True},
-                },
-                "merges": [{"sheetId": 10, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 3}],
-                "protectedRanges": [{
-                    "protectedRangeId": 501,
-                    "range": {"sheetId": 10, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 3},
-                    "warningOnly": True,
-                    "description": "秘密の保護メモ_alice@example.com",
-                }],
-                "basicFilter": {
-                    "range": {"sheetId": 10, "startRowIndex": 0, "endRowIndex": 4, "startColumnIndex": 0, "endColumnIndex": 3},
-                    "sortSpecs": [{"dimensionIndex": 0, "sortOrder": "ASCENDING"}],
-                    "filterSpecs": [{"columnIndex": 1, "filterCriteria": {"condition": {"type": "NOT_BLANK"}}}],
-                },
-                "filterViews": [{
-                    "filterViewId": 801, "title": "秘密フィルタ名",
-                    "range": {"sheetId": 10, "startRowIndex": 0, "endRowIndex": 4, "startColumnIndex": 0, "endColumnIndex": 3},
-                }],
-                "tables": [{
-                    "tableId": "tbl-1", "name": "秘密表名",
-                    "range": {"sheetId": 10, "startRowIndex": 0, "endRowIndex": 4, "startColumnIndex": 0, "endColumnIndex": 2},
-                    "columnProperties": [{"columnIndex": 0, "columnName": "秘密列名", "columnType": "TEXT"}],
-                }],
-                "rowGroups": [{"range": {"sheetId": 10, "dimension": "ROWS", "startIndex": 1, "endIndex": 3}, "depth": 1, "collapsed": True}],
-                "columnGroups": [{"range": {"sheetId": 10, "dimension": "COLUMNS", "startIndex": 1, "endIndex": 2}, "depth": 1}],
-                "conditionalFormats": [],
-            }],
+            "sheets": [
+                {
+                    "properties": {
+                        "sheetId": 10,
+                        "title": "明細タブ",
+                        "sheetType": "GRID",
+                        "gridProperties": {"rowCount": 4, "columnCount": 3, "frozenRowCount": 1, "hideGridlines": True},
+                    },
+                    "merges": [
+                        {
+                            "sheetId": 10,
+                            "startRowIndex": 0,
+                            "endRowIndex": 1,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 3,
+                        }
+                    ],
+                    "protectedRanges": [
+                        {
+                            "protectedRangeId": 501,
+                            "range": {
+                                "sheetId": 10,
+                                "startRowIndex": 0,
+                                "endRowIndex": 1,
+                                "startColumnIndex": 0,
+                                "endColumnIndex": 3,
+                            },
+                            "warningOnly": True,
+                            "description": "秘密の保護メモ_alice@example.com",
+                        }
+                    ],
+                    "basicFilter": {
+                        "range": {
+                            "sheetId": 10,
+                            "startRowIndex": 0,
+                            "endRowIndex": 4,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 3,
+                        },
+                        "sortSpecs": [{"dimensionIndex": 0, "sortOrder": "ASCENDING"}],
+                        "filterSpecs": [{"columnIndex": 1, "filterCriteria": {"condition": {"type": "NOT_BLANK"}}}],
+                    },
+                    "filterViews": [
+                        {
+                            "filterViewId": 801,
+                            "title": "秘密フィルタ名",
+                            "range": {
+                                "sheetId": 10,
+                                "startRowIndex": 0,
+                                "endRowIndex": 4,
+                                "startColumnIndex": 0,
+                                "endColumnIndex": 3,
+                            },
+                        }
+                    ],
+                    "tables": [
+                        {
+                            "tableId": "tbl-1",
+                            "name": "秘密表名",
+                            "range": {
+                                "sheetId": 10,
+                                "startRowIndex": 0,
+                                "endRowIndex": 4,
+                                "startColumnIndex": 0,
+                                "endColumnIndex": 2,
+                            },
+                            "columnProperties": [{"columnIndex": 0, "columnName": "秘密列名", "columnType": "TEXT"}],
+                        }
+                    ],
+                    "rowGroups": [
+                        {
+                            "range": {"sheetId": 10, "dimension": "ROWS", "startIndex": 1, "endIndex": 3},
+                            "depth": 1,
+                            "collapsed": True,
+                        }
+                    ],
+                    "columnGroups": [
+                        {"range": {"sheetId": 10, "dimension": "COLUMNS", "startIndex": 1, "endIndex": 2}, "depth": 1}
+                    ],
+                    "conditionalFormats": [],
+                }
+            ],
         }
         fmt1 = {"textFormat": {"bold": True}}
         fmt2 = {"textFormat": {"italic": True}}
@@ -544,10 +747,18 @@ class RichStructureShowAndFormatFilterTest(unittest.TestCase):
                 if fields == structure.FORMAT_FIELDS:
                     return {
                         "spreadsheetId": spreadsheet_id,
-                        "sheets": [{
-                            "properties": {"sheetId": 10, "title": "明細タブ", "sheetType": "GRID"},
-                            "data": [{"startRow": 0, "startColumn": 0, "rowData": [{"values": [{"userEnteredFormat": fmt1}]}]}],
-                        }],
+                        "sheets": [
+                            {
+                                "properties": {"sheetId": 10, "title": "明細タブ", "sheetType": "GRID"},
+                                "data": [
+                                    {
+                                        "startRow": 0,
+                                        "startColumn": 0,
+                                        "rowData": [{"values": [{"userEnteredFormat": fmt1}]}],
+                                    }
+                                ],
+                            }
+                        ],
                     }
                 row_data = [
                     {"values": [{"userEnteredValue": {"formulaValue": "=1+1"}, "userEnteredFormat": fmt1}]},
@@ -555,15 +766,20 @@ class RichStructureShowAndFormatFilterTest(unittest.TestCase):
                 ]
                 return {
                     "spreadsheetId": spreadsheet_id,
-                    "sheets": [{
-                        "properties": {"sheetId": 10, "title": "明細タブ", "sheetType": "GRID"},
-                        "data": [{
-                            "startRow": 0, "startColumn": 0,
-                            "rowMetadata": [{"pixelSize": 30}, {"hiddenByUser": True}, {"hiddenByUser": True}],
-                            "columnMetadata": [{"pixelSize": 120}, {"hiddenByFilter": True}],
-                            "rowData": row_data,
-                        }],
-                    }],
+                    "sheets": [
+                        {
+                            "properties": {"sheetId": 10, "title": "明細タブ", "sheetType": "GRID"},
+                            "data": [
+                                {
+                                    "startRow": 0,
+                                    "startColumn": 0,
+                                    "rowMetadata": [{"pixelSize": 30}, {"hiddenByUser": True}, {"hiddenByUser": True}],
+                                    "columnMetadata": [{"pixelSize": 120}, {"hiddenByFilter": True}],
+                                    "rowData": row_data,
+                                }
+                            ],
+                        }
+                    ],
                 }
 
         return RichHTTP()
@@ -576,9 +792,15 @@ class RichStructureShowAndFormatFilterTest(unittest.TestCase):
         http = self._rich_http()
         client = type("Client", (), {"http_client": http})()
         args = argparse.Namespace(
-            spreadsheet_id=SID, header=[], follow_id=[], chunk_rows=None,
-            mask_ids=False, include_setting_values=False, disclosure="full",
-            no_formats=False, format_range=[],
+            spreadsheet_id=SID,
+            header=[],
+            follow_id=[],
+            chunk_rows=None,
+            mask_ids=False,
+            include_setting_values=False,
+            disclosure="full",
+            no_formats=False,
+            format_range=[],
         )
         full_text, _ = structure.extract(client, args)
         full_doc = json.loads(full_text)
@@ -595,8 +817,16 @@ class RichStructureShowAndFormatFilterTest(unittest.TestCase):
         limited_doc = redact.limited(full_doc)
         self.assertFalse(check.reasons_not_default(limited_doc))
         limited_str = json.dumps(limited_doc, ensure_ascii=False)
-        for canary in ("極秘台帳", "明細タブ", "秘密範囲名", "秘密通貨", "alice@example.com",
-                       "秘密フィルタ名", "秘密表名", "秘密列名"):
+        for canary in (
+            "極秘台帳",
+            "明細タブ",
+            "秘密範囲名",
+            "秘密通貨",
+            "alice@example.com",
+            "秘密フィルタ名",
+            "秘密表名",
+            "秘密列名",
+        ):
             self.assertNotIn(canary, limited_str)
         book = limited_doc["spreadsheets"][0]
         self.assertEqual(book["overview"][0]["sheet_id"], 10)
@@ -633,9 +863,18 @@ class RichStructureShowAndFormatFilterTest(unittest.TestCase):
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 self.assertEqual(show.main([str(path), "--sheet", sheet_name]), 0)
-            for heading in ("sheet_id=10", "## 結合セル", "## 保護範囲", "## 基本フィルタ",
-                            "## フィルタ表示", "## 表", "## 行グループ", "## 列グループ",
-                            "## 行情報", "## 列情報"):
+            for heading in (
+                "sheet_id=10",
+                "## 結合セル",
+                "## 保護範囲",
+                "## 基本フィルタ",
+                "## フィルタ表示",
+                "## 表",
+                "## 行グループ",
+                "## 列グループ",
+                "## 行情報",
+                "## 列情報",
+            ):
                 self.assertIn(heading, out.getvalue())
 
     def test_format_range_and_no_formats_filter_format_fetching(self):
@@ -643,9 +882,15 @@ class RichStructureShowAndFormatFilterTest(unittest.TestCase):
         http = self._rich_http()
         client = type("Client", (), {"http_client": http})()
         args = argparse.Namespace(
-            spreadsheet_id=SID, header=[], follow_id=[], chunk_rows=None,
-            mask_ids=False, include_setting_values=False, disclosure="full",
-            no_formats=True, format_range=[],
+            spreadsheet_id=SID,
+            header=[],
+            follow_id=[],
+            chunk_rows=None,
+            mask_ids=False,
+            include_setting_values=False,
+            disclosure="full",
+            no_formats=True,
+            format_range=[],
         )
         doc = json.loads(structure.extract(client, args)[0])
         self.assertEqual(doc["spreadsheets"][0]["sheets"][0]["format_ranges"], [])
@@ -657,16 +902,25 @@ class RichStructureShowAndFormatFilterTest(unittest.TestCase):
         http2 = self._rich_http()
         client2 = type("Client", (), {"http_client": http2})()
         args2 = argparse.Namespace(
-            spreadsheet_id=SID, header=[], follow_id=[], chunk_rows=None,
-            mask_ids=False, include_setting_values=False, disclosure="full",
-            no_formats=False, format_range=["sheet_id:10!A1:A1"],
+            spreadsheet_id=SID,
+            header=[],
+            follow_id=[],
+            chunk_rows=None,
+            mask_ids=False,
+            include_setting_values=False,
+            disclosure="full",
+            no_formats=False,
+            format_range=["sheet_id:10!A1:A1"],
         )
         doc2 = json.loads(structure.extract(client2, args2)[0])
         self.assertEqual(doc2["spreadsheets"][0]["sheets"][0]["format_ranges"], ["A1:A1"])
-        self.assertEqual(doc2["spreadsheets"][0]["sheets"][0]["cell_formats"],
-                         [{"format": {"textFormat": {"bold": True}}, "ranges": ["A1"]}])
-        self.assertTrue(any(c["fields"] == structure.FORMAT_FIELDS and c["ranges"] == "'明細タブ'!A1:A1"
-                            for c in http2.calls))
+        self.assertEqual(
+            doc2["spreadsheets"][0]["sheets"][0]["cell_formats"],
+            [{"format": {"textFormat": {"bold": True}}, "ranges": ["A1"]}],
+        )
+        self.assertTrue(
+            any(c["fields"] == structure.FORMAT_FIELDS and c["ranges"] == "'明細タブ'!A1:A1" for c in http2.calls)
+        )
         self.assertFalse(any(c["fields"] == structure.GRID_FIELDS for c in http2.calls))
 
 

@@ -13,7 +13,6 @@ import statistics
 import time
 
 from spsheet_get import structure
-
 from structure_fixture import CHILD_ID, ROOT_ID, SyntheticClient
 
 
@@ -22,9 +21,15 @@ def vertical_range(column: str, count: int) -> str:
 
 
 def run(rows: int, repeats: int) -> dict:
-    args = argparse.Namespace(spreadsheet_id=ROOT_ID, follow_id=[CHILD_ID], header=[],
-                              chunk_rows=None, include_setting_values=False, mask_ids=False,
-                              disclosure="full")
+    args = argparse.Namespace(
+        spreadsheet_id=ROOT_ID,
+        follow_id=[CHILD_ID],
+        header=[],
+        chunk_rows=None,
+        include_setting_values=False,
+        mask_ids=False,
+        disclosure="full",
+    )
     durations = []
     final_text = ""
     final_client = None
@@ -44,22 +49,28 @@ def run(rows: int, repeats: int) -> dict:
     assert len(summary["formulas"]) == 2
     assert sorted(f["count"] for f in summary["formulas"]) == [rows, rows]
     assert sorted(tuple(f["ranges"]) for f in summary["formulas"]) == [
-        (vertical_range("A", rows),), (vertical_range("B", rows),)]
+        (vertical_range("A", rows),),
+        (vertical_range("B", rows),),
+    ]
     assert summary["errors"] == [{"type": "REF", "count": 1, "ranges": ["C1"]}]
     assert summary["data_validations"][0]["ranges"] == [vertical_range("D", min(20, rows))]
     assert any(CHILD_ID in json.dumps(item) for item in summary["dependencies"])
-    assert any(isinstance(item.get("reference"), dict)
-               and item["reference"].get("spreadsheet_id") == CHILD_ID
-               and item.get("ranges") == [vertical_range("B", rows)] for item in summary["dependencies"])
+    assert any(
+        isinstance(item.get("reference"), dict)
+        and item["reference"].get("spreadsheet_id") == CHILD_ID
+        and item.get("ranges") == [vertical_range("B", rows)]
+        for item in summary["dependencies"]
+    )
     assert all("PRIVATE_CANARY" not in call[1].get("fields", "") for call in final_client.calls)
     assert "PRIVATE_CANARY" not in final_text
     assert "synthetic help" not in final_text
     assert "<masked>" in final_text
 
-    formula_records = [
-        {"cell": f"A{i}", "formula": f"=Data!A{i}*2"} for i in range(1, rows + 1)
-    ] + [
-        {"cell": f"B{i}", "formula": f"=IMPORTRANGE(\"https://docs.google.com/spreadsheets/d/{CHILD_ID}/edit\",\"Source!A1\")"}
+    formula_records = [{"cell": f"A{i}", "formula": f"=Data!A{i}*2"} for i in range(1, rows + 1)] + [
+        {
+            "cell": f"B{i}",
+            "formula": f'=IMPORTRANGE("https://docs.google.com/spreadsheets/d/{CHILD_ID}/edit","Source!A1")',
+        }
         for i in range(1, rows + 1)
     ]
     raw_formula_bytes = len(json.dumps(formula_records, separators=(",", ":"), ensure_ascii=False).encode())
@@ -76,7 +87,10 @@ def run(rows: int, repeats: int) -> dict:
         "formula_record_byte_reduction": round(1 - compact_formula_bytes / raw_formula_bytes, 4),
         "output_json_bytes": len(final_text.encode()),
         "ordinary_value_canaries_in_output": final_text.count("PRIVATE_CANARY"),
-        "metadata_tabs_expected_actual": [3, len(doc["spreadsheets"][0]["sheets"]) + len(doc["spreadsheets"][1]["sheets"])],
+        "metadata_tabs_expected_actual": [
+            3,
+            len(doc["spreadsheets"][0]["sheets"]) + len(doc["spreadsheets"][1]["sheets"]),
+        ],
         "imported_spreadsheets_expected_actual": [2, len(doc["spreadsheets"])],
         "validation_ranges": summary["data_validations"][0]["ranges"],
         "error_groups": summary["errors"],

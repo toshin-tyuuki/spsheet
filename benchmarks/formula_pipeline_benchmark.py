@@ -16,7 +16,6 @@ import tracemalloc
 from spsheet_get import formula, structure
 from spsheet_get.redact import limited
 from spsheet_get.structure import formula_groups
-
 from structure_fixture import CHILD_ID, ROOT_ID, SyntheticClient
 
 
@@ -25,9 +24,13 @@ def synthetic_formulas(count: int, profile: str = "normal"):
     if profile == "complex":
         for index in range(count):
             row = index + 1
-            yield row, 5, (
-                f'=IF(A{row}<>"PRIVATE_CANARY",IF(B{row}>0,'
-                f'SUM(C{row}:C{row+12})*($D$2+E{row})/MAX(1,F{row}),0),NA())'
+            yield (
+                row,
+                5,
+                (
+                    f'=IF(A{row}<>"PRIVATE_CANARY",IF(B{row}>0,'
+                    f"SUM(C{row}:C{row + 12})*($D$2+E{row})/MAX(1,F{row}),0),NA())"
+                ),
             )
         return
     if profile == "malformed":
@@ -81,17 +84,28 @@ def run(count: int, repeats: int, profile: str = "normal") -> dict:
         started = time.perf_counter()
         links, dynamic = formula_groups(sheet, rows, names, catalog=catalog, sheet_id=0)
         grouped = time.perf_counter()
-        document = {"format_version": 2, "spreadsheets": [{
-            "spreadsheet_id": "A" * 25,
-            "title": "PRIVATE_CANARY",
-            "named_ranges": [],
-            "sheets": [{"name": "PRIVATE_CANARY", "sheet_id": 1,
-                        "rows": count, "cols": 5, "formulas": sheet["formulas"],
-                        "formula_analysis_issues": sheet["formula_analysis_issues"],
-                        "dependencies": [{"reference": ref, "ranges": []}
-                                         for ref, _, _ in links],
-                        "dynamic_references": dynamic}],
-        }]}
+        document = {
+            "format_version": 2,
+            "spreadsheets": [
+                {
+                    "spreadsheet_id": "A" * 25,
+                    "title": "PRIVATE_CANARY",
+                    "named_ranges": [],
+                    "sheets": [
+                        {
+                            "name": "PRIVATE_CANARY",
+                            "sheet_id": 1,
+                            "rows": count,
+                            "cols": 5,
+                            "formulas": sheet["formulas"],
+                            "formula_analysis_issues": sheet["formula_analysis_issues"],
+                            "dependencies": [{"reference": ref, "ranges": []} for ref, _, _ in links],
+                            "dynamic_references": dynamic,
+                        }
+                    ],
+                }
+            ],
+        }
         limited_doc = limited(document)
         finished = time.perf_counter()
         grouping_times.append(grouped - started)
@@ -116,15 +130,30 @@ def run(count: int, repeats: int, profile: str = "normal") -> dict:
     tracemalloc.start()
     sheet = {}
     links, dynamic = formula_groups(sheet, rows, names, catalog=catalog, sheet_id=0)
-    limited({"format_version": 2, "spreadsheets": [{
-        "spreadsheet_id": "A" * 25, "title": "PRIVATE_CANARY", "named_ranges": [],
-        "sheets": [{"name": "PRIVATE_CANARY", "sheet_id": 1,
-                    "rows": count, "cols": 5, "formulas": sheet["formulas"],
-                    "formula_analysis_issues": sheet["formula_analysis_issues"],
-                    "dependencies": [{"reference": ref, "ranges": []}
-                                     for ref, _, _ in links],
-                    "dynamic_references": dynamic}],
-    }]})
+    limited(
+        {
+            "format_version": 2,
+            "spreadsheets": [
+                {
+                    "spreadsheet_id": "A" * 25,
+                    "title": "PRIVATE_CANARY",
+                    "named_ranges": [],
+                    "sheets": [
+                        {
+                            "name": "PRIVATE_CANARY",
+                            "sheet_id": 1,
+                            "rows": count,
+                            "cols": 5,
+                            "formulas": sheet["formulas"],
+                            "formula_analysis_issues": sheet["formula_analysis_issues"],
+                            "dependencies": [{"reference": ref, "ranges": []} for ref, _, _ in links],
+                            "dynamic_references": dynamic,
+                        }
+                    ],
+                }
+            ],
+        }
+    )
     _, peak_memory = tracemalloc.get_traced_memory()
     tracemalloc.stop()
 
@@ -134,8 +163,13 @@ def run(count: int, repeats: int, profile: str = "normal") -> dict:
     if profile == "normal":
         # Measure actual structure extraction with mocked API responses.
         args = argparse.Namespace(
-            spreadsheet_id=ROOT_ID, follow_id=[CHILD_ID], header=[], chunk_rows=None,
-            include_setting_values=False, mask_ids=False, disclosure="limited",
+            spreadsheet_id=ROOT_ID,
+            follow_id=[CHILD_ID],
+            header=[],
+            chunk_rows=None,
+            include_setting_values=False,
+            mask_ids=False,
+            disclosure="limited",
         )
         extraction_times = []
         for _ in range(repeats):
@@ -168,11 +202,13 @@ def run(count: int, repeats: int, profile: str = "normal") -> dict:
         "dynamic_formula_cells": len(dynamic),
     }
     if profile == "normal":
-        result.update({
-            "mock_structure_extraction_formula_cells": structure_rows * 2,
-            "mock_structure_extraction_median_seconds": round(extraction_median, 6),
-            "mock_structure_extraction_output_bytes": len(extraction_output.encode()),
-        })
+        result.update(
+            {
+                "mock_structure_extraction_formula_cells": structure_rows * 2,
+                "mock_structure_extraction_median_seconds": round(extraction_median, 6),
+                "mock_structure_extraction_output_bytes": len(extraction_output.encode()),
+            }
+        )
     return result
 
 

@@ -14,8 +14,10 @@ from spsheet_core import access
 class DiagnosticsTest(unittest.TestCase):
     def test_checklists_use_only_runtime_and_git_protection_status(self):
         tk = Mock()
-        with tempfile.TemporaryDirectory() as folder, \
-             patch.object(diagnostics.protection, "warning", return_value=None):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(diagnostics.protection, "warning", return_value=None),
+        ):
             rows = diagnostics.checks(
                 python_version=(3, 14),
                 find_spec=lambda _: object(),
@@ -25,20 +27,31 @@ class DiagnosticsTest(unittest.TestCase):
             )
         self.assertTrue(all(ok for _, ok, _ in rows))
         tk.Tk.return_value.destroy.assert_called_once()
-        self.assertCountEqual([name for name, _, _ in rows], [
-            "作業フォルダ", "Python 3.14 以降", "spsheet共通パッケージ",
-            "Google Sheets接続ライブラリ", "確認画面", "実行前フックの保護対象",
-            "実行モード（この端末）：直接実行", "分離モード（GAS共有権限）：未設定",
-            "履歴DB（未作成）",
-        ])
+        self.assertCountEqual(
+            [name for name, _, _ in rows],
+            [
+                "作業フォルダ",
+                "Python 3.14 以降",
+                "spsheet共通パッケージ",
+                "Google Sheets接続ライブラリ",
+                "確認画面",
+                "実行前フックの保護対象",
+                "実行モード（この端末）：直接実行",
+                "分離モード（GAS共有権限）：未設定",
+                "履歴DB（未作成）",
+            ],
+        )
 
     def test_failed_checks_report_next_steps_without_exception_details(self):
-        with tempfile.TemporaryDirectory() as folder, \
-             patch("tkinter.Tk", side_effect=RuntimeError("private-canary")), \
-             patch.object(diagnostics.protection, "warning", return_value=None), \
-             patch.object(access, "home", return_value=Path(folder)), \
-             patch.dict(os.environ, {}, clear=True), \
-             redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("tkinter.Tk", side_effect=RuntimeError("private-canary")),
+            patch.object(diagnostics.protection, "warning", return_value=None),
+            patch.object(access, "home", return_value=Path(folder)),
+            patch.dict(os.environ, {}, clear=True),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+        ):
             self.assertEqual(cli.main(["check"]), 1)
         for hint in ("確認画面", "Tk", "鍵", "実シート", "履歴DB"):
             self.assertIn(hint, out.getvalue())
@@ -175,13 +188,15 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertNotIn("ai-reader", tip)
 
         warn_badge, _warn_tip, warn_ok = diagnostics.runtime_mode_badge(
-            {}, hook_issue="実行前フックの本体または設定に未コミットの変更があります．",
+            {},
+            hook_issue="実行前フックの本体または設定に未コミットの変更があります．",
         )
         self.assertFalse(warn_ok)
         self.assertIn("フック：要確認", warn_badge)
 
     def test_auto_cli_routes_diagnostic_commands(self):
         from spsheet_core import receiver
+
         with patch.object(receiver, "check_receiver", return_value=0) as check_receiver:
             self.assertEqual(cli.main(["check-receiver"]), 0)
         check_receiver.assert_called_once_with()

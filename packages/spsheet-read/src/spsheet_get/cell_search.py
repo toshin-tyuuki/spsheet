@@ -1,4 +1,5 @@
 """Split bounded cell ranges into fetch-sized batches and match fetched candidates. No GUI or network."""
+
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
@@ -57,6 +58,7 @@ def match_candidates(candidates: Iterable[Candidate], query: str, mode: str) -> 
         eligible[(item.sheet, row, col)] = item
     if mode == "正規表現":
         from .regex_search import match_indices
+
         keys = list(eligible)
         indices = match_indices(query, [str(item.value) for item in eligible.values()])
         found = [keys[index] for index in indices]

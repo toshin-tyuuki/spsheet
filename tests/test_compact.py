@@ -32,7 +32,9 @@ class FormatTest(unittest.TestCase):
         self.assertNotIn("unfollowed_import_ids", compact.to_v2({"spreadsheets": [], "unfollowed_import_ids": []}))
 
     def test_validation_and_conditional_format_lose_the_api_nesting(self):
-        self.assertEqual(self.sheet["data_validations"], [{"type": "ONE_OF_LIST", "values": ["合格", "不合格"], "ranges": ["B1"]}])
+        self.assertEqual(
+            self.sheet["data_validations"], [{"type": "ONE_OF_LIST", "values": ["合格", "不合格"], "ranges": ["B1"]}]
+        )
         rule = self.sheet["conditional_formats"][0]
         self.assertEqual((rule["type"], rule["values"], rule["ranges"]), ("TEXT_EQ", ["サンプル花子"], ["'名簿'"]))
         self.assertEqual(rule["format"], {"textFormat": {"bold": True}})
@@ -78,7 +80,9 @@ class GridRangeTest(unittest.TestCase):
         self.assertEqual(self.a1(startRowIndex=4, endRowIndex=5, startColumnIndex=2, endColumnIndex=3), "'表'!C5")
         self.assertEqual(self.a1(startColumnIndex=1, endColumnIndex=2), "'表'!B:B")
         self.assertEqual(self.a1(startRowIndex=2, endRowIndex=4), "'表'!3:4")
-        self.assertEqual(self.a1(sheetId=7, startRowIndex=0, endRowIndex=1, startColumnIndex=0, endColumnIndex=1), "'it''s'!A1")
+        self.assertEqual(
+            self.a1(sheetId=7, startRowIndex=0, endRowIndex=1, startColumnIndex=0, endColumnIndex=1), "'it''s'!A1"
+        )
 
     def test_unresolvable_ranges_are_none(self):
         self.assertIsNone(self.a1(sheetId=99))
@@ -97,18 +101,25 @@ class GridRangeTest(unittest.TestCase):
         # whole sheet must not collapse to the single cell A1.
         self.assertIsNone(compact.grid_range_coordinates({"sheetId": 0}))
         self.assertEqual(compact.grid_range_coords({"sheetId": 0}), (0, None, 0, None))
-        self.assertEqual(compact.grid_range_coordinates(
-            {"startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 1}), "A1")
-        self.assertEqual(compact.grid_range_coordinates(
-            {"startColumnIndex": 1, "endColumnIndex": 3}), "B:C")
-        self.assertEqual(compact.grid_range_coordinates(
-            {"startRowIndex": 2, "endRowIndex": 4}), "3:4")
-        self.assertIsNone(compact.grid_range_coordinates(
-            {"startRowIndex": 1, "startColumnIndex": 1}))
-        self.assertIsNone(compact.grid_range_coordinates(
-            {"startRowIndex": 1, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 1}))
-        self.assertIsNone(compact.grid_range_coords(
-            {"startRowIndex": 1, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 1}))
+        self.assertEqual(
+            compact.grid_range_coordinates(
+                {"startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 1}
+            ),
+            "A1",
+        )
+        self.assertEqual(compact.grid_range_coordinates({"startColumnIndex": 1, "endColumnIndex": 3}), "B:C")
+        self.assertEqual(compact.grid_range_coordinates({"startRowIndex": 2, "endRowIndex": 4}), "3:4")
+        self.assertIsNone(compact.grid_range_coordinates({"startRowIndex": 1, "startColumnIndex": 1}))
+        self.assertIsNone(
+            compact.grid_range_coordinates(
+                {"startRowIndex": 1, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 1}
+            )
+        )
+        self.assertIsNone(
+            compact.grid_range_coords(
+                {"startRowIndex": 1, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 1}
+            )
+        )
 
     def test_open_ends_that_a1_notation_cannot_write_are_left_as_they_are(self):
         self.assertIsNone(self.a1(startRowIndex=1))
@@ -155,73 +166,167 @@ class DumpsTest(unittest.TestCase):
 class ChartsAndBandingTest(unittest.TestCase):
     def raw(self):
         def source(column):
-            return {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 11,
-                    "startColumnIndex": column, "endColumnIndex": column + 1}
+            return {
+                "sheetId": 0,
+                "startRowIndex": 0,
+                "endRowIndex": 11,
+                "startColumnIndex": column,
+                "endColumnIndex": column + 1,
+            }
 
         def data(column):
             return {"sourceRange": {"sources": [source(column)]}}
 
-        return {"spreadsheets": [{"spreadsheet_id": "x" * 30, "sheets": [{
-            "properties": {"title": "名簿", "sheetId": 0, "sheetType": "GRID",
-                           "gridProperties": {"rowCount": 100, "columnCount": 7}},
-            "charts": [{"chartId": 7, "spec": {
-                "title": "売上推移", "subtitle": "月次",
-                "basicChart": {"chartType": "COLUMN", "headerCount": 1,
-                               "domains": [{"domain": data(0), "axisTitle": "月"}],
-                               "series": [{"series": data(1)}]}},
-                "position": {"overlayPosition": {"anchorCell": {"sheetId": 0, "rowIndex": 0,
-                                                                 "columnIndex": 3}}}}],
-            "banded_ranges": [{"bandedRangeId": 42,
-                              "range": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 20,
-                                        "startColumnIndex": 0, "endColumnIndex": 6},
-                              "rowProperties": {"firstBandColorStyle": {"rgbColor": {"red": 1}},
-                                                 "secondBandColorStyle": {"themeColor": "ACCENT1"}}}],
-        }]}]}
+        return {
+            "spreadsheets": [
+                {
+                    "spreadsheet_id": "x" * 30,
+                    "sheets": [
+                        {
+                            "properties": {
+                                "title": "名簿",
+                                "sheetId": 0,
+                                "sheetType": "GRID",
+                                "gridProperties": {"rowCount": 100, "columnCount": 7},
+                            },
+                            "charts": [
+                                {
+                                    "chartId": 7,
+                                    "spec": {
+                                        "title": "売上推移",
+                                        "subtitle": "月次",
+                                        "basicChart": {
+                                            "chartType": "COLUMN",
+                                            "headerCount": 1,
+                                            "domains": [{"domain": data(0), "axisTitle": "月"}],
+                                            "series": [{"series": data(1)}],
+                                        },
+                                    },
+                                    "position": {
+                                        "overlayPosition": {
+                                            "anchorCell": {"sheetId": 0, "rowIndex": 0, "columnIndex": 3}
+                                        }
+                                    },
+                                }
+                            ],
+                            "banded_ranges": [
+                                {
+                                    "bandedRangeId": 42,
+                                    "range": {
+                                        "sheetId": 0,
+                                        "startRowIndex": 0,
+                                        "endRowIndex": 20,
+                                        "startColumnIndex": 0,
+                                        "endColumnIndex": 6,
+                                    },
+                                    "rowProperties": {
+                                        "firstBandColorStyle": {"rgbColor": {"red": 1}},
+                                        "secondBandColorStyle": {"themeColor": "ACCENT1"},
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ]
+        }
 
     def test_charts_and_banded_ranges_are_compacted(self):
         converted = compact.to_v2(copy.deepcopy(self.raw()))
         sheet = converted["spreadsheets"][0]["sheets"][0]
-        self.assertEqual(sheet["charts"], [{
-            "chart_id": 7, "title": "売上推移", "subtitle": "月次", "kind": "COLUMN",
-            "domain_axis_titles": ["月"],
-            "sources": ["'名簿'!A1:A11", "'名簿'!B1:B11"], "anchor": "'名簿'!D1"}])
+        self.assertEqual(
+            sheet["charts"],
+            [
+                {
+                    "chart_id": 7,
+                    "title": "売上推移",
+                    "subtitle": "月次",
+                    "kind": "COLUMN",
+                    "domain_axis_titles": ["月"],
+                    "sources": ["'名簿'!A1:A11", "'名簿'!B1:B11"],
+                    "anchor": "'名簿'!D1",
+                }
+            ],
+        )
         self.assertEqual(sheet["banded_ranges"][0]["banded_range_id"], 42)
         self.assertEqual(sheet["banded_ranges"][0]["range"], "'名簿'!A1:F20")
-        self.assertEqual(sheet["banded_ranges"][0]["row_properties"]
-                         ["secondBandColorStyle"], {"themeColor": "ACCENT1"})
+        self.assertEqual(sheet["banded_ranges"][0]["row_properties"]["secondBandColorStyle"], {"themeColor": "ACCENT1"})
         # Conversion stays idempotent once the compact shape is in place.
         self.assertEqual(compact.to_v2(copy.deepcopy(converted)), converted)
 
     def test_pie_histogram_and_scatter_kinds_read_legend_and_sources(self):
         def source(column):
-            return {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 11,
-                    "startColumnIndex": column, "endColumnIndex": column + 1}
+            return {
+                "sheetId": 0,
+                "startRowIndex": 0,
+                "endRowIndex": 11,
+                "startColumnIndex": column,
+                "endColumnIndex": column + 1,
+            }
 
         def data(column):
             return {"sourceRange": {"sources": [source(column)]}}
 
         charts = [
-            {"chartId": 1, "spec": {"title": "円", "pieChart": {
-                "legendPosition": "RIGHT_LEGEND", "domain": data(0), "series": data(1)}}},
-            {"chartId": 2, "spec": {"title": "分布", "histogramChart": {
-                "legendPosition": "BOTTOM_LEGEND",
-                "series": [{"data": data(0)}, {"data": data(1)}]}}},
-            {"chartId": 3, "spec": {"title": "散布", "basicChart": {
-                "chartType": "SCATTER", "legendPosition": "TOP_LEGEND",
-                "domains": [{"domain": data(0)}], "series": [{"series": data(1)}]}}},
+            {
+                "chartId": 1,
+                "spec": {
+                    "title": "円",
+                    "pieChart": {"legendPosition": "RIGHT_LEGEND", "domain": data(0), "series": data(1)},
+                },
+            },
+            {
+                "chartId": 2,
+                "spec": {
+                    "title": "分布",
+                    "histogramChart": {
+                        "legendPosition": "BOTTOM_LEGEND",
+                        "series": [{"data": data(0)}, {"data": data(1)}],
+                    },
+                },
+            },
+            {
+                "chartId": 3,
+                "spec": {
+                    "title": "散布",
+                    "basicChart": {
+                        "chartType": "SCATTER",
+                        "legendPosition": "TOP_LEGEND",
+                        "domains": [{"domain": data(0)}],
+                        "series": [{"series": data(1)}],
+                    },
+                },
+            },
         ]
         compacted = [compact._chart(chart, {0: "名簿"}) for chart in charts]
         self.assertEqual(
             [(chart["kind"], chart["legend_position"], chart["sources"]) for chart in compacted],
-            [("PIE", "RIGHT_LEGEND", ["'名簿'!A1:A11", "'名簿'!B1:B11"]),
-             ("HISTOGRAM", "BOTTOM_LEGEND", ["'名簿'!A1:A11", "'名簿'!B1:B11"]),
-             ("SCATTER", "TOP_LEGEND", ["'名簿'!A1:A11", "'名簿'!B1:B11"])])
+            [
+                ("PIE", "RIGHT_LEGEND", ["'名簿'!A1:A11", "'名簿'!B1:B11"]),
+                ("HISTOGRAM", "BOTTOM_LEGEND", ["'名簿'!A1:A11", "'名簿'!B1:B11"]),
+                ("SCATTER", "TOP_LEGEND", ["'名簿'!A1:A11", "'名簿'!B1:B11"]),
+            ],
+        )
 
     def test_sections_are_left_out_when_empty(self):
-        document = {"spreadsheets": [{"sheets": [{
-            "properties": {"title": "名簿", "sheetId": 0, "sheetType": "GRID",
-                           "gridProperties": {"rowCount": 1, "columnCount": 1}},
-            "charts": [], "banded_ranges": []}]}]}
+        document = {
+            "spreadsheets": [
+                {
+                    "sheets": [
+                        {
+                            "properties": {
+                                "title": "名簿",
+                                "sheetId": 0,
+                                "sheetType": "GRID",
+                                "gridProperties": {"rowCount": 1, "columnCount": 1},
+                            },
+                            "charts": [],
+                            "banded_ranges": [],
+                        }
+                    ]
+                }
+            ]
+        }
         sheet = compact.to_v2(document)["spreadsheets"][0]["sheets"][0]
         self.assertNotIn("charts", sheet)
         self.assertNotIn("banded_ranges", sheet)

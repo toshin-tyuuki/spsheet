@@ -2,7 +2,7 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -13,11 +13,22 @@ from spsheet_write import cli
 from spsheet_write.changes import ChangePlan, selected_plan
 
 SID = "abcdefghijklmnopqrstuv"
-PLAN = ChangePlan(SID, "予算の確認", {"明細": 0}, [
-    dict(op="add", sheet="部門別", rows=1000, cols=26),
-    dict(op="pivot", sheet="部門別", source="明細", area="B3:G", groups=["B", "D"],
-         metrics=[["SUM", "G", "金額"], ["COUNTA", "C", "件数"]]),
-])
+PLAN = ChangePlan(
+    SID,
+    "予算の確認",
+    {"明細": 0},
+    [
+        dict(op="add", sheet="部門別", rows=1000, cols=26),
+        dict(
+            op="pivot",
+            sheet="部門別",
+            source="明細",
+            area="B3:G",
+            groups=["B", "D"],
+            metrics=[["SUM", "G", "金額"], ["COUNTA", "C", "件数"]],
+        ),
+    ],
+)
 
 
 def pivot_plan(**change):
@@ -25,58 +36,88 @@ def pivot_plan(**change):
 
 
 def metadata(comments_view_mode="COMMENTS_VIEW_MODE_OMITTED"):
-    return {"spreadsheetId": SID, "properties": {"title": "合成データ"}, "commentsViewMode": comments_view_mode,
-            "sheets": [{"properties": {
-        "sheetId": 0, "sheetType": "GRID", "title": "明細",
-        "gridProperties": {"rowCount": 100, "columnCount": 7},
-    }}]}
+    return {
+        "spreadsheetId": SID,
+        "properties": {"title": "合成データ"},
+        "commentsViewMode": comments_view_mode,
+        "sheets": [
+            {
+                "properties": {
+                    "sheetId": 0,
+                    "sheetType": "GRID",
+                    "title": "明細",
+                    "gridProperties": {"rowCount": 100, "columnCount": 7},
+                }
+            }
+        ],
+    }
 
 
 class WriteTest(unittest.TestCase):
     def test_backup_is_grouped_and_hidden_before_original_changes(self):
         from spsheet_write.changes import approval_groups, default_choices
         from spsheet_write.engine import classify, fingerprint
+
         copy = dict(op="duplicate", source="明細", sheet="_BACKUP_明細", hidden=True, group="保全")
-        plan = replace(PLAN, changes=[copy, dict(op="rename", sheet="明細", title="新明細", group="保全"),
-                                      dict(op="add", sheet="別表", rows=2, cols=2)])
+        plan = replace(
+            PLAN,
+            changes=[
+                copy,
+                dict(op="rename", sheet="明細", title="新明細", group="保全"),
+                dict(op="add", sheet="別表", rows=2, cols=2),
+            ],
+        )
         groups = approval_groups(plan)
         chosen = selected_plan(plan, groups, [True, False])
         self.assertEqual(chosen.changes, plan.changes[:2])
-        self.assertEqual(default_choices(replace(PLAN, changes=[copy, dict(op="delete", sheet="明細",
-                                                                          group="保全")]),
-                                         [groups[0]]), [False])
+        self.assertEqual(
+            default_choices(replace(PLAN, changes=[copy, dict(op="delete", sheet="明細", group="保全")]), [groups[0]]),
+            [False],
+        )
         only = replace(PLAN, changes=[copy])
         self.assertEqual(classify(only, set()), ({"create"}, True))
-        self.assertEqual(fingerprint(only), fingerprint(replace(only, tabs={"sheet_id:0": 0},
-                         changes=[dict(copy, source="sheet_id:0")])))
+        self.assertEqual(
+            fingerprint(only),
+            fingerprint(replace(only, tabs={"sheet_id:0": 0}, changes=[dict(copy, source="sheet_id:0")])),
+        )
         self.assertNotEqual(fingerprint(only), fingerprint(replace(only, tabs={"明細": 1})))
         review = cli.target(self.http, chosen, allocations={"_BACKUP_明細": 7})
         self.assertIn("非表示", review.batch.lines[0])
         cli.apply_once(self.http, chosen, review)
         duplicate, hide, rename = self.http.batch_update.call_args.args[1]["requests"]
-        self.assertEqual(duplicate["duplicateSheet"], dict(sourceSheetId=0, newSheetId=7,
-                                                          newSheetName="_BACKUP_明細", insertSheetIndex=1))
-        self.assertEqual(hide["updateSheetProperties"], {"fields": "hidden",
-                                                         "properties": {"sheetId": 7, "hidden": True}})
+        self.assertEqual(
+            duplicate["duplicateSheet"],
+            dict(sourceSheetId=0, newSheetId=7, newSheetName="_BACKUP_明細", insertSheetIndex=1),
+        )
+        self.assertEqual(
+            hide["updateSheetProperties"], {"fields": "hidden", "properties": {"sheetId": 7, "hidden": True}}
+        )
         self.assertEqual(rename["updateSheetProperties"]["properties"]["sheetId"], 0)
 
     def test_tab_placement_uses_live_indices_and_prior_insertions(self):
         meta = metadata()
-        meta["sheets"].insert(0, {"properties": dict(meta["sheets"][0]["properties"],
-                                                     sheetId=3, index=1, title="末尾")})
+        meta["sheets"].insert(
+            0, {"properties": dict(meta["sheets"][0]["properties"], sheetId=3, index=1, title="末尾")}
+        )
         self.http.fetch_sheet_metadata.side_effect = lambda *a, **k: meta
         add = dict(op="add", sheet="先頭", position="first", rows=1, cols=1)
         copy = dict(op="duplicate", sheet="複製", source="明細", position={"after": 0})
-        plan = replace(PLAN, tabs={"明細": 0, "末尾": 3}, changes=[
-            add, copy, dict(add, sheet="追加", position={"before": 3})])
+        plan = replace(
+            PLAN, tabs={"明細": 0, "末尾": 3}, changes=[add, copy, dict(add, sheet="追加", position={"before": 3})]
+        )
         review = cli.target(self.http, plan)
         first, second, show, third = review.batch.requests
         self.assertEqual(first["addSheet"]["properties"]["index"], 0)
         self.assertEqual(second["duplicateSheet"]["insertSheetIndex"], 2)
         self.assertFalse(show["updateSheetProperties"]["properties"]["hidden"])
         self.assertEqual(third["addSheet"]["properties"]["index"], 3)
-        for bad in (dict(copy, source="不明"), dict(copy, hidden=1), dict(copy, position={"after": False}),
-                    dict(add, position={"before": 99}), dict(copy, sheet="明細")):
+        for bad in (
+            dict(copy, source="不明"),
+            dict(copy, hidden=1),
+            dict(copy, position={"after": False}),
+            dict(add, position={"before": 99}),
+            dict(copy, sheet="明細"),
+        ):
             with self.subTest(bad=bad), self.assertRaises(cli.ReviewError):
                 replace(plan, changes=[bad])
         meta["sheets"][0]["properties"]["index"] = 0
@@ -88,26 +129,35 @@ class WriteTest(unittest.TestCase):
     def test_tab_properties_use_narrow_masks_and_preserve_a_visible_tab(self):
         from spsheet_write.changes import compile_changes
         from spsheet_write.engine import classify
+
         meta = metadata()
-        meta["sheets"].append({"properties": dict(meta["sheets"][0]["properties"],
-                                                 sheetId=4, title="補助", hidden=True)})
+        meta["sheets"].append(
+            {"properties": dict(meta["sheets"][0]["properties"], sheetId=4, title="補助", hidden=True)}
+        )
         hide = dict(op="visibility", sheet="sheet_id:0", hidden=True)
         show = dict(op="visibility", sheet="補助", hidden=False)
         color = dict(op="tabColor", sheet="補助", color="#ff0000")
         plan = ChangePlan(SID, "整理", {"sheet_id:0": 0, "補助": 4}, [show, hide, color])
         batch = compile_changes(plan, meta)
-        self.assertEqual([r["updateSheetProperties"] for r in batch.requests], [
-            {"fields": "hidden", "properties": {"sheetId": 4, "hidden": False}},
-            {"fields": "hidden", "properties": {"sheetId": 0, "hidden": True}},
-            {"fields": "tabColorStyle", "properties": {"sheetId": 4, "tabColorStyle": {
-                "rgbColor": {"red": 1, "green": 0, "blue": 0}}}}])
+        self.assertEqual(
+            [r["updateSheetProperties"] for r in batch.requests],
+            [
+                {"fields": "hidden", "properties": {"sheetId": 4, "hidden": False}},
+                {"fields": "hidden", "properties": {"sheetId": 0, "hidden": True}},
+                {
+                    "fields": "tabColorStyle",
+                    "properties": {"sheetId": 4, "tabColorStyle": {"rgbColor": {"red": 1, "green": 0, "blue": 0}}},
+                },
+            ],
+        )
         self.assertIn("非表示", batch.lines[1])
         self.assertIn("#ff0000", batch.lines[2])
         for item in (show, color):
             self.assertEqual(classify(replace(plan, changes=[item]), set()), ({"edit"}, True))
         clear = compile_changes(replace(plan, changes=[dict(color, color=None)]), meta)
-        self.assertEqual(clear.requests, [{"updateSheetProperties": {
-            "fields": "tabColorStyle", "properties": {"sheetId": 4}}}])
+        self.assertEqual(
+            clear.requests, [{"updateSheetProperties": {"fields": "tabColorStyle", "properties": {"sheetId": 4}}}]
+        )
         for changes in ([hide], [hide, show], [dict(show, hidden=1)], [dict(color, color="red")]):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 compile_changes(replace(plan, changes=changes), meta)
@@ -150,26 +200,71 @@ class WriteTest(unittest.TestCase):
     def test_retired_pivot_arguments_and_file_cannot_send(self):
         with patch.object(cli, "send") as send, redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
-                cli.main(["plan", "--id", SID, "--source-id", "0", "--source", "明細",
-                          "--range", "B3:G", "--title", "部門別", "--purpose", "予算の確認",
-                          "--group", "B", "--metric", "SUM", "G", "金額", "-o", str(self.file), "--send"])
+                cli.main(
+                    [
+                        "plan",
+                        "--id",
+                        SID,
+                        "--source-id",
+                        "0",
+                        "--source",
+                        "明細",
+                        "--range",
+                        "B3:G",
+                        "--title",
+                        "部門別",
+                        "--purpose",
+                        "予算の確認",
+                        "--group",
+                        "B",
+                        "--metric",
+                        "SUM",
+                        "G",
+                        "金額",
+                        "-o",
+                        str(self.file),
+                        "--send",
+                    ]
+                )
             self.assertFalse(self.file.exists())
-            self.file.write_text(json.dumps(dict(spreadsheet_id=SID, source_id=0, source="明細",
-                area="B3:G", title="部門別", purpose="予算の確認", groups=["B"], metrics=[["SUM", "G", "金額"]])))
+            self.file.write_text(
+                json.dumps(
+                    dict(
+                        spreadsheet_id=SID,
+                        source_id=0,
+                        source="明細",
+                        area="B3:G",
+                        title="部門別",
+                        purpose="予算の確認",
+                        groups=["B"],
+                        metrics=[["SUM", "G", "金額"]],
+                    )
+                )
+            )
             with self.assertRaises(cli.ReviewError):
                 cli.load_plan(self.file)
             send.assert_not_called()
 
     def test_untrusted_proposal(self):
-        for change in (dict(groups=["A"]), dict(area="A5:B5"), dict(area="A1:ZZZ0"),
-                       dict(sheet="明細"), dict(metrics=[["FORMULA", "D", "集計"]]), dict(groups=["B", "B"])):
+        for change in (
+            dict(groups=["A"]),
+            dict(area="A5:B5"),
+            dict(area="A1:ZZZ0"),
+            dict(sheet="明細"),
+            dict(metrics=[["FORMULA", "D", "集計"]]),
+            dict(groups=["B", "B"]),
+        ):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 pivot_plan(**change)
         PLAN.save(self.file)
         data = json.loads(self.file.read_bytes())
         data["requests"] = []
         self.file.write_text(json.dumps(data))
-        with patch("spsheet_core.google.writer") as writer, redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+        with (
+            patch("spsheet_core.google.writer") as writer,
+            redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
             cli.main(["apply", str(self.file)])
         writer.assert_not_called()
 
@@ -180,14 +275,23 @@ class WriteTest(unittest.TestCase):
         sid, batch = self.http.batch_update.call_args.args
         self.assertEqual(sid, SID)
         add, update = batch["requests"]
-        self.assertEqual(add, {"addSheet": {"properties": {"sheetId": gid, "title": "部門別",
-                         "gridProperties": {"rowCount": 1000, "columnCount": 26}}}})
+        self.assertEqual(
+            add,
+            {
+                "addSheet": {
+                    "properties": {
+                        "sheetId": gid,
+                        "title": "部門別",
+                        "gridProperties": {"rowCount": 1000, "columnCount": 26},
+                    }
+                }
+            },
+        )
         cells = update["updateCells"]
         self.assertEqual(cells["start"]["sheetId"], gid)
         self.assertEqual(cells["fields"], "pivotTable")
         pivot = cells["rows"][0]["values"][0]["pivotTable"]
-        self.assertEqual(pivot["source"], dict(sheetId=0, startRowIndex=2,
-                                               startColumnIndex=1, endColumnIndex=7))
+        self.assertEqual(pivot["source"], dict(sheetId=0, startRowIndex=2, startColumnIndex=1, endColumnIndex=7))
         self.assertEqual([r["sourceColumnOffset"] for r in pivot["rows"]], [0, 2])
         self.assertEqual([v["sourceColumnOffset"] for v in pivot["values"]], [5, 1])
         self.assertEqual(self.http.fetch_sheet_metadata.call_count, 2)
@@ -195,8 +299,16 @@ class WriteTest(unittest.TestCase):
 
     def test_pivot_id_collision_is_rejected_and_allocation_frozen(self):
         meta = metadata()
-        meta["sheets"].append({"properties": {"sheetId": 1, "sheetType": "GRID", "title": "既存",
-                                                "gridProperties": {"rowCount": 10, "columnCount": 3}}})
+        meta["sheets"].append(
+            {
+                "properties": {
+                    "sheetId": 1,
+                    "sheetType": "GRID",
+                    "title": "既存",
+                    "gridProperties": {"rowCount": 10, "columnCount": 3},
+                }
+            }
+        )
         # setUp installs a side_effect, which takes precedence over return_value in Mock.
         self.http.fetch_sheet_metadata.side_effect = None
         self.http.fetch_sheet_metadata.return_value = meta
@@ -212,17 +324,29 @@ class WriteTest(unittest.TestCase):
 
         meta = metadata()
         meta["namedRanges"] = [
-            {"namedRangeId": key, "name": name,
-             "range": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 1,
-                       "startColumnIndex": index, "endColumnIndex": index + 1}}
+            {
+                "namedRangeId": key,
+                "name": name,
+                "range": {
+                    "sheetId": 0,
+                    "startRowIndex": 0,
+                    "endRowIndex": 1,
+                    "startColumnIndex": index,
+                    "endColumnIndex": index + 1,
+                },
+            }
             for index, (key, name) in enumerate((("first", "One"), ("second", "Two"), ("third", "Three")))
         ]
         cases = [
-            [dict(op="redefine", sheet="明細", id="first", name="One", range="A2:B3", group="a"),
-             dict(op="unname", sheet="明細", id="second", name="Two", group="b"),
-             dict(op="redefine", sheet="明細", id="third", name="Three", range="C2:D3", group="c")],
-            [dict(op="unname", sheet="明細", id="second", name="Two", group="b"),
-             dict(op="redefine", sheet="明細", id="first", name="One", range="A2:B3", group="a")],
+            [
+                dict(op="redefine", sheet="明細", id="first", name="One", range="A2:B3", group="a"),
+                dict(op="unname", sheet="明細", id="second", name="Two", group="b"),
+                dict(op="redefine", sheet="明細", id="third", name="Three", range="C2:D3", group="c"),
+            ],
+            [
+                dict(op="unname", sheet="明細", id="second", name="Two", group="b"),
+                dict(op="redefine", sheet="明細", id="first", name="One", range="A2:B3", group="a"),
+            ],
         ]
         for changes in cases:
             with self.subTest(changes=[item["op"] for item in changes]):
@@ -230,7 +354,7 @@ class WriteTest(unittest.TestCase):
                 self.http.fetch_sheet_metadata.return_value = meta
                 proposal = ChangePlan(SID, "名前付き範囲を整理する", {"明細": 0}, changes)
                 groups = approval_groups(proposal)
-                selected = selected_plan(proposal, groups, [False, True, True][:len(groups)])
+                selected = selected_plan(proposal, groups, [False, True, True][: len(groups)])
                 reviewed = cli.target(self.http, selected)
                 operation_rows = [row for row in reviewed.ticket.render_model if row.role == "operation"]
                 detail_rows = [row for row in reviewed.ticket.render_model if row.text.startswith("    変更前")]
@@ -238,27 +362,38 @@ class WriteTest(unittest.TestCase):
                 self.assertEqual([row.op_id for row in operation_rows], expected_ids)
                 self.assertEqual([row.op_id for row in detail_rows], expected_ids)
                 self.assertEqual([row.role for row in operation_rows], ["operation"] * len(expected_ids))
-                expected_tags = {original_id: ("danger" if changes[original_id]["op"] == "unname" else "heading")
-                                 for original_id in expected_ids}
+                expected_tags = {
+                    original_id: ("danger" if changes[original_id]["op"] == "unname" else "heading")
+                    for original_id in expected_ids
+                }
                 self.assertEqual({row.op_id: row.tag for row in operation_rows}, expected_tags)
-                self.assertEqual({row.op_id: row.tag for row in detail_rows},
-                                 {key: ("danger" if value == "danger" else "")
-                                  for key, value in expected_tags.items()})
+                self.assertEqual(
+                    {row.op_id: row.tag for row in detail_rows},
+                    {key: ("danger" if value == "danger" else "") for key, value in expected_tags.items()},
+                )
                 cli.apply_once(self.http, selected, reviewed)
                 requests = self.http.batch_update.call_args.args[1]["requests"]
                 expected_requests = [
                     {"deleteNamedRange": {"namedRangeId": changes[i]["id"]}}
-                    if changes[i]["op"] == "unname" else
-                    {"updateNamedRange": {"namedRange": {
-                        "namedRangeId": changes[i]["id"],
-                        "range": {"sheetId": 0, "startRowIndex": 1, "endRowIndex": 3,
-                                  "startColumnIndex": 2 if changes[i]["id"] == "third" else 0,
-                                  "endColumnIndex": 4 if changes[i]["id"] == "third" else 2}},
-                        "fields": "range"}}
+                    if changes[i]["op"] == "unname"
+                    else {
+                        "updateNamedRange": {
+                            "namedRange": {
+                                "namedRangeId": changes[i]["id"],
+                                "range": {
+                                    "sheetId": 0,
+                                    "startRowIndex": 1,
+                                    "endRowIndex": 3,
+                                    "startColumnIndex": 2 if changes[i]["id"] == "third" else 0,
+                                    "endColumnIndex": 4 if changes[i]["id"] == "third" else 2,
+                                },
+                            },
+                            "fields": "range",
+                        }
+                    }
                     for i in expected_ids
                 ]
                 self.assertEqual(requests, expected_requests)
-
 
     def test_timeout_does_not_retry_or_reload_plan(self):
         PLAN.save(self.file)
@@ -271,15 +406,21 @@ class WriteTest(unittest.TestCase):
 
     def test_bounded_source(self):
         plan = pivot_plan(area="B3:G100")
-        source = cli.target(self.http, plan).batch.requests[1]["updateCells"]["rows"][0]["values"][0]["pivotTable"]["source"]
+        source = cli.target(self.http, plan).batch.requests[1]["updateCells"]["rows"][0]["values"][0]["pivotTable"][
+            "source"
+        ]
         self.assertEqual(source["endRowIndex"], 100)
         with self.assertRaises(cli.ReviewError):
             cli.target(self.http, pivot_plan(area="B3:G101"))
 
     def test_conflicts(self):
         reviewed = cli.target(self.http, PLAN)
-        for change in (dict(title="別名"), dict(sheetId=3), dict(title="部門別"),
-                       dict(gridProperties=dict(rowCount=99, columnCount=7))):
+        for change in (
+            dict(title="別名"),
+            dict(sheetId=3),
+            dict(title="部門別"),
+            dict(gridProperties=dict(rowCount=99, columnCount=7)),
+        ):
             meta = metadata()
             meta["sheets"][0]["properties"].update(change)
             self.http.fetch_sheet_metadata.side_effect = None
@@ -296,6 +437,7 @@ class WriteTest(unittest.TestCase):
 
     def test_shared_key_clients(self):
         from spsheet_core import google
+
         with patch("gspread.service_account") as auth:
             http = google.writer()
             self.assertEqual(auth.call_args.kwargs, {"scopes": [google.EDIT]})

@@ -10,12 +10,20 @@ from test_write import SID, metadata
 
 def book(*sheets):
     return {
-        "spreadsheetId": SID, "properties": {"title": "合成"},
+        "spreadsheetId": SID,
+        "properties": {"title": "合成"},
         "commentsViewMode": "COMMENTS_VIEW_MODE_INCLUDED",
-        "sheets": [{"properties": {
-            "sheetId": gid, "title": title, "sheetType": "GRID",
-            "gridProperties": {"rowCount": rows, "columnCount": cols},
-        }} for gid, title, rows, cols in sheets],
+        "sheets": [
+            {
+                "properties": {
+                    "sheetId": gid,
+                    "title": title,
+                    "sheetType": "GRID",
+                    "gridProperties": {"rowCount": rows, "columnCount": cols},
+                }
+            }
+            for gid, title, rows, cols in sheets
+        ],
     }
 
 
@@ -24,8 +32,7 @@ class SheetsWriteAuditTest(unittest.TestCase):
         meta = book((0, "明細", 100, 7))
         proposal = plan(op("insert", axis="COLUMNS", start=8, count=18271))
         batch = compile_changes(proposal, meta)
-        self.assertEqual(batch.requests[0]["appendDimension"],
-                         {"sheetId": 0, "dimension": "COLUMNS", "length": 18271})
+        self.assertEqual(batch.requests[0]["appendDimension"], {"sheetId": 0, "dimension": "COLUMNS", "length": 18271})
         with self.assertRaisesRegex(ReviewError, "18,278"):
             compile_changes(plan(op("insert", axis="COLUMNS", start=8, count=18272)), meta)
         # Without metadata the actual width is unknown, so only structural checks apply.
@@ -48,10 +55,15 @@ class SheetsWriteAuditTest(unittest.TestCase):
     def test_backup_names_avoid_truncation_existing_and_proposed_collisions(self):
         long_a, long_b = "X" * 76 + "A", "X" * 76 + "B"
         meta = book((0, long_a, 10, 2), (1, long_b, 10, 2))
-        proposal = ChangePlan(SID, "色", {long_a: 0, long_b: 1}, [
-            op("tabColor", long_a, color="#ff0000"),
-            op("tabColor", long_b, color="#00ff00"),
-        ])
+        proposal = ChangePlan(
+            SID,
+            "色",
+            {long_a: 0, long_b: 1},
+            [
+                op("tabColor", long_a, color="#ff0000"),
+                op("tabColor", long_b, color="#00ff00"),
+            ],
+        )
         http = Mock()
         http.fetch_sheet_metadata.return_value = meta
         with patch("spsheet_write.approval.datetime") as clock:
@@ -76,8 +88,7 @@ class SheetsWriteAuditTest(unittest.TestCase):
             reviewed = cli.target(http, plan(op("tabColor", color="#ff0000")), backup=True)
         self.assertEqual(reviewed.ticket.backups[0][0], "_BACKUP_20261220_123456_明細_2")
 
-        proposed = plan(dict(ADD, sheet="_BACKUP_20261220_123456_明細"),
-                        op("tabColor", color="#ff0000"))
+        proposed = plan(dict(ADD, sheet="_BACKUP_20261220_123456_明細"), op("tabColor", color="#ff0000"))
         http = Mock()
         http.fetch_sheet_metadata.return_value = metadata()
         with patch("spsheet_write.approval.datetime") as clock:
@@ -93,15 +104,19 @@ class SheetsWriteAuditTest(unittest.TestCase):
             op("validation", range="B2", choices=["a"]),
             op("conditional", range="B2", formula="=B2>0", style={"bold": True}),
         )
-        with patch.object(formatting, "compile_format", wraps=formatting.compile_format) as fmt, \
-                patch.object(formatting, "compile_validation", wraps=formatting.compile_validation) as val, \
-                patch.object(formatting, "compile_conditional", wraps=formatting.compile_conditional) as cond:
+        with (
+            patch.object(formatting, "compile_format", wraps=formatting.compile_format) as fmt,
+            patch.object(formatting, "compile_validation", wraps=formatting.compile_validation) as val,
+            patch.object(formatting, "compile_conditional", wraps=formatting.compile_conditional) as cond,
+        ):
             batch = compile_changes(proposal, metadata())
             self.assertEqual((fmt.call_count, val.call_count, cond.call_count), (1, 1, 1))
-            previous = {(0, 1, 1): {
-                "userEnteredFormat": {"textFormat": {"bold": False}},
-                "dataValidation": {"strict": True},
-            }}
+            previous = {
+                (0, 1, 1): {
+                    "userEnteredFormat": {"textFormat": {"bold": False}},
+                    "dataValidation": {"strict": True},
+                }
+            }
             text = describe(proposal, batch, previous)
             self.assertIn("直接書式の変更", text)
             self.assertIn("B2", text)
@@ -119,16 +134,20 @@ class SheetsWriteAuditTest(unittest.TestCase):
     def test_large_write_retains_minimal_fields_but_digest_binds_dropped_ones(self):
         def row(note="メモ", runs="旧", first="旧"):
             return [
-                {"userEnteredValue": {"stringValue": first},
-                 "effectiveValue": {"stringValue": first},
-                 "textFormatRuns": [{"format": {"bold": True}, "text": runs}],
-                 "chipRuns": [{"chip": {"richTextId": "x"}}],
-                 "note": note,
-                 "dataValidation": {"strict": True},
-                 "userEnteredFormat": {"textFormat": {"bold": True}}},
-                {"userEnteredValue": {"numberValue": 2},
-                 "effectiveValue": {"numberValue": 3},
-                 "textFormatRuns": [{"format": {"italic": True}, "text": "2"}]},
+                {
+                    "userEnteredValue": {"stringValue": first},
+                    "effectiveValue": {"stringValue": first},
+                    "textFormatRuns": [{"format": {"bold": True}, "text": runs}],
+                    "chipRuns": [{"chip": {"richTextId": "x"}}],
+                    "note": note,
+                    "dataValidation": {"strict": True},
+                    "userEnteredFormat": {"textFormat": {"bold": True}},
+                },
+                {
+                    "userEnteredValue": {"numberValue": 2},
+                    "effectiveValue": {"numberValue": 3},
+                    "textFormatRuns": [{"format": {"italic": True}, "text": "2"}],
+                },
             ]
 
         current = [row()]
@@ -136,10 +155,15 @@ class SheetsWriteAuditTest(unittest.TestCase):
         def fetch(_book, *, params):
             if "ranges" not in params:
                 return metadata()
-            return {"spreadsheetId": SID, "sheets": [{
-                "properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
-                "data": [{"startRow": 0, "startColumn": 0,
-                          "rowData": [{"values": current[0]}]}]}]}
+            return {
+                "spreadsheetId": SID,
+                "sheets": [
+                    {
+                        "properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
+                        "data": [{"startRow": 0, "startColumn": 0, "rowData": [{"values": current[0]}]}],
+                    }
+                ],
+            }
 
         http = Mock()
         http.fetch_sheet_metadata.side_effect = fetch
@@ -191,10 +215,13 @@ class SheetsWriteAuditTest(unittest.TestCase):
 
         write = op("write", range="A1:A2", values=[[{"formula": "=A1+1"}], [{"formula": "=A1+1"}]])
         self.assertEqual(formula_expressions(write), ["=A1+1", "=A1+1"])
-        self.assertEqual(formula_expressions(
-            op("conditional", range="A1", formula="=A1", style={"bold": True})), ["=A1"])
-        self.assertEqual(formula_expressions(
-            op("validation", range="A1", type="ONE_OF_RANGE", source="='明細'!A1:A2")), ["='明細'!A1:A2"])
+        self.assertEqual(
+            formula_expressions(op("conditional", range="A1", formula="=A1", style={"bold": True})), ["=A1"]
+        )
+        self.assertEqual(
+            formula_expressions(op("validation", range="A1", type="ONE_OF_RANGE", source="='明細'!A1:A2")),
+            ["='明細'!A1:A2"],
+        )
         cache = {}
         with patch.object(formula, "analyze", wraps=formula.analyze) as analyze:
             list(analyzed_expressions(write, cache))
@@ -212,8 +239,9 @@ class SheetsWriteAuditTest(unittest.TestCase):
 
     def test_combined_backup_and_main_respect_whole_book_cell_limit(self):
         meta = book((0, "明細", 1000, 2000), (1, "別", 1000, 2000))  # 4,000,000 cells
-        proposal = plan(op("tabColor", color="#ff0000"),
-                        op("add", "追加", rows=1000, cols=4500))  # main alone: 8,500,000 cells
+        proposal = plan(
+            op("tabColor", color="#ff0000"), op("add", "追加", rows=1000, cols=4500)
+        )  # main alone: 8,500,000 cells
         http = Mock()
         http.fetch_sheet_metadata.return_value = meta
         cli.target(http, proposal)  # main alone fits
@@ -230,17 +258,23 @@ class SheetsWriteAuditTest(unittest.TestCase):
         stamp = "20261220_123456"
         collision = f"_BACKUP_{stamp}_明細"
         meta = book((0, "明細", 10, 2), (1, "別", 10, 2))
-        for unselected in (dict(op="add", sheet=collision, rows=10, cols=2),
-                           dict(op="rename", sheet="別", title=collision)):
+        for unselected in (
+            dict(op="add", sheet=collision, rows=10, cols=2),
+            dict(op="rename", sheet="別", title=collision),
+        ):
             with self.subTest(op=unselected["op"]):
-                original = ChangePlan(SID, "選択", {"明細": 0, "別": 1}, [
-                    op("tabColor", "明細", color="#ff0000"),
-                    unselected,
-                ])
+                original = ChangePlan(
+                    SID,
+                    "選択",
+                    {"明細": 0, "別": 1},
+                    [
+                        op("tabColor", "明細", color="#ff0000"),
+                        unselected,
+                    ],
+                )
                 groups = cli.approval_groups(original)
                 selected_index = next(i for i, group in enumerate(groups) if 0 in group)
-                selected = selected_plan(original, groups,
-                                         [i == selected_index for i in range(len(groups))])
+                selected = selected_plan(original, groups, [i == selected_index for i in range(len(groups))])
                 http = Mock()
                 http.fetch_sheet_metadata.return_value = meta
                 with patch("spsheet_write.approval.datetime") as clock:
@@ -249,17 +283,29 @@ class SheetsWriteAuditTest(unittest.TestCase):
                 self.assertEqual(reviewed.ticket.backups[0][0], collision + "_2")
 
     def test_pivot_metrics_are_formatted_without_raw_json(self):
-        proposal = ChangePlan(SID, "集計", {"明細": 0}, [
-            op("add", "部門別", rows=20, cols=10),
-            op("pivot", "部門別", source="明細", area="A1:G10", groups=["B", "D"], metrics=[
-                ["SUM", "B", "合計額"],
-                ["AVERAGE", "C", "平均額"],
-                ["COUNT", "D", "数値数"],
-                ["COUNTA", "E", "件数"],
-                ["MIN", "F", "最小額"],
-                ["MAX", "G", "最大額"],
-            ]),
-        ])
+        proposal = ChangePlan(
+            SID,
+            "集計",
+            {"明細": 0},
+            [
+                op("add", "部門別", rows=20, cols=10),
+                op(
+                    "pivot",
+                    "部門別",
+                    source="明細",
+                    area="A1:G10",
+                    groups=["B", "D"],
+                    metrics=[
+                        ["SUM", "B", "合計額"],
+                        ["AVERAGE", "C", "平均額"],
+                        ["COUNT", "D", "数値数"],
+                        ["COUNTA", "E", "件数"],
+                        ["MIN", "F", "最小額"],
+                        ["MAX", "G", "最大額"],
+                    ],
+                ),
+            ],
+        )
         text = proposal.summary()
         self.assertNotIn('["', text)
         self.assertNotIn('[["', text)
@@ -275,18 +321,17 @@ class SheetsWriteAuditTest(unittest.TestCase):
             self.assertIn(expected, text)
         self.assertEqual(changes.describe_options({"groups": []}), "分類列 []")
         self.assertEqual(changes.describe_options({"groups": ["bad"]}), '分類列 ["bad"]')
-        self.assertEqual(changes.describe_options({"choices": ["未処理", "完了"]}),
-                         '選択肢 "未処理"，"完了"')
+        self.assertEqual(changes.describe_options({"choices": ["未処理", "完了"]}), '選択肢 "未処理"，"完了"')
         self.assertEqual(changes.describe_options({"choices": []}), "選択肢 []")
         self.assertEqual(
-            changes.describe_options({"borders": {"scope": "range", "outer": {"style": "SOLID", "color": "#123456"},
-                                                  "inner": None}}),
+            changes.describe_options(
+                {"borders": {"scope": "range", "outer": {"style": "SOLID", "color": "#123456"}, "inner": None}}
+            ),
             "罫線 対象 範囲，外枠 実線 #123456，内枠 なし",
         )
         self.assertEqual(changes.describe_options({"borders": None}), "罫線 なし")
         self.assertEqual(changes.describe_options({"borders": {}}), "罫線 {}")
-        self.assertEqual(changes.describe_options({"metrics": [["BAD", "B", "x"]]}),
-                         '集計項目 [["BAD", "B", "x"]]')
+        self.assertEqual(changes.describe_options({"metrics": [["BAD", "B", "x"]]}), '集計項目 [["BAD", "B", "x"]]')
         self.assertEqual(changes.describe_options({"metrics": []}), "集計項目 []")
 
     def test_write_confirmation_helpers_preserve_messages(self):
@@ -299,12 +344,10 @@ class SheetsWriteAuditTest(unittest.TestCase):
         offline = sheet_review.ReviewSelection(proposal, cli.approval_groups(proposal), [False])
         self.assertEqual(cli.backup_available(offline, True), False)
         self.assertEqual(cli.backup_available(offline, False), False)
-        self.assertEqual(cli.review_notice(offline, None, None, None),
-                         "プレビューのみ（変更前の値は未取得）．")
+        self.assertEqual(cli.review_notice(offline, None, None, None), "プレビューのみ（変更前の値は未取得）．")
         offline_waiting = sheet_review.ReviewSelection(proposal, cli.approval_groups(proposal), [True])
         self.assertTrue(offline_waiting.waiting())
-        self.assertEqual(cli.review_notice(offline_waiting, None, None, None),
-                         "プレビューのみ（変更前の値は未取得）．")
+        self.assertEqual(cli.review_notice(offline_waiting, None, None, None), "プレビューのみ（変更前の値は未取得）．")
         current = sheet_review.ReviewSelection(proposal, cli.approval_groups(proposal), [True])
         caption = cli.group_caption(proposal, current, [0], 0, True, set())
         self.assertIn("【削除・消去】", caption)
@@ -351,15 +394,14 @@ class SheetsWriteAuditTest(unittest.TestCase):
         self.assertIn("3", text)  # selected changes are shown
 
     def test_page_label_keeps_apply_count_at_zero_hits(self):
-        zero = cli.page_label_text(filtering=True, total=0, selected_count=2,
-                                   first=0, last=0, current_page=0, pages=1)
+        zero = cli.page_label_text(filtering=True, total=0, selected_count=2, first=0, last=0, current_page=0, pages=1)
         self.assertIn("適用対象 2 件", zero)
         self.assertIn("0 行", zero)
-        none = cli.page_label_text(filtering=True, total=0, selected_count=0,
-                                    first=0, last=0, current_page=0, pages=1)
+        none = cli.page_label_text(filtering=True, total=0, selected_count=0, first=0, last=0, current_page=0, pages=1)
         self.assertIn("適用対象なし", none)
-        plain = cli.page_label_text(filtering=False, total=500, selected_count=2,
-                                     first=1, last=100, current_page=0, pages=5)
+        plain = cli.page_label_text(
+            filtering=False, total=500, selected_count=2, first=1, last=100, current_page=0, pages=5
+        )
         self.assertIn("1–100 / 500 行", plain)
         self.assertNotIn("適用対象", plain)
 
@@ -491,8 +533,7 @@ class SheetsWriteAuditTest(unittest.TestCase):
         self.assertEqual(cli.bulk_picks("all", dangers, {2}), (True, True, False))
         self.assertEqual(cli.bulk_picks("safe", dangers, set()), (True, False, True))
         self.assertEqual(cli.bulk_picks("none", dangers, set()), (False, False, False))
-        self.assertEqual(cli.selection_reset_notice("詳細設定 1 件"),
-                         "（選択が変わったため今回のみに戻しました）")
+        self.assertEqual(cli.selection_reset_notice("詳細設定 1 件"), "（選択が変わったため今回のみに戻しました）")
         self.assertEqual(cli.selection_reset_notice(""), "")
 
     def test_first_op_row(self):
@@ -533,10 +574,19 @@ class SheetsWriteAuditTest(unittest.TestCase):
 
         ticket = SimpleNamespace(warnings=("formula",), backups=())
         batch = SimpleNamespace(requests=[{}], deletions=[], overwrites=0, rich=[])
-        base = dict(choosable=True, shown=True,
-                    ticket=ticket, batch=batch, session_present=True,
-                    groups=[[0, 1], [2]], selected=(True, False), rejected_groups=set(),
-                    has_execute=True, has_reject=True, backup_ok=True)
+        base = dict(
+            choosable=True,
+            shown=True,
+            ticket=ticket,
+            batch=batch,
+            session_present=True,
+            groups=[[0, 1], [2]],
+            selected=(True, False),
+            rejected_groups=set(),
+            has_execute=True,
+            has_reject=True,
+            backup_ok=True,
+        )
 
         def states(**changed):
             state = cli.footer_state(**{**base, **changed})
@@ -558,8 +608,7 @@ class SheetsWriteAuditTest(unittest.TestCase):
     def test_group_captions_kinds(self):
         from types import SimpleNamespace
 
-        plan = SimpleNamespace(changes=[{"sheet": "明細", "group": "入力"},
-                                        {"sheet": "別表", "group": "集計"}])
+        plan = SimpleNamespace(changes=[{"sheet": "明細", "group": "入力"}, {"sheet": "別表", "group": "集計"}])
         current = SimpleNamespace(op_ids=[0, 1], tab_title=lambda name: name)
         captions = cli.group_captions(plan, current, [[0], [1]], [False, True], {0})
         self.assertEqual([kind for _text, kind in captions], ["rejected", "danger"])
@@ -587,11 +636,9 @@ class SheetsWriteAuditTest(unittest.TestCase):
         self.assertEqual(cli.gated_picks(selected, append_groups, True), selected)
         created = 1767225600  # fixed epoch for the date rendering below
         date = datetime.fromtimestamp(created).strftime("%Y-%m-%d")
-        self.assertEqual(cli.duplicate_append_text("applied", created),
-                         f"前回（{date}）と同じ内容の追記です")
+        self.assertEqual(cli.duplicate_append_text("applied", created), f"前回（{date}）と同じ内容の追記です")
         self.assertEqual(cli.duplicate_append_text("applied"), "前回と同じ内容の追記です")
-        self.assertEqual(cli.duplicate_append_text("unknown", created),
-                         "前回と同じ内容の追記ですが，結果が不明です")
+        self.assertEqual(cli.duplicate_append_text("unknown", created), "前回と同じ内容の追記ですが，結果が不明です")
         self.assertEqual(cli.duplicate_append_text("none", created), "")
         self.assertIn(date, cli.duplicate_append_tooltip("applied", created))
         self.assertIn("管理画面", cli.duplicate_append_tooltip("unknown", created, "att-x"))
@@ -614,52 +661,72 @@ class SheetsWriteAuditTest(unittest.TestCase):
         self.assertIn("新しいタブ（入力）", cli.group_reason(new_tab, new_cur, [0, 1]))
 
         # Same existing tab without explicit group.
-        same_tab = plan(op("write", "明細", range="A1", values=[[1]]),
-                        op("write", "明細", range="A2", values=[[2]]))
+        same_tab = plan(op("write", "明細", range="A1", values=[[1]]), op("write", "明細", range="A2", values=[[2]]))
         same_cur = sheet_review.ReviewSelection(same_tab, cli.approval_groups(same_tab), [True])
         self.assertIn("同じタブ（明細）", cli.group_reason(same_tab, same_cur, [0, 1]))
 
         # Explicit group label across tabs.
-        labeled = ChangePlan(SID, "組", {"明細": 0, "別": 1}, [
-            op("write", "明細", range="A1", values=[[1]], group="集計更新"),
-            op("write", "別", range="A1", values=[[2]], group="集計更新"),
-        ])
+        labeled = ChangePlan(
+            SID,
+            "組",
+            {"明細": 0, "別": 1},
+            [
+                op("write", "明細", range="A1", values=[[1]], group="集計更新"),
+                op("write", "別", range="A1", values=[[2]], group="集計更新"),
+            ],
+        )
         lab_cur = sheet_review.ReviewSelection(labeled, cli.approval_groups(labeled), [True])
         self.assertIn("同じグループ（集計更新）", cli.group_reason(labeled, lab_cur, [0, 1]))
 
         # Same named range ID must not leak the raw ID.
         from types import SimpleNamespace
-        ranged = SimpleNamespace(tabs={"明細": 0}, changes=[
-            op("redefine", range="A1:B2", name="単価", id="internal-range-99", group="a"),
-            op("unname", name="単価", id="internal-range-99", group="b"),
-        ])
+
+        ranged = SimpleNamespace(
+            tabs={"明細": 0},
+            changes=[
+                op("redefine", range="A1:B2", name="単価", id="internal-range-99", group="a"),
+                op("unname", name="単価", id="internal-range-99", group="b"),
+            ],
+        )
         rng_cur = SimpleNamespace(tab_title=lambda name: name)
         rng_reason = cli.group_reason(ranged, rng_cur, [0, 1])
         self.assertIn("同じ名前付き範囲", rng_reason)
         self.assertNotIn("internal-range-99", rng_reason)
 
         # Pivot + source tab should cite pivot relation without duplicating same-tab wording.
-        piv = plan(op("add", "部門別", rows=10, cols=5),
-                   op("pivot", "部門別", source="明細", area="A1:D10", groups=["A"], metrics=[["SUM", "D", "計"]]),
-                   op("write", "明細", range="A1", values=[[1]]))
+        piv = plan(
+            op("add", "部門別", rows=10, cols=5),
+            op("pivot", "部門別", source="明細", area="A1:D10", groups=["A"], metrics=[["SUM", "D", "計"]]),
+            op("write", "明細", range="A1", values=[[1]]),
+        )
         piv_cur = sheet_review.ReviewSelection(piv, cli.approval_groups(piv), [True])
         piv_reason = cli.group_reason(piv, piv_cur, [0, 1, 2])
         self.assertIn("ピボットと元データ（明細）", piv_reason)
         self.assertNotIn("同じタブ（明細）", piv_reason)
 
         # Direct formula reference across explicit groups.
-        ref = ChangePlan(SID, "参照", {"明細": 0, "集計": 1}, [
-            op("add", "新明細", rows=5, cols=2, group="a"),
-            op("write", "集計", range="A1", values=[[{"formula": "=新明細!A1"}]], group="b"),
-        ])
+        ref = ChangePlan(
+            SID,
+            "参照",
+            {"明細": 0, "集計": 1},
+            [
+                op("add", "新明細", rows=5, cols=2, group="a"),
+                op("write", "集計", range="A1", values=[[{"formula": "=新明細!A1"}]], group="b"),
+            ],
+        )
         ref_cur = sheet_review.ReviewSelection(ref, cli.approval_groups(ref), [True])
         self.assertIn("数式が変更対象のタブ・名前付き範囲を参照", cli.group_reason(ref, ref_cur, [0, 1]))
 
         # Uncertain formula (INDIRECT) with a tab definition.
-        dyn = ChangePlan(SID, "動的", {"明細": 0}, [
-            op("add", "補助", rows=5, cols=2, group="a"),
-            op("write", "明細", range="A1", values=[[{"formula": '=INDIRECT("補助!A1")'}]], group="b"),
-        ])
+        dyn = ChangePlan(
+            SID,
+            "動的",
+            {"明細": 0},
+            [
+                op("add", "補助", rows=5, cols=2, group="a"),
+                op("write", "明細", range="A1", values=[[{"formula": '=INDIRECT("補助!A1")'}]], group="b"),
+            ],
+        )
         dyn_cur = sheet_review.ReviewSelection(dyn, cli.approval_groups(dyn), [True])
         self.assertIn("参照先を確定できない数式", cli.group_reason(dyn, dyn_cur, [0, 1]))
 
@@ -707,8 +774,11 @@ class SheetsWriteAuditTest(unittest.TestCase):
         self.assertEqual(task_shell.unsaved_items(), ())
         self.assertEqual(
             task_shell.unsaved_items(
-                selection_changed=True, future_permission=True,
-                feedback_texts=("  ", "メモ"), input_text="コード", extras=("バックアップの選択",),
+                selection_changed=True,
+                future_permission=True,
+                feedback_texts=("  ", "メモ"),
+                input_text="コード",
+                extras=("バックアップの選択",),
             ),
             ("選択の変更", "次回以降の設定", "AIへのメッセージ", "入力した内容", "バックアップの選択"),
         )
@@ -765,17 +835,21 @@ def _fake_reviewed(formula):
     )
     ticket = SimpleNamespace(
         warnings=("deletion_or_clear", "existing_value_overwrite", "formula", "rich_text_loss"),
-        backups=(("b1", 1), ("b2", 2), ("b3", 3), ("b4", 4)), render_model=model, impacts=())
+        backups=(("b1", 1), ("b2", 2), ("b3", 3), ("b4", 4)),
+        render_model=model,
+        impacts=(),
+    )
     batch = SimpleNamespace(requests=[{}], deletions=[1], overwrites=12, rich=[1, 2, 3], names={})
     return SimpleNamespace(title="合成台帳", batch=batch, ticket=ticket)
 
 
 def _review_plan():
     long_label = "連動した長い変更名これはテスト用の合成ラベルですabc"
-    changes = [dict(op="write", sheet="明細", range=f"A{i + 1}", values=[[i]], group=long_label)
-               for i in range(5)]
-    changes += [dict(op="write", sheet=name, range="A1", values=[[1]])
-                for name in ("別表一", "別表二", "別表三", "別表四", "別表五")]
+    changes = [dict(op="write", sheet="明細", range=f"A{i + 1}", values=[[i]], group=long_label) for i in range(5)]
+    changes += [
+        dict(op="write", sheet=name, range="A1", values=[[1]])
+        for name in ("別表一", "別表二", "別表三", "別表四", "別表五")
+    ]
     tabs = {"明細": 0, "別表一": 1, "別表二": 2, "別表三": 3, "別表四": 4, "別表五": 5}
     return ChangePlan(SID, "合成目的", tabs, changes)
 
@@ -826,8 +900,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
 
         session = session if session is not None else _review_session()
         with patch.object(tk.Tk, "mainloop", drive), patch.object(cli, "target", target):
-            code = cli.review_details(plan or _review_plan(), Mock(), shell=shell,
-                                      session=session, project="合成案件")
+            code = cli.review_details(plan or _review_plan(), Mock(), shell=shell, session=session, project="合成案件")
         raise_first(errors)
         return shell, session, code
 
@@ -844,12 +917,19 @@ class SheetsReviewGuiTest(unittest.TestCase):
         def script(root):
             pump(root, 3)
             details = next(w for w in widgets(root) if isinstance(w, tk.Text))
-            search = next(w for w in widgets(root)
-                          if isinstance(w, ttk.Entry) and w.cget("textvariable"))
+            search = next(w for w in widgets(root) if isinstance(w, ttk.Entry) and w.cget("textvariable"))
             self.assertEqual(str(details.cget("state")), "disabled")
             before = details.get("1.0", "end-1c")
-            for sequence in ("<<Clear>>", "<<PasteSelection>>", "<<Cut>>", "<<Paste>>", "<<Undo>>",
-                             "<KeyPress-x>", "<Delete>", "<BackSpace>"):
+            for sequence in (
+                "<<Clear>>",
+                "<<PasteSelection>>",
+                "<<Cut>>",
+                "<<Paste>>",
+                "<<Undo>>",
+                "<KeyPress-x>",
+                "<Delete>",
+                "<BackSpace>",
+            ):
                 details.event_generate(sequence, when="tail")
             pump(root, 3)
             self.assertEqual(details.get("1.0", "end-1c"), before)
@@ -878,8 +958,9 @@ class SheetsReviewGuiTest(unittest.TestCase):
             self.assertTrue(moved_down, "Down arrow must move in the read-only pane")
             details.event_generate("<Next>", when="tail")
             pump(root, 2)
-            self.assertTrue(details.index("insert") != "1.0" or details.yview()[0] > 0,
-                            "PageDown must move in the read-only pane")
+            self.assertTrue(
+                details.index("insert") != "1.0" or details.yview()[0] > 0, "PageDown must move in the read-only pane"
+            )
             details.focus_force()
             pump(root, 2)
             details.event_generate("<Tab>", when="tail")
@@ -911,8 +992,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
         def script(root):
             root.report_callback_exception = lambda *args: errors.append(args[1] if len(args) > 1 else args)
             pump(root, 3)
-            search = next(w for w in widgets(root)
-                          if isinstance(w, ttk.Entry) and w.cget("textvariable"))
+            search = next(w for w in widgets(root) if isinstance(w, ttk.Entry) and w.cget("textvariable"))
             search.insert(0, "zzz")  # schedules the 180ms search debounce
             checkbox = find_named(root, "pick")
             checkbox.invoke()  # starts the slow re-read and its 50ms poll
@@ -959,8 +1039,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
             with patch("tkinter.messagebox.askokcancel", return_value=True):
                 find_named(root, "decline").invoke()
 
-        _shell, _session, code = self._run_review(
-            script, target=lambda *_a, **_k: reviewed, session=session)
+        _shell, _session, code = self._run_review(script, target=lambda *_a, **_k: reviewed, session=session)
         self.assertEqual(code, 1)
 
     def test_feedback_dialogs_use_visible_parent_after_aux_withdrawn(self):
@@ -986,6 +1065,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
 
     def test_feedback_pending_texts_tracks_live_entry_and_clear_skips_prompt(self):
         from tkinter import ttk
+
         from spsheet_core import feedback as feedback_module
         from tk_support import tk_root
 
@@ -1014,6 +1094,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
 
     def test_sheets_review_close_confirms_once_and_preserves_state_on_cancel(self):
         from tkinter import ttk
+
         from spsheet_core import feedback as feedback_module
         from tk_support import find_named, pump, widgets
 
@@ -1029,11 +1110,11 @@ class SheetsReviewGuiTest(unittest.TestCase):
             checkbox.invoke()
             after_val = bool(root.tk.getboolean(root.getvar(var_name)))
             self.assertNotEqual(before_val, after_val)
-            msg_toggle = next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                              and "AIへのメッセージ" in str(w.cget("text")))
+            msg_toggle = next(
+                w for w in widgets(root) if isinstance(w, ttk.Button) and "AIへのメッセージ" in str(w.cget("text"))
+            )
             msg_toggle.invoke()
-            msg_entry = next(w for w in widgets(root) if type(w) is ttk.Entry
-                             and not w.cget("textvariable"))
+            msg_entry = next(w for w in widgets(root) if type(w) is ttk.Entry and not w.cget("textvariable"))
             msg_entry.insert(0, "理由メモ")
             self.assertEqual(msg_entry.get(), "理由メモ")
             pump(root, 2)
@@ -1064,7 +1145,8 @@ class SheetsReviewGuiTest(unittest.TestCase):
             self.assertEqual(ask.call_count, 1)
 
         _shell, _session, code = self._run_review(
-            script, target=lambda *_a, **_k: reviewed, session=session, with_shell=True)
+            script, target=lambda *_a, **_k: reviewed, session=session, with_shell=True
+        )
         self.assertEqual(code, 1)
         self.assertIsNone(feedback_module.messages.get())
 
@@ -1085,16 +1167,22 @@ class SheetsReviewGuiTest(unittest.TestCase):
             ask.assert_not_called()
 
         _shell, _session, code = self._run_review(
-            script, target=lambda *_a, **_k: reviewed, session=session, with_shell=True)
+            script, target=lambda *_a, **_k: reviewed, session=session, with_shell=True
+        )
         self.assertEqual(code, 1)
 
     def test_sheets_review_merge_loss_starts_unselected_and_manual_selection_is_respected(self):
         from tk_support import all_named, find_named, wait_until
 
-        proposal = ChangePlan(SID, "結合の確認", {"明細": 0, "別表": 1}, [
-            op("write", range="A1", values=[[1]]),
-            op("merge", "別表", range="A1:B1", mode="MERGE_ROWS"),
-        ])
+        proposal = ChangePlan(
+            SID,
+            "結合の確認",
+            {"明細": 0, "別表": 1},
+            [
+                op("write", range="A1", values=[[1]]),
+                op("merge", "別表", range="A1:B1", mode="MERGE_ROWS"),
+            ],
+        )
 
         seen = []
 
@@ -1134,6 +1222,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
 
     def test_sheets_review_last_reject_confirms_backup_discard_before_recording(self):
         import time
+
         from tk_support import all_named, find_named, pump
 
         reviewed = _fake_reviewed("=SUM(A1:A9)")
@@ -1151,8 +1240,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
                 if bool(root.tk.getboolean(root.getvar(str(backup.cget("variable"))))):
                     break
                 time.sleep(0.05)
-            self.assertTrue(bool(root.tk.getboolean(
-                root.getvar(str(backup.cget("variable"))))))
+            self.assertTrue(bool(root.tk.getboolean(root.getvar(str(backup.cget("variable"))))))
             pump(root, 3)
             # Rejecting non-last groups records without a discard ask.
             # Rejection, selection and button state all change synchronously
@@ -1161,41 +1249,46 @@ class SheetsReviewGuiTest(unittest.TestCase):
             # inside update(), whose layout churn the same update() must then
             # drain before it can return.
             for _ in range(5):
-                with patch("tkinter.messagebox.askyesno", return_value=True) as yes, \
-                        patch("tkinter.messagebox.askokcancel",
-                              return_value=False) as cancel:
+                with (
+                    patch("tkinter.messagebox.askyesno", return_value=True) as yes,
+                    patch("tkinter.messagebox.askokcancel", return_value=False) as cancel,
+                ):
                     deny_buttons(root)[0].invoke()
                     yes.assert_called_once()
                     cancel.assert_not_called()
             self.assertEqual(session.store.reject_groups.call_count, 5)
             # Rejecting the last group would close the screen and lose the
             # backup choice: cancelling that ask records no further veto.
-            with patch("tkinter.messagebox.askyesno", return_value=True), \
-                    patch("tkinter.messagebox.askokcancel",
-                          return_value=False) as cancel:
+            with (
+                patch("tkinter.messagebox.askyesno", return_value=True),
+                patch("tkinter.messagebox.askokcancel", return_value=False) as cancel,
+            ):
                 deny_buttons(root)[0].invoke()
                 cancel.assert_called_once()
                 self.assertIn("バックアップの選択", cancel.call_args.args[1])
                 self.assertIn("却下は記録されません", cancel.call_args.args[1])
             self.assertEqual(session.store.reject_groups.call_count, 5)
-            self.assertTrue(bool(root.tk.getboolean(
-                root.getvar(str(backup.cget("variable"))))))
+            self.assertTrue(bool(root.tk.getboolean(root.getvar(str(backup.cget("variable"))))))
             self.assertTrue(root.winfo_exists())
             self.assertEqual(len(deny_buttons(root)), 1)
             with patch("tkinter.messagebox.askokcancel", return_value=True):
                 find_named(root, "decline").invoke()
 
-        _shell, _session, code = self._run_review(
-            script, target=lambda *_a, **_k: reviewed, session=session)
+        _shell, _session, code = self._run_review(script, target=lambda *_a, **_k: reviewed, session=session)
         self.assertEqual(code, 1)
 
     def test_offline_preview_offers_no_future_permission_and_no_sending(self):
         from spsheet_core import task_shell
         from tk_support import all_named, close_on_failure, find_named, pump, raise_first, tk_root
 
-        proposal = ChangePlan(SID, "プレビュー", {"明細": 0}, [
-            op("add", "部門別", rows=10, cols=5),
-        ])
+        proposal = ChangePlan(
+            SID,
+            "プレビュー",
+            {"明細": 0},
+            [
+                op("add", "部門別", rows=10, cols=5),
+            ],
+        )
         tk_root().destroy()
         shell = task_shell.TaskReviewShell()
         seen = {}
@@ -1220,6 +1313,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
     def test_confirm_impacts_returns_exact_ticket(self):
         import tkinter as tk
         from types import SimpleNamespace
+
         from spsheet_core import review_style as ui
         from tk_support import find_named, pump, tk_root
 
@@ -1227,7 +1321,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
         self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
         ui.configure(root)
         root.deiconify()
-        ticket = SimpleNamespace(impacts=("グラフ \"明細\"!A1:C5", "結合範囲 \"明細\"!A1:B2"))
+        ticket = SimpleNamespace(impacts=('グラフ "明細"!A1:C5', '結合範囲 "明細"!A1:B2'))
 
         def drive(action, result_holder):
             def step():
@@ -1246,6 +1340,7 @@ class SheetsReviewGuiTest(unittest.TestCase):
 
     def test_permission_options_uses_single_custom_control(self):
         from tkinter import ttk
+
         from spsheet_core import review_style as ui
         from spsheet_write import gui
         from tk_support import tk_root, widgets
@@ -1271,7 +1366,9 @@ class SheetsReviewGuiTest(unittest.TestCase):
             frame2 = ttk.Frame(root)
             frame2.pack()
             collect2 = gui.permission_options(frame2, proposal, reviewed, store)
-            custom2 = next(w for w in widgets(frame2) if isinstance(w, ttk.Radiobutton) and str(w.cget("value")) == "custom")
+            custom2 = next(
+                w for w in widgets(frame2) if isinstance(w, ttk.Radiobutton) and str(w.cget("value")) == "custom"
+            )
             custom2.invoke()
             self.assertEqual(collect2(), {})
 

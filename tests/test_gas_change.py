@@ -1,18 +1,22 @@
 """Changes to Apps Script originals proposed against the shared copy. Synthetic sources only."""
-from dataclasses import asdict
+
 import json
 import os
-from pathlib import Path
 import stat
 import subprocess
 import tempfile
 import unittest
+from dataclasses import asdict
+from pathlib import Path
 from unittest.mock import patch
 
 from offline import OfflineProject, text_request
 from spsheet_core import access
-from spsheet_get import cell_exports, cli as read, gas as share, gas_records, gas_redact
-from spsheet_write import cli as write, engine, gas
+from spsheet_get import cell_exports, gas_records, gas_redact
+from spsheet_get import cli as read
+from spsheet_get import gas as share
+from spsheet_write import cli as write
+from spsheet_write import engine, gas
 from spsheet_write.changes import ReviewError
 from tk_support import run_with_driver, tk_root, widgets
 
@@ -58,8 +62,11 @@ class GasChangeTest(OfflineProject):
 
     def candidates(self):
         root = share.private_root(self.project) / "candidates"
-        return sorted((path for path in root.iterdir() if not path.name.startswith(".stage-")),
-                      key=lambda path: path.name) if root.exists() else []
+        return (
+            sorted((path for path in root.iterdir() if not path.name.startswith(".stage-")), key=lambda path: path.name)
+            if root.exists()
+            else []
+        )
 
     def share(self, disclosure="limited", selected=None, reveal_books=()):
         def review(project, sid, pseudonyms, full_books=None, **_):
@@ -67,13 +74,18 @@ class GasChangeTest(OfflineProject):
                 full_books.books.update(reveal_books)  # checked in the preview for this share
             bundle = share.prepare(project, sid, disclosure, pseudonyms, full_books)
             if selected is not None:
-                bundle.results = [result if result.name in selected else
-                                  gas_redact.Result(result.name, None, "人が共有対象から外しました")
-                                  for result in bundle.results]
+                bundle.results = [
+                    result
+                    if result.name in selected
+                    else gas_redact.Result(result.name, None, "人が共有対象から外しました")
+                    for result in bundle.results
+                ]
             return bundle
+
         with patch.object(share, "review", side_effect=review):
-            self.assertEqual(read.main(["request", "gas", "--project", self.project.name, "--id", BOUND]), 0,
-                             self.err.getvalue())
+            self.assertEqual(
+                read.main(["request", "gas", "--project", self.project.name, "--id", BOUND]), 0, self.err.getvalue()
+            )
         self.names = cell_exports.project_pseudonyms(self.project)
         self.shared = share.verify(self.project, BOUND, self.names)
 
@@ -83,8 +95,10 @@ class GasChangeTest(OfflineProject):
         code, _ = self.apply(path)
         self.assertEqual(code, 0, self.out.getvalue() + self.err.getvalue())
         candidate = self.candidates()[-1]
-        self.assertEqual(sorted(p.relative_to(candidate).as_posix() for p in candidate.rglob("*") if p.is_file()),
-                         ["Code.gs", "manifest.json"])
+        self.assertEqual(
+            sorted(p.relative_to(candidate).as_posix() for p in candidate.rglob("*") if p.is_file()),
+            ["Code.gs", "manifest.json"],
+        )
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
         self.assertNotIn("function util", (self.shared / "Code.gs").read_text(encoding="utf-8"))
 
@@ -93,9 +107,17 @@ class GasChangeTest(OfflineProject):
         self.place({"lib/Util.gs": f"function util() {{ return '{secret}'; }}\n"})
         self.share(selected={"Code.gs"})
         draft = self.project / "changes" / "omitted-edit.json"
-        draft.write_text(json.dumps({"gas": self.label, "purpose": "合成の変更",
-                                     "edits": [{"file": "lib/Util.gs", "old": f"'{secret}'",
-                                                "new": "'changed'"}]}, ensure_ascii=False), encoding="utf-8")
+        draft.write_text(
+            json.dumps(
+                {
+                    "gas": self.label,
+                    "purpose": "合成の変更",
+                    "edits": [{"file": "lib/Util.gs", "old": f"'{secret}'", "new": "'changed'"}],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
         with self.assertRaises(SystemExit) as rejected:
             write.main(["plan", "--project", self.project.name, "--changes", draft.name, "-o", "omitted.plan.json"])
         self.assertEqual(rejected.exception.code, 2)
@@ -126,7 +148,9 @@ class GasChangeTest(OfflineProject):
     def test_gas_plan_save_enforces_size_limit(self):
         from spsheet_write import changes
 
-        oversized = gas.GasPlan(self.label, "巨大テスト", [{"file": "lib/Util.gs", "old": "return 1;", "new": "x" * (changes.LIMIT + 1)}])
+        oversized = gas.GasPlan(
+            self.label, "巨大テスト", [{"file": "lib/Util.gs", "old": "return 1;", "new": "x" * (changes.LIMIT + 1)}]
+        )
         target = self.project / "changes" / "too-big.plan.json"
         with self.assertRaises(changes.ReviewError):
             oversized.save(target)
@@ -148,10 +172,12 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(len(store.list_vetoes(BOUND)), 1)
 
     def test_partial_gas_rejection_then_close_is_mixed(self):
-        path = self.plan([
-            {"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"},
-            {"file": "lib/Extra.gs", "new": "function extra() { return 0; }\n"},
-        ])
+        path = self.plan(
+            [
+                {"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"},
+                {"file": "lib/Extra.gs", "new": "function extra() { return 0; }\n"},
+            ]
+        )
 
         def reject_first_then_close(change, _on_export, _on_failure):
             change.on_reject([1])
@@ -173,8 +199,10 @@ class GasChangeTest(OfflineProject):
         """What the AI does: a draft in changes/ and spsheet-write plan."""
         self.plans += 1
         draft = self.project / "changes" / f"draft{self.plans}.json"
-        draft.write_text(json.dumps({"gas": gas_label or self.label, "purpose": "合成の変更", "edits": edits},
-                                    ensure_ascii=False), encoding="utf-8")
+        draft.write_text(
+            json.dumps({"gas": gas_label or self.label, "purpose": "合成の変更", "edits": edits}, ensure_ascii=False),
+            encoding="utf-8",
+        )
         name = f"change{self.plans}.plan.json"
         code = write.main(["plan", "--project", self.project.name, "--changes", draft.name, "-o", name])
         self.assertEqual(code, 0, self.out.getvalue() + self.err.getvalue())
@@ -197,6 +225,7 @@ class GasChangeTest(OfflineProject):
                     seen["error"] = str(exc)  # confined to the person's review
                     return
                 seen["message"] = on_export(changed, len(numbers))
+
         with patch.object(gas, "review", side_effect=review):
             code = write.main(["apply", str(path)])
         return code, seen
@@ -220,14 +249,17 @@ class GasChangeTest(OfflineProject):
         self.assertNotEqual(code, 0)
         self.assertEqual(seen, {})
         attempt = store.db.execute("SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()[0]
-        self.assertEqual((store.attempt_reason(attempt), store.attempt_stage(attempt)),
-                         ("gas_history_unconfirmed", "prepare"))
+        self.assertEqual(
+            (store.attempt_reason(attempt), store.attempt_stage(attempt)), ("gas_history_unconfirmed", "prepare")
+        )
         self.assertEqual(self.candidates(), [])
 
     def test_missing_original_record_asks_for_a_new_share(self):
         plan = write.load_plan(self.util_plan())
-        with patch.object(gas_records, "gas_originals_and_books", return_value=(None, None)), \
-                self.assertRaises(ReviewError) as missing:
+        with (
+            patch.object(gas_records, "gas_originals_and_books", return_value=(None, None)),
+            self.assertRaises(ReviewError) as missing,
+        ):
             gas.Change(self.history(engine.Store), self.project, plan, self.names)
         self.assertEqual(missing.exception.reason, "gas_redaction_changed")
 
@@ -246,8 +278,9 @@ class GasChangeTest(OfflineProject):
 
     def test_unregistered_standalone_proposal_creates_no_folder_or_source_row(self):
         label = share.standalone_label("未登録ミント")
-        plan = gas.GasPlan(label, "合成の目的",
-                           [{"file": "New.gs", "new": "function added() { return 1; }\n"}], manifest="0" * 64)
+        plan = gas.GasPlan(
+            label, "合成の目的", [{"file": "New.gs", "new": "function added() { return 1; }\n"}], manifest="0" * 64
+        )
         store = self.history(engine.Store)
         root = share.private_root(self.project)
         self.assertFalse((root / label).exists())
@@ -267,8 +300,9 @@ class GasChangeTest(OfflineProject):
         bare = self.project.parent / "bare-project"
         bare.mkdir()
         label = share.standalone_label("未登録ミント")
-        plan = gas.GasPlan(label, "合成の目的",
-                           [{"file": "New.gs", "new": "function added() { return 1; }\n"}], manifest="0" * 64)
+        plan = gas.GasPlan(
+            label, "合成の目的", [{"file": "New.gs", "new": "function added() { return 1; }\n"}], manifest="0" * 64
+        )
         store = self.history(engine.Store)
         with tempfile.TemporaryDirectory() as temporary:
             missing_home = Path(temporary) / "no-home"
@@ -298,13 +332,15 @@ class GasChangeTest(OfflineProject):
                 path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": new}])
                 with patch.object(share, "private_open", side_effect=during_stage):
                     self.assertEqual(self.apply(path)[0], 1)
-                self.assertEqual(store.db.execute(
-                    "SELECT state FROM gas_candidate_intents ORDER BY rowid DESC LIMIT 1").fetchone(),
-                    ("ABORTED",))
+                self.assertEqual(
+                    store.db.execute("SELECT state FROM gas_candidate_intents ORDER BY rowid DESC LIMIT 1").fetchone(),
+                    ("ABORTED",),
+                )
                 self.assertEqual(self.candidates(), [])
                 self.assertEqual(self.shared_text("lib/Util.gs"), UTIL)
-                self.assertEqual(self.original("lib/Util.gs").decode(),
-                                 UTIL.replace("1;", "7;") if event == "original" else UTIL)
+                self.assertEqual(
+                    self.original("lib/Util.gs").decode(), UTIL.replace("1;", "7;") if event == "original" else UTIL
+                )
                 self.assert_no_leak()
 
     def test_candidate_artifact_is_generated_once_for_intent_and_placement(self):
@@ -325,12 +361,17 @@ class GasChangeTest(OfflineProject):
     def test_an_edit_exports_private_candidate_without_changing_original_or_shared_copy(self):
         text = self.shared_text()
         label = self.label_of("SHEET")
-        path = self.plan([
-            {"file": "Code.gs", "old": "getRange('A2:F')", "new": "getRange('A2:G')"},
-            {"file": "Code.gs", "old": "  return rows.filter",
-             "new": f"  SpreadsheetApp.getActive().getSheetByName('{label}').activate();\n  return rows.filter"},
-            {"file": "lib/New.gs", "new": "function added() {\n  return 2;\n}\n"},
-        ])
+        path = self.plan(
+            [
+                {"file": "Code.gs", "old": "getRange('A2:F')", "new": "getRange('A2:G')"},
+                {
+                    "file": "Code.gs",
+                    "old": "  return rows.filter",
+                    "new": f"  SpreadsheetApp.getActive().getSheetByName('{label}').activate();\n  return rows.filter",
+                },
+                {"file": "lib/New.gs", "new": "function added() {\n  return 2;\n}\n"},
+            ]
+        )
         self.assertNotIn(SLACK, path.read_text(encoding="utf-8"))
         code, seen = self.apply(path)
         self.assertEqual(code, 0, self.out.getvalue() + self.err.getvalue())
@@ -338,20 +379,28 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(result, CODE)
         candidate = self.candidates()[-1]
         candidate_code = (candidate / "Code.gs").read_text(encoding="utf-8")
-        self.assertEqual(candidate_code, CODE.replace("A2:F", "A2:G").replace(
-            "  return rows.filter",
-            "  SpreadsheetApp.getActive().getSheetByName('売上明細').activate();\n  return rows.filter"))
+        self.assertEqual(
+            candidate_code,
+            CODE.replace("A2:F", "A2:G").replace(
+                "  return rows.filter",
+                "  SpreadsheetApp.getActive().getSheetByName('売上明細').activate();\n  return rows.filter",
+            ),
+        )
         self.assertEqual((candidate / "lib/New.gs").read_text(encoding="utf-8"), "function added() {\n  return 2;\n}\n")
         self.assertEqual(seen["change"].edits[1].substitutions, [(label, "売上明細")])
         self.assertFalse((self.drop / "backups").exists())
         self.assertEqual(self.shared_text(), text)
         receipt = json.loads((candidate / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(receipt["base_manifest_sha256"], seen["change"].plan.manifest)
-        self.assertEqual(receipt["candidate_sha256"]["Code.gs"], __import__("hashlib").sha256(
-            (candidate / "Code.gs").read_bytes()).hexdigest())
+        self.assertEqual(
+            receipt["candidate_sha256"]["Code.gs"],
+            __import__("hashlib").sha256((candidate / "Code.gs").read_bytes()).hexdigest(),
+        )
         self.assertEqual(self.history().history()[0][2], "候補出力済み")
-        self.assertEqual(self.history().db.execute("SELECT state,effect FROM attempts WHERE action='gas'").fetchall(),
-                         [("EXPORTED", "exported")])
+        self.assertEqual(
+            self.history().db.execute("SELECT state,effect FROM attempts WHERE action='gas'").fetchall(),
+            [("EXPORTED", "exported")],
+        )
         attempt_id = self.history().db.execute("SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()[0]
         intent = self.history().gas_candidate_intent(attempt_id)
         self.assertEqual(intent[0], candidate.name)
@@ -368,13 +417,14 @@ class GasChangeTest(OfflineProject):
     @unittest.skipUnless(os.name == "nt", "Windows ACL test")
     def test_candidate_allows_read_only_ancestors_and_keeps_files_private(self):
         def grant(path, rights):
-            subprocess.run(["icacls.exe", str(path), "/grant:r", f"*S-1-1-0:{rights}"],
-                           check=True, capture_output=True, timeout=10)
+            subprocess.run(
+                ["icacls.exe", str(path), "/grant:r", f"*S-1-1-0:{rights}"], check=True, capture_output=True, timeout=10
+            )
 
         grant(self.home, "(OI)(CI)(RX)")
         self.assertFalse(share.verify_release_acl((self.home, self.home / "sources")))
         self.assertEqual(self.apply(self.util_plan())[0], 0, self.out.getvalue() + self.err.getvalue())
-        candidate, = self.candidates()
+        (candidate,) = self.candidates()
         sample = candidate / "lib" / "Util.gs"
         self.assertTrue(share.verify_release_acl((candidate, sample)))
         grant(sample, "(RX)")
@@ -388,7 +438,7 @@ class GasChangeTest(OfflineProject):
 
     def test_candidate_gets_no_gas_reader_exception(self):
         self.assertEqual(self.apply(self.util_plan())[0], 0, self.out.getvalue() + self.err.getvalue())
-        candidate, = self.candidates()
+        (candidate,) = self.candidates()
         sample = candidate / "lib" / "Util.gs"
         if os.name == "nt":
             reader_name = "*S-1-5-11"
@@ -408,8 +458,10 @@ class GasChangeTest(OfflineProject):
         path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 1 + 1;"}])
         self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
         self.assertEqual(self.original("lib/Util.gs"), b"\xef\xbb\xbf" + UTIL.replace("\n", "\r\n").encode())
-        self.assertEqual((self.candidates()[-1] / "lib/Util.gs").read_bytes(),
-                         b"\xef\xbb\xbf" + UTIL.replace("1;", "1 + 1;").replace("\n", "\r\n").encode())
+        self.assertEqual(
+            (self.candidates()[-1] / "lib/Util.gs").read_bytes(),
+            b"\xef\xbb\xbf" + UTIL.replace("1;", "1 + 1;").replace("\n", "\r\n").encode(),
+        )
 
     def test_stale_and_changed_originals_are_refused(self):
         path = self.util_plan()
@@ -427,15 +479,19 @@ class GasChangeTest(OfflineProject):
         store.update(BOUND, {}, auto_disclosure="full")
         store.update(BOUND, {}, auto_disclosure="limited")
         self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
-        self.assertEqual((self.candidates()[-1] / "lib/Util.gs").read_bytes(),
-                         UTIL.replace("1;", "2;").encode())
+        self.assertEqual((self.candidates()[-1] / "lib/Util.gs").read_bytes(), UTIL.replace("1;", "2;").encode())
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
 
     def test_candidate_reproduction_uses_the_books_revealed_at_share_time(self):
         # The referenced book was checked in the preview for this share: its ID and tab
         # name are shared, and that exact set is recorded outside the shared tree.
         store = self.history()
-        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+        self.place(
+            {
+                "Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n"
+                % MASTER
+            }
+        )
         self.share("full", reveal_books={MASTER})
         self.assertIn(MASTER, self.shared_text())
         self.assertIn("顧客台帳", self.shared_text())
@@ -449,13 +505,13 @@ class GasChangeTest(OfflineProject):
         store.update(BOUND, {}, auto_disclosure="limited")
         store.update(MASTER, {}, auto_disclosure="limited")
         self.assertEqual(self.apply(self.util_plan())[0], 0, self.out.getvalue())
-        self.assertEqual((self.candidates()[-1] / "lib/Util.gs").read_bytes(),
-                         UTIL.replace("1;", "2;").encode())
+        self.assertEqual((self.candidates()[-1] / "lib/Util.gs").read_bytes(), UTIL.replace("1;", "2;").encode())
         path = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 3;"}])
         before = set(self.candidates())
         self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
-        self.assertEqual(((set(self.candidates()) - before).pop() / "lib/Util.gs").read_bytes(),
-                         UTIL.replace("1;", "3;").encode())
+        self.assertEqual(
+            ((set(self.candidates()) - before).pop() / "lib/Util.gs").read_bytes(), UTIL.replace("1;", "3;").encode()
+        )
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
 
     def test_a_book_revealed_in_a_later_included_file_reproduces_after_the_first_is_excluded(self):
@@ -471,8 +527,7 @@ class GasChangeTest(OfflineProject):
         self.assertIn(MASTER, self.shared_text("Report.gs"))
         self.assertIn("顧客台帳", self.shared_text("Report.gs"))
         self.assertEqual(self.apply(self.util_plan())[0], 0, self.out.getvalue())
-        self.assertEqual((self.candidates()[-1] / "lib/Util.gs").read_bytes(),
-                         UTIL.replace("1;", "2;").encode())
+        self.assertEqual((self.candidates()[-1] / "lib/Util.gs").read_bytes(), UTIL.replace("1;", "2;").encode())
 
         path = self.util_plan()
 
@@ -490,22 +545,31 @@ class GasChangeTest(OfflineProject):
     def test_a_later_setting_does_not_widen_a_masked_share(self):
         # Shared masked: a later setting cannot add the reference to the reproduction.
         store = self.history()
-        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+        self.place(
+            {
+                "Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n"
+                % MASTER
+            }
+        )
         self.share("limited")
         self.assertNotIn(MASTER, self.shared_text())
         self.assertNotIn("顧客台帳", self.shared_text())
         store.update(MASTER, {}, auto_disclosure="full")
         store.update(BOUND, {}, auto_disclosure="full")
         self.assertEqual(self.apply(self.util_plan())[0], 0, self.out.getvalue())
-        self.assertEqual((self.candidates()[-1] / "lib/Util.gs").read_bytes(),
-                         UTIL.replace("1;", "2;").encode())
+        self.assertEqual((self.candidates()[-1] / "lib/Util.gs").read_bytes(), UTIL.replace("1;", "2;").encode())
 
     def test_a_reference_changed_during_review_stops_the_candidate(self):
         # MASTER was shown in detail in the share. Changing its setting after confirmation
         # started (Change construction) stops the output, although the share-time
         # reproduction set itself does not move.
         store = self.history()
-        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+        self.place(
+            {
+                "Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n"
+                % MASTER
+            }
+        )
         self.share("full", reveal_books={MASTER})
         path = self.util_plan()
 
@@ -524,7 +588,12 @@ class GasChangeTest(OfflineProject):
         # The same change lands after the intent is recorded and the stage is written:
         # the recheck just before placement refuses it and no candidate is placed.
         store = self.history()
-        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+        self.place(
+            {
+                "Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n"
+                % MASTER
+            }
+        )
         self.share("full", reveal_books={MASTER})
         path = self.util_plan()
         open_private = share.private_open
@@ -537,9 +606,10 @@ class GasChangeTest(OfflineProject):
 
         with patch.object(share, "private_open", side_effect=during_stage):
             self.assertEqual(self.apply(path)[0], 1)
-        self.assertEqual(store.db.execute(
-            "SELECT state FROM gas_candidate_intents ORDER BY rowid DESC LIMIT 1").fetchone(),
-            ("ABORTED",))
+        self.assertEqual(
+            store.db.execute("SELECT state FROM gas_candidate_intents ORDER BY rowid DESC LIMIT 1").fetchone(),
+            ("ABORTED",),
+        )
         self.assertEqual(self.candidates(), [])
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
 
@@ -565,8 +635,10 @@ class GasChangeTest(OfflineProject):
                 before = set(self.candidates())
                 applied, _seen = self.apply(path, choose=change_reference)
                 self.assertEqual(applied, 0, self.out.getvalue())
-                self.assertEqual(((set(self.candidates()) - before).pop() / "lib/Util.gs").read_bytes(),
-                                 UTIL.replace("1;", "2;").encode())
+                self.assertEqual(
+                    ((set(self.candidates()) - before).pop() / "lib/Util.gs").read_bytes(),
+                    UTIL.replace("1;", "2;").encode(),
+                )
 
     def test_an_old_release_without_a_recorded_set_is_refused_for_reshare(self):
         # A release recorded before the share-time set existed: neither the manifest nor the
@@ -575,14 +647,20 @@ class GasChangeTest(OfflineProject):
         store = self.history()
         store.update(BOUND, {}, auto_disclosure="full")
         store.update(MASTER, {}, auto_disclosure="full")
-        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+        self.place(
+            {
+                "Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n"
+                % MASTER
+            }
+        )
 
         def review(project, sid, pseudonyms, full_books=None, **_):
             full_books.books.add(MASTER)
             bundle = share.prepare(project, sid, "full", pseudonyms, full_books)
             manifest = bundle.manifest
-            bundle.manifest = lambda p: {k: v for k, v in manifest(p).items()
-                                         if k not in ("revealed_books", "revealed_books_format")}
+            bundle.manifest = lambda p: {
+                k: v for k, v in manifest(p).items() if k not in ("revealed_books", "revealed_books_format")
+            }
             return bundle
 
         real_receipt = gas_records.gas_receipt
@@ -590,14 +668,16 @@ class GasChangeTest(OfflineProject):
         def old_receipt(folder, digest=None, originals=None, revealed_books=None):
             return real_receipt(folder, digest, originals)
 
-        with patch.object(share, "review", side_effect=review), \
-                patch.object(gas_records, "gas_receipt", side_effect=old_receipt):
-            self.assertEqual(read.main(["request", "gas", "--project", self.project.name, "--id", BOUND]), 0,
-                             self.err.getvalue())
+        with (
+            patch.object(share, "review", side_effect=review),
+            patch.object(gas_records, "gas_receipt", side_effect=old_receipt),
+        ):
+            self.assertEqual(
+                read.main(["request", "gas", "--project", self.project.name, "--id", BOUND]), 0, self.err.getvalue()
+            )
         self.names = cell_exports.project_pseudonyms(self.project)
         self.shared = share.verify(self.project, BOUND, self.names)
-        self.assertIs(gas_records.gas_disclosed_books(self.shared),
-                      gas_records.INVALID_RECORDED_BOOKS)
+        self.assertIs(gas_records.gas_disclosed_books(self.shared), gas_records.INVALID_RECORDED_BOOKS)
         self.assertIn(MASTER, self.shared_text())
         self.assertEqual(self.apply(self.util_plan())[0], 1)
         self.assertEqual(self.candidates(), [])
@@ -615,33 +695,40 @@ class GasChangeTest(OfflineProject):
         # An old-format release (neither the identifier nor a recorded set) is
         # refused for re-sharing rather than judged from the stored limits.
         for manifest, recorded in (
-                # New-format identifier with a missing or invalid record: refused outright,
-                # never fell back to the old stored-limit judgement.
-                (marked, None),
-                (marked, "MASTER"),
-                (marked, [MASTER, MASTER]),
-                (marked, gas_records.INVALID_RECORDED_BOOKS),
-                ({"disclosure": "limited", "revealed_books_format": share.REVEALED_BOOKS_FORMAT}, [MASTER]),
-                ({"disclosure": "full", "revealed_books_format": "spsheet-gas-revealed-books-v0"}, [MASTER]),
-                ({"disclosure": "full", "revealed_books_format": share.REVEALED_BOOKS_FORMAT,
-                  "revealed_books": [MASTER]}, [MASTER]),
-                # An explicit null format identifier is present-but-malformed, not the
-                # old format: it must not fall back beside an old plain record either.
-                ({"disclosure": "full", "revealed_books_format": None}, None),
-                ({"disclosure": "full", "revealed_books_format": None}, [MASTER]),
-                ({"disclosure": "full", "revealed_books_format": None}, gas_records.INVALID_RECORDED_BOOKS),
-                ({"disclosure": "full", "revealed_books_format": 123}, [MASTER]),
-                ({"disclosure": "full", "revealed_books_format": [share.REVEALED_BOOKS_FORMAT]}, None),
-                # A recorded set on an unmarked old-format release is the reverse mismatch;
-                # a raw book list in the public manifest is neither format. A private
-                # record whose set is null or malformed arrives as the invalid marker
-                # (never None), so it is refused here instead of taking the old path.
-                ({"disclosure": "full"}, [MASTER]),
-                ({"disclosure": "full"}, "MASTER"),
-                ({"disclosure": "full"}, None),
-                ({"disclosure": "full"}, gas_records.INVALID_RECORDED_BOOKS),
-                ({"disclosure": "full", "revealed_books": [MASTER]}, None),
-                ({"disclosure": "full", "revealed_books": None}, None)):
+            # New-format identifier with a missing or invalid record: refused outright,
+            # never fell back to the old stored-limit judgement.
+            (marked, None),
+            (marked, "MASTER"),
+            (marked, [MASTER, MASTER]),
+            (marked, gas_records.INVALID_RECORDED_BOOKS),
+            ({"disclosure": "limited", "revealed_books_format": share.REVEALED_BOOKS_FORMAT}, [MASTER]),
+            ({"disclosure": "full", "revealed_books_format": "spsheet-gas-revealed-books-v0"}, [MASTER]),
+            (
+                {
+                    "disclosure": "full",
+                    "revealed_books_format": share.REVEALED_BOOKS_FORMAT,
+                    "revealed_books": [MASTER],
+                },
+                [MASTER],
+            ),
+            # An explicit null format identifier is present-but-malformed, not the
+            # old format: it must not fall back beside an old plain record either.
+            ({"disclosure": "full", "revealed_books_format": None}, None),
+            ({"disclosure": "full", "revealed_books_format": None}, [MASTER]),
+            ({"disclosure": "full", "revealed_books_format": None}, gas_records.INVALID_RECORDED_BOOKS),
+            ({"disclosure": "full", "revealed_books_format": 123}, [MASTER]),
+            ({"disclosure": "full", "revealed_books_format": [share.REVEALED_BOOKS_FORMAT]}, None),
+            # A recorded set on an unmarked old-format release is the reverse mismatch;
+            # a raw book list in the public manifest is neither format. A private
+            # record whose set is null or malformed arrives as the invalid marker
+            # (never None), so it is refused here instead of taking the old path.
+            ({"disclosure": "full"}, [MASTER]),
+            ({"disclosure": "full"}, "MASTER"),
+            ({"disclosure": "full"}, None),
+            ({"disclosure": "full"}, gas_records.INVALID_RECORDED_BOOKS),
+            ({"disclosure": "full", "revealed_books": [MASTER]}, None),
+            ({"disclosure": "full", "revealed_books": None}, None),
+        ):
             with self.assertRaises(ReviewError) as error:
                 gas._reproduction_books(manifest, recorded)
             self.assertEqual(error.exception.reason, "gas_redaction_changed")
@@ -649,15 +736,19 @@ class GasChangeTest(OfflineProject):
     def test_a_new_release_missing_its_recorded_set_is_not_fallen_back(self):
         # Marked new-format in the public manifest, but the private record was rewritten
         # to the plain old shape: the candidate stops instead of retrying the old judgement.
-        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+        self.place(
+            {
+                "Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n"
+                % MASTER
+            }
+        )
         self.share("full", reveal_books={MASTER})
         self.assertEqual(gas_records.gas_disclosed_books(self.shared), sorted([BOUND, MASTER]))
         plain = gas_records.gas_originals(self.shared)
         path = self.shared.name
         with cell_exports._registry() as db, db:
             db.execute("UPDATE gas_originals SET files=? WHERE path=?", (json.dumps(plain), path))
-        self.assertIs(gas_records.gas_disclosed_books(self.shared),
-                      gas_records.INVALID_RECORDED_BOOKS)
+        self.assertIs(gas_records.gas_disclosed_books(self.shared), gas_records.INVALID_RECORDED_BOOKS)
         self.assertEqual(self.apply(self.util_plan())[0], 1)
         self.assertEqual(self.candidates(), [])
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
@@ -669,8 +760,10 @@ class GasChangeTest(OfflineProject):
         plain = gas_records.gas_originals(self.shared)
         path = self.shared.name
         with cell_exports._registry() as db, db:
-            db.execute("UPDATE gas_originals SET files=? WHERE path=?",
-                       (json.dumps({"files": plain, "revealed_books": None}), path))
+            db.execute(
+                "UPDATE gas_originals SET files=? WHERE path=?",
+                (json.dumps({"files": plain, "revealed_books": None}), path),
+            )
         self.assertEqual(gas_records.gas_originals(self.shared), plain)
         self.assertIs(gas_records.gas_disclosed_books(self.shared), gas_records.INVALID_RECORDED_BOOKS)
         digests, books = gas_records.gas_originals_and_books(self.shared)
@@ -682,10 +775,8 @@ class GasChangeTest(OfflineProject):
         # The old plain record reads back as invalid too: no revealed set is guessed.
         with cell_exports._registry() as db, db:
             db.execute("UPDATE gas_originals SET files=? WHERE path=?", (json.dumps(plain), path))
-        self.assertIs(gas_records.gas_disclosed_books(self.shared),
-                      gas_records.INVALID_RECORDED_BOOKS)
-        self.assertEqual(gas_records.gas_originals_and_books(self.shared),
-                         (plain, gas_records.INVALID_RECORDED_BOOKS))
+        self.assertIs(gas_records.gas_disclosed_books(self.shared), gas_records.INVALID_RECORDED_BOOKS)
+        self.assertEqual(gas_records.gas_originals_and_books(self.shared), (plain, gas_records.INVALID_RECORDED_BOOKS))
 
     def test_gas_originals_and_books_reads_the_record_once(self):
         real = gas_records._gas_original_record
@@ -702,8 +793,7 @@ class GasChangeTest(OfflineProject):
     def test_reproduction_judgment_is_the_records_modules(self):
         marked = {"disclosure": "full", "revealed_books_format": share.REVEALED_BOOKS_FORMAT}
         self.assertEqual(gas_records.reproduction_books(marked, [MASTER]), frozenset({MASTER}))
-        self.assertEqual(gas_records.reproduction_books(marked, [MASTER]),
-                         gas._reproduction_books(marked, [MASTER]))
+        self.assertEqual(gas_records.reproduction_books(marked, [MASTER]), gas._reproduction_books(marked, [MASTER]))
         with self.assertRaises(gas_records.RecordRefused) as error:
             gas_records.reproduction_books(marked, gas_records.INVALID_RECORDED_BOOKS)
         self.assertEqual(error.exception.reason, "gas_redaction_changed")
@@ -717,7 +807,12 @@ class GasChangeTest(OfflineProject):
         store = self.history()
         store.update(BOUND, {}, auto_disclosure="full")
         store.update(MASTER, {}, auto_disclosure="full")
-        self.place({"Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n" % MASTER})
+        self.place(
+            {
+                "Code.gs": "function report() { return SpreadsheetApp.openById('%s').getSheetByName('顧客台帳'); }\n"
+                % MASTER
+            }
+        )
 
         def review(project, sid, pseudonyms, full_books=None, **_):
             full_books.books.add(MASTER)
@@ -731,10 +826,13 @@ class GasChangeTest(OfflineProject):
         def old_receipt(folder, digest=None, originals=None, revealed_books=None):
             return real_receipt(folder, digest, originals)
 
-        with patch.object(share, "review", side_effect=review), \
-                patch.object(gas_records, "gas_receipt", side_effect=old_receipt):
-            self.assertEqual(read.main(["request", "gas", "--project", self.project.name, "--id", BOUND]), 0,
-                             self.err.getvalue())
+        with (
+            patch.object(share, "review", side_effect=review),
+            patch.object(gas_records, "gas_receipt", side_effect=old_receipt),
+        ):
+            self.assertEqual(
+                read.main(["request", "gas", "--project", self.project.name, "--id", BOUND]), 0, self.err.getvalue()
+            )
         self.names = cell_exports.project_pseudonyms(self.project)
         self.shared = share.verify(self.project, BOUND, self.names)
 
@@ -743,8 +841,7 @@ class GasChangeTest(OfflineProject):
         manifest = json.loads((self.shared / "manifest.json").read_text(encoding="utf-8"))
         self.assertIn("revealed_books_format", manifest)
         self.assertIsNone(manifest["revealed_books_format"])
-        self.assertIs(gas_records.gas_disclosed_books(self.shared),
-                      gas_records.INVALID_RECORDED_BOOKS)
+        self.assertIs(gas_records.gas_disclosed_books(self.shared), gas_records.INVALID_RECORDED_BOOKS)
         self.assertIn(MASTER, self.shared_text())
         self.assertEqual(self.apply(self.util_plan())[0], 1)
         self.assertEqual(self.candidates(), [])
@@ -752,13 +849,14 @@ class GasChangeTest(OfflineProject):
 
     def test_a_private_record_with_null_books_is_not_an_old_release(self):
         self.share_old_style(lambda m: {k: v for k, v in m.items() if k != "revealed_books_format"})
-        self.assertIs(gas_records.gas_disclosed_books(self.shared),
-                      gas_records.INVALID_RECORDED_BOOKS)
+        self.assertIs(gas_records.gas_disclosed_books(self.shared), gas_records.INVALID_RECORDED_BOOKS)
         plain = gas_records.gas_originals(self.shared)
         path = self.shared.name
         with cell_exports._registry() as db, db:
-            db.execute("UPDATE gas_originals SET files=? WHERE path=?",
-                       (json.dumps({"files": plain, "revealed_books": None}), path))
+            db.execute(
+                "UPDATE gas_originals SET files=? WHERE path=?",
+                (json.dumps({"files": plain, "revealed_books": None}), path),
+            )
         self.assertIs(gas_records.gas_disclosed_books(self.shared), gas_records.INVALID_RECORDED_BOOKS)
         digests, books = gas_records.gas_originals_and_books(self.shared)
         self.assertEqual(digests, plain)
@@ -787,7 +885,10 @@ class GasChangeTest(OfflineProject):
         cases = [
             ({"file": "Code.gs", "old": "TOKEN = '〈秘密〉'", "new": "TOKEN = '〈秘密〉x'"}, "一部だけ"),
             ({"file": "Code.gs", "old": "getRange('A2:F')", "new": "getRange('〈秘密〉')"}, "置き換えられません"),
-            ({"file": "Code.gs", "old": "getRange('A2:F')", "new": "getRange('シート_0123456789abcdef0123')"}, "置き換えられません"),
+            (
+                {"file": "Code.gs", "old": "getRange('A2:F')", "new": "getRange('シート_0123456789abcdef0123')"},
+                "置き換えられません",
+            ),
             ({"file": "Code.gs", "old": "getRange('A2:F')", "new": "getRange('A2:F'"}, "解析できません"),
         ]
         for edit, message in cases:
@@ -803,10 +904,12 @@ class GasChangeTest(OfflineProject):
         self.assert_no_leak()
 
     def test_compose_refuses_a_selection_that_does_not_parse(self):
-        path = self.plan([
-            {"file": "lib/Util.gs", "old": "function util() {", "new": "function util() {\n  if (x) {"},
-            {"file": "lib/Util.gs", "old": "  return 1;\n}", "new": "  return 1;\n  }\n}"},
-        ])
+        path = self.plan(
+            [
+                {"file": "lib/Util.gs", "old": "function util() {", "new": "function util() {\n  if (x) {"},
+                {"file": "lib/Util.gs", "old": "  return 1;\n}", "new": "  return 1;\n  }\n}"},
+            ]
+        )
 
         code, seen = self.apply(path, lambda _: {1})
         self.assertEqual(code, 1)
@@ -816,11 +919,11 @@ class GasChangeTest(OfflineProject):
 
     def test_invalid_drafts_are_refused_by_plan(self):
         drafts = [
-            [{"file": "Code.gs", "old": "'", "new": '"'}],                         # not unique
-            [{"file": "../Code.gs", "old": "report", "new": "run"}],              # path
-            [{"file": "index.html", "old": "<html>", "new": "<html lang=ja>"}],   # rebuilt by redaction
+            [{"file": "Code.gs", "old": "'", "new": '"'}],  # not unique
+            [{"file": "../Code.gs", "old": "report", "new": "run"}],  # path
+            [{"file": "index.html", "old": "<html>", "new": "<html lang=ja>"}],  # rebuilt by redaction
             [{"file": "appsscript.json", "new": "{}"}],
-            [{"file": "lib/Util.gs", "new": "function x() {}"}],                  # exists
+            [{"file": "lib/Util.gs", "new": "function x() {}"}],  # exists
             [{"file": "Code.gs", "old": "report", "new": "run"}, {"file": "Code.gs", "old": "report()", "new": "x"}],
         ]
         for number, edits in enumerate(drafts):
@@ -828,7 +931,17 @@ class GasChangeTest(OfflineProject):
                 draft = self.project / "changes" / f"bad{number}.json"
                 draft.write_text(json.dumps({"gas": self.label, "purpose": "x", "edits": edits}), encoding="utf-8")
                 with self.assertRaises(SystemExit):
-                    write.main(["plan", "--project", self.project.name, "--changes", draft.name, "-o", f"bad{number}.plan.json"])
+                    write.main(
+                        [
+                            "plan",
+                            "--project",
+                            self.project.name,
+                            "--changes",
+                            draft.name,
+                            "-o",
+                            f"bad{number}.plan.json",
+                        ]
+                    )
                 self.assertFalse((self.project / "changes" / f"bad{number}.plan.json").exists())
 
     def test_patch_mismatch_has_its_own_reason(self):
@@ -853,31 +966,44 @@ class GasChangeTest(OfflineProject):
             store.update(BOUND, {"gas_edit": ("禁止", 0)})
             return {1}
 
-        with patch.object(gas, "review", side_effect=lambda change, on_export, _on_failure=None:
-                          on_export(change.compose(revoke(change)), 1)):
+        with patch.object(
+            gas,
+            "review",
+            side_effect=lambda change, on_export, _on_failure=None: on_export(change.compose(revoke(change)), 1),
+        ):
             self.assertEqual(write.main(["retry", str(path)]), 1)
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
         self.assertEqual(store.rules(BOUND).get("gas_edit"), ("禁止", 0))
-        retry_digest = store.db.execute("SELECT digest FROM retry_attempts WHERE proposal_digest=? "
-                                        "ORDER BY rowid DESC LIMIT 1",
-                                        (engine.fingerprint(write.load_plan(path)),)).fetchone()[0]
-        self.assertEqual(store.db.execute("SELECT status FROM jobs WHERE digest=?", (retry_digest,)).fetchall(),
-                         [("候補出力前に拒否",)])
+        retry_digest = store.db.execute(
+            "SELECT digest FROM retry_attempts WHERE proposal_digest=? ORDER BY rowid DESC LIMIT 1",
+            (engine.fingerprint(write.load_plan(path)),),
+        ).fetchone()[0]
+        self.assertEqual(
+            store.db.execute("SELECT status FROM jobs WHERE digest=?", (retry_digest,)).fetchall(),
+            [("候補出力前に拒否",)],
+        )
 
         other = self.plan([{"file": "lib/Util.gs", "old": "return 1;", "new": "return 5;"}])
         other_digest = engine.fingerprint(write.load_plan(other))
         with patch.object(gas, "review", side_effect=AssertionError):
             self.assertEqual(write.main(["apply", str(other)]), 1)
-        self.assertEqual(store.db.execute("SELECT status FROM jobs WHERE digest=?", (other_digest,)).fetchall(),
-                         [("禁止",)], self.out.getvalue() + self.err.getvalue())
+        self.assertEqual(
+            store.db.execute("SELECT status FROM jobs WHERE digest=?", (other_digest,)).fetchall(),
+            [("禁止",)],
+            self.out.getvalue() + self.err.getvalue(),
+        )
         with self.assertRaises(ValueError):
             store.update(BOUND, {"gas_edit": ("許可", 0)})
 
     def test_candidate_publish_failure_leaves_sources_unchanged(self):
         shared_before = self.shared_text()
-        path = self.plan([{"file": "Code.gs", "old": "getRange('A2:F')", "new": "getRange('A2:G')"},
-                          {"file": "extra/New.gs", "new": "function added() {}\n"},
-                          {"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"}])
+        path = self.plan(
+            [
+                {"file": "Code.gs", "old": "getRange('A2:F')", "new": "getRange('A2:G')"},
+                {"file": "extra/New.gs", "new": "function added() {}\n"},
+                {"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"},
+            ]
+        )
         with patch.object(gas.os, "rename", side_effect=OSError("synthetic")):
             code, seen = self.apply(path)
         self.assertEqual(code, 1)
@@ -885,11 +1011,16 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
         self.assertFalse((self.drop / "gas" / "extra").exists())
         self.assertEqual(self.shared_text(), shared_before)
-        self.assertEqual(self.history().db.execute("SELECT state FROM attempts WHERE action='gas'").fetchall(),
-                         [("REJECTED_NOT_APPLIED",)],
-                         (self.out.getvalue() + self.err.getvalue()
-                          + repr(self.history().db.execute("SELECT * FROM gas_candidate_intents").fetchall())
-                          + repr(self.history().db.execute("SELECT digest,status FROM jobs").fetchall())))
+        self.assertEqual(
+            self.history().db.execute("SELECT state FROM attempts WHERE action='gas'").fetchall(),
+            [("REJECTED_NOT_APPLIED",)],
+            (
+                self.out.getvalue()
+                + self.err.getvalue()
+                + repr(self.history().db.execute("SELECT * FROM gas_candidate_intents").fetchall())
+                + repr(self.history().db.execute("SELECT digest,status FROM jobs").fetchall())
+            ),
+        )
         self.assertEqual(self.candidates(), [])
         self.assert_no_leak()
 
@@ -907,26 +1038,38 @@ class GasChangeTest(OfflineProject):
         path = self.util_plan()
         original_export = gas.Change.export_candidate
 
-        def inspect_intent_before_output(change, changed, candidate_id, expected_digest=None, *, on_placed=None,
-                                         artifact=None):
+        def inspect_intent_before_output(
+            change, changed, candidate_id, expected_digest=None, *, on_placed=None, artifact=None
+        ):
             store = self.history()
-            intent = store.gas_candidate_intent(store.db.execute(
-                "SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()[0])
+            intent = store.gas_candidate_intent(
+                store.db.execute("SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()[0]
+            )
             self.assertEqual(intent, (candidate_id, expected_digest, change.release_id, "INTENT"))
-            self.assertEqual(store.db.execute("SELECT state FROM attempts WHERE action='gas'").fetchone()[0],
-                             "DISPATCHING")
+            self.assertEqual(
+                store.db.execute("SELECT state FROM attempts WHERE action='gas'").fetchone()[0], "DISPATCHING"
+            )
             self.assertEqual(self.candidates(), [])
-            return original_export(change, changed, candidate_id, expected_digest, on_placed=on_placed,
-                                   artifact=artifact)
+            return original_export(
+                change, changed, candidate_id, expected_digest, on_placed=on_placed, artifact=artifact
+            )
 
-        with (patch.object(gas.Change, "export_candidate", new=inspect_intent_before_output),
-              patch.object(access.Store, "finish_gas_candidate_intent", side_effect=OSError("synthetic"))):
+        with (
+            patch.object(gas.Change, "export_candidate", new=inspect_intent_before_output),
+            patch.object(access.Store, "finish_gas_candidate_intent", side_effect=OSError("synthetic")),
+        ):
             self.assertEqual(self.apply(path)[0], 3)
         candidate = self.candidates()[-1]
         self.assertIn(b"return 2;", (candidate / "lib/Util.gs").read_bytes())
-        self.assertEqual(self.history().db.execute("SELECT state,effect FROM attempts WHERE action='gas'").fetchall(),
-                         [("HISTORY_PENDING", "exported")])
-        intent = self.history().db.execute("SELECT state,candidate_id,candidate_digest FROM gas_candidate_intents").fetchone()
+        self.assertEqual(
+            self.history().db.execute("SELECT state,effect FROM attempts WHERE action='gas'").fetchall(),
+            [("HISTORY_PENDING", "exported")],
+        )
+        intent = (
+            self.history()
+            .db.execute("SELECT state,candidate_id,candidate_digest FROM gas_candidate_intents")
+            .fetchone()
+        )
         self.assertEqual(intent, ("INTENT", candidate.name, gas._candidate_tree_digest(candidate)))
         with patch.object(gas, "review", side_effect=AssertionError):
             self.assertEqual(self.apply(path)[0], 1)
@@ -942,10 +1085,16 @@ class GasChangeTest(OfflineProject):
 
     def test_post_placement_read_failure_keeps_candidate_effect_after_restart(self):
         import sqlite3
+
         path = self.util_plan()
-        with patch.object(gas, "_candidate_tree_digest", side_effect=OSError("synthetic read fault")), \
-                patch.object(access.Store, "gas_candidate_intent",
-                             side_effect=sqlite3.OperationalError("synthetic ledger read fault")):
+        with (
+            patch.object(gas, "_candidate_tree_digest", side_effect=OSError("synthetic read fault")),
+            patch.object(
+                access.Store,
+                "gas_candidate_intent",
+                side_effect=sqlite3.OperationalError("synthetic ledger read fault"),
+            ),
+        ):
             code, seen = self.apply(path)
         self.assertEqual(code, 3)
         self.assertIn("配置されました", seen["message"])
@@ -971,29 +1120,35 @@ class GasChangeTest(OfflineProject):
 
     def assert_one_candidate_after_restart(self, path):
         self.assertEqual(len(self.candidates()), 1)
-        self.assertEqual(self.history().db.execute(
-            "SELECT state,effect FROM attempts WHERE action='gas'").fetchone(), ("HISTORY_PENDING", "exported"))
+        self.assertEqual(
+            self.history().db.execute("SELECT state,effect FROM attempts WHERE action='gas'").fetchone(),
+            ("HISTORY_PENDING", "exported"),
+        )
         state = self.history()
-        attempt, = state.db.execute("SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()
+        (attempt,) = state.db.execute("SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()
         self.assertEqual(state.gas_candidate_intent(attempt)[3], "INTENT")
         state.db.close()
         restarted = self.history(engine.Store)
-        self.assertEqual(gas.process(restarted, write.load_plan(path), self.project.name, retry=True).status,
-                         "duplicate")
+        self.assertEqual(
+            gas.process(restarted, write.load_plan(path), self.project.name, retry=True).status, "duplicate"
+        )
         self.assertEqual(len(self.candidates()), 1)
 
     def test_rename_error_with_unverifiable_placement_remains_unknown(self):
         path = self.util_plan()
-        with self.fail_after_rename(), \
-                patch.object(gas, "_candidate_tree_digest", side_effect=OSError("synthetic read fault")):
+        with (
+            self.fail_after_rename(),
+            patch.object(gas, "_candidate_tree_digest", side_effect=OSError("synthetic read fault")),
+        ):
             code, seen = self.apply(path)
         self.assertEqual(code, 3)
         self.assertEqual(len(self.candidates()), 1)
         self.assertIn("照合できません", seen["message"])
         state = self.history()
-        self.assertEqual(state.db.execute(
-            "SELECT state,effect FROM attempts WHERE action='gas'").fetchone(), ("UNKNOWN", "unknown"))
-        attempt, = state.db.execute("SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()
+        self.assertEqual(
+            state.db.execute("SELECT state,effect FROM attempts WHERE action='gas'").fetchone(), ("UNKNOWN", "unknown")
+        )
+        (attempt,) = state.db.execute("SELECT attempt_id FROM attempts WHERE action='gas'").fetchone()
         self.assertEqual(state.gas_candidate_intent(attempt)[3], "INTENT")
         state.db.close()
 
@@ -1015,11 +1170,15 @@ class GasChangeTest(OfflineProject):
 
     def test_receiver_exports_the_same_private_candidate(self):
         from spsheet_auto import server
+
         path = self.util_plan()
         proposal = write.load_plan(path)
-        with patch.object(gas, "review", side_effect=lambda change, on_export, _on_failure=None: on_export(change.compose({1}), 1)):
-            code, message = server.dispatch(text_request({"write": asdict(proposal), "review": True,
-                                                          "project": self.project.name, "file": None}))
+        with patch.object(
+            gas, "review", side_effect=lambda change, on_export, _on_failure=None: on_export(change.compose({1}), 1)
+        ):
+            code, message = server.dispatch(
+                text_request({"write": asdict(proposal), "review": True, "project": self.project.name, "file": None})
+            )
         self.assertEqual(code, 0, message)
         self.assertIn("候補", message)
         self.assertIn(b"return 1;", self.original("lib/Util.gs"))
@@ -1045,17 +1204,30 @@ class GasChangeTest(OfflineProject):
         team = self.label_of("TEAM")
         cases = [
             # Directly: a label moved where the redaction keeps text.
-            {"file": "Code.gs", "old": "  return rows.filter",
-             "new": f"  PropertiesService.getScriptProperties().getProperty('{team}');\n  return rows.filter"},
+            {
+                "file": "Code.gs",
+                "old": "  return rows.filter",
+                "new": f"  PropertiesService.getScriptProperties().getProperty('{team}');\n  return rows.filter",
+            },
             # Indirectly: an existing hidden constant given a role whose text the redaction keeps.
-            {"file": "Code.gs", "old": "  return rows.filter",
-             "new": "  PropertiesService.getScriptProperties().getProperty(TEAM);\n  return rows.filter"},
+            {
+                "file": "Code.gs",
+                "old": "  return rows.filter",
+                "new": "  PropertiesService.getScriptProperties().getProperty(TEAM);\n  return rows.filter",
+            },
             {"file": "lib/Use.gs", "new": "function use() {\n  return ScriptApp.newTrigger(TEAM);\n}\n"},
         ]
         self.assert_hidden_edits_refused(cases)
         # Kept inside a string where the redaction hides it again, the same label is fine.
-        path = self.plan([{"file": "Code.gs", "old": "  return rows.filter",
-                           "new": f"  Logger.log('{team}');\n  return rows.filter"}])
+        path = self.plan(
+            [
+                {
+                    "file": "Code.gs",
+                    "old": "  return rows.filter",
+                    "new": f"  Logger.log('{team}');\n  return rows.filter",
+                }
+            ]
+        )
         self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
         self.assertNotIn("Logger.log('tokyoSales')", self.original().decode())
         self.assertNotIn("Logger.log('tokyoSales')", self.shared_text())
@@ -1063,14 +1235,21 @@ class GasChangeTest(OfflineProject):
         self.assert_no_leak()
 
     def test_partial_or_relocated_reveals_are_refused(self):
-        self.place({"lib/Extra.gs": "const NOTE = 'Sales!B2';\nconst OWNER = 'osakaTeam';\nfunction extra(sheet) {\n"
-                                    "  return PropertiesService.getScriptProperties().getProperty('osakaTeam');\n}\n"})
+        self.place(
+            {
+                "lib/Extra.gs": "const NOTE = 'Sales!B2';\nconst OWNER = 'osakaTeam';\nfunction extra(sheet) {\n"
+                "  return PropertiesService.getScriptProperties().getProperty('osakaTeam');\n}\n"
+            }
+        )
         self.share()
         self.assertNotIn("Sales", self.shared_text("lib/Extra.gs"))
         cases = [
             # Part of a hidden value becomes visible: the cell of 'Sales!B2' once it is used as a range.
-            {"file": "lib/Extra.gs", "old": "  return PropertiesService",
-             "new": "  sheet.getRange(NOTE);\n  return PropertiesService"},
+            {
+                "file": "lib/Extra.gs",
+                "old": "  return PropertiesService",
+                "new": "  sheet.getRange(NOTE);\n  return PropertiesService",
+            },
             # The value was visible elsewhere; moving it shows which hidden constant holds it.
             {"file": "lib/Extra.gs", "old": "getProperty('osakaTeam')", "new": "getProperty(OWNER)"},
         ]
@@ -1078,10 +1257,15 @@ class GasChangeTest(OfflineProject):
 
     def test_range_edits_require_quotes_for_special_tab_names(self):
         names = cell_exports.project_pseudonyms(self.project)
-        names.remember(BOUND, {"sheets": [
-            {"sheet_id": 10, "name": "2026-04"},
-            {"sheet_id": 11, "name": "重要!集計"},
-        ]})
+        names.remember(
+            BOUND,
+            {
+                "sheets": [
+                    {"sheet_id": 10, "name": "2026-04"},
+                    {"sheet_id": 11, "name": "重要!集計"},
+                ]
+            },
+        )
         cell_exports.save_index(self.project, names)
         source = (
             "function read() {\n"
@@ -1097,32 +1281,50 @@ class GasChangeTest(OfflineProject):
         month = names.sheet(BOUND, "2026-04")
         important = names.sheet(BOUND, "重要!集計")
         shared = self.shared_text("lib/Ranges.gs")
-        self.assertIn(f'ss.getRange("\'{month}\'!B2")', shared)
+        self.assertIn(f"ss.getRange(\"'{month}'!B2\")", shared)
         # Unquoted range references to tabs containing '-' or '!' must be refused.
-        self.assert_hidden_edits_refused([
-            {"file": "lib/Ranges.gs", "old": "  return [a, b, v];",
-             "new": f'  ss.getRange("{month}!B2:D10");\n  return [a, b, v];'},
-            {"file": "lib/Ranges.gs", "old": "  return [a, b, v];",
-             "new": f'  ss.getRange("{important}!B2:D10");\n  return [a, b, v];'},
-        ])
+        self.assert_hidden_edits_refused(
+            [
+                {
+                    "file": "lib/Ranges.gs",
+                    "old": "  return [a, b, v];",
+                    "new": f'  ss.getRange("{month}!B2:D10");\n  return [a, b, v];',
+                },
+                {
+                    "file": "lib/Ranges.gs",
+                    "old": "  return [a, b, v];",
+                    "new": f'  ss.getRange("{important}!B2:D10");\n  return [a, b, v];',
+                },
+            ]
+        )
         # Properly quoted range references are restored with quotes intact.
-        path = self.plan([{
-            "file": "lib/Ranges.gs",
-            "old": "  return [a, b, v];",
-            "new": f'  ss.getRange("\'{month}\'!B2:D10");\n  ss.getRange("\'{important}\'!C3:E5");\n  return [a, b, v];',
-        }])
+        path = self.plan(
+            [
+                {
+                    "file": "lib/Ranges.gs",
+                    "old": "  return [a, b, v];",
+                    "new": f"  ss.getRange(\"'{month}'!B2:D10\");\n  ss.getRange(\"'{important}'!C3:E5\");\n  return [a, b, v];",
+                }
+            ]
+        )
         self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
         exported = (self.candidates()[-1] / "lib/Ranges.gs").read_text(encoding="utf-8")
-        self.assertIn('ss.getRange("\'2026-04\'!B2:D10");', exported)
-        self.assertIn('ss.getRange("\'重要!集計\'!C3:E5");', exported)
+        self.assertIn("ss.getRange(\"'2026-04'!B2:D10\");", exported)
+        self.assertIn("ss.getRange(\"'重要!集計'!C3:E5\");", exported)
         self.assert_no_leak()
 
     def test_values_that_cannot_be_restored_are_shown_to_the_person_not_answered_to_the_ai(self):
         team = self.label_of("TEAM")
-        path = self.plan([
-            {"file": "lib/Util.gs", "old": "return 1;", "new": "return '〈秘密〉';"},
-            {"file": "lib/Util.gs", "old": "function util() {", "new": f"function util() {{\n  Logger.log('{team}');"},
-        ])
+        path = self.plan(
+            [
+                {"file": "lib/Util.gs", "old": "return 1;", "new": "return '〈秘密〉';"},
+                {
+                    "file": "lib/Util.gs",
+                    "old": "function util() {",
+                    "new": f"function util() {{\n  Logger.log('{team}');",
+                },
+            ]
+        )
         seen = {}
 
         def review(change, on_export, _on_failure=None):
@@ -1132,6 +1334,7 @@ class GasChangeTest(OfflineProject):
             except ReviewError:
                 seen["refused"] = True
             seen["message"] = on_export(change.compose({2}), 1)
+
         with patch.object(gas, "review", side_effect=review):
             self.assertEqual(write.main(["apply", str(path)]), 0, self.out.getvalue())
         self.assertTrue(seen["refused"])
@@ -1150,8 +1353,12 @@ class GasChangeTest(OfflineProject):
         self.assertNotIn(SLACK, (self.candidates()[-1] / "Code.gs").read_text(encoding="utf-8"))
 
     def test_edits_meeting_at_one_point_keep_their_order(self):
-        path = self.plan([{"file": "lib/Util.gs", "old": "1;", "new": "1; a();"},
-                          {"file": "lib/Util.gs", "old": "\n}", "new": " b();\n}"}])
+        path = self.plan(
+            [
+                {"file": "lib/Util.gs", "old": "1;", "new": "1; a();"},
+                {"file": "lib/Util.gs", "old": "\n}", "new": " b();\n}"},
+            ]
+        )
         code, seen = self.apply(path)
         self.assertEqual(code, 0, self.out.getvalue())
         self.assertIn(b"return 1; a(); b();\n}", (self.candidates()[-1] / "lib/Util.gs").read_bytes())
@@ -1203,10 +1410,12 @@ class GasChangeTest(OfflineProject):
 
         def review(project, sid, pseudonyms, full_books=None, **_):
             return share.prepare(project, sid, "limited", pseudonyms, full_books)
+
         with patch.object(share, "review", side_effect=review):
             self.assertEqual(read.main(["request", "gas", "--project", self.project.name, "--standalone"]), 0)
-        path = self.plan([{"file": "Main.gs", "old": "function main() {", "new": "function start() {"}],
-                         gas_label=share.STANDALONE)
+        path = self.plan(
+            [{"file": "Main.gs", "old": "function main() {", "new": "function start() {"}], gas_label=share.STANDALONE
+        )
         self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
         self.assertIn("function main()", (folder / "gas" / "Main.gs").read_text(encoding="utf-8"))
         self.assertIn("function start()", (self.candidates()[-1] / "Main.gs").read_text(encoding="utf-8"))
@@ -1238,6 +1447,7 @@ class GasChangeTest(OfflineProject):
 
         def review(project, sid, pseudonyms, full_books=None, *, standalone, **_):
             return share.prepare(project, sid, "limited", pseudonyms, full_books, standalone=standalone)
+
         with patch.object(share, "review", side_effect=review):
             for args in (["--standalone"], ["--standalone", "フォームA"]):
                 self.assertEqual(read.main(["request", "gas", "--project", self.project.name, *args]), 0)
@@ -1245,8 +1455,9 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(share.standalone_label("フォームＡ"), label)
         self.assertTrue((self.project / "sources" / label / "releases").is_dir())
         self.assertTrue((self.project / "sources" / share.STANDALONE / "releases").is_dir())
-        path = self.plan([{"file": "Main.gs", "old": "function main() {", "new": "function start() {"}],
-                         gas_label=label)
+        path = self.plan(
+            [{"file": "Main.gs", "old": "function main() {", "new": "function start() {"}], gas_label=label
+        )
         self.assertEqual(self.apply(path)[0], 0, self.out.getvalue())
         self.assertIn("function start()", (self.candidates()[-1] / "Main.gs").read_text(encoding="utf-8"))
         self.assertIn("function main()", (named / "gas" / "Main.gs").read_text(encoding="utf-8"))
@@ -1275,14 +1486,17 @@ class GasChangeTest(OfflineProject):
     def test_gas_change_review_discard_and_post_export(self):
         import tkinter as tk
         from tkinter import ttk
+
         from spsheet_core import feedback as feedback_module
         from tk_support import find_named, pump, raise_first, tk_root, widgets
 
         tk_root().destroy()
-        path = self.plan([
-            {"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"},
-            {"file": "lib/Extra.gs", "new": "function extra() { return 0; }\n"},
-        ])
+        path = self.plan(
+            [
+                {"file": "lib/Util.gs", "old": "return 1;", "new": "return 2;"},
+                {"file": "lib/Extra.gs", "new": "function extra() { return 0; }\n"},
+            ]
+        )
         store = self.history(engine.Store)
         plan = write.load_plan(path)
         change = gas.Change(store, self.project, plan, self.names)
@@ -1300,18 +1514,25 @@ class GasChangeTest(OfflineProject):
                     pump(root, 4)
                     if os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
                         from tk_screenshot import capture_tk_window
+
                         root.title("spsheet-test-gas-review")
                         root.geometry("1200x820")
                         pump(root, 4)
                         capture_tk_window(root, "gas-review.png")
                     # Uncheck edit 2 and enter an AI message.
-                    checkbox = next(w for w in widgets(root) if isinstance(w, ttk.Checkbutton)
-                                    and str(w.cget("text")).startswith("変更 2　"))
+                    checkbox = next(
+                        w
+                        for w in widgets(root)
+                        if isinstance(w, ttk.Checkbutton) and str(w.cget("text")).startswith("変更 2　")
+                    )
                     var_name = str(checkbox.cget("variable"))
                     checkbox.invoke()
                     self.assertFalse(bool(root.tk.getboolean(root.getvar(var_name))))
-                    msg_toggle = next(w for w in widgets(root) if isinstance(w, ttk.Button)
-                                      and "AIへのメッセージ" in str(w.cget("text")))
+                    msg_toggle = next(
+                        w
+                        for w in widgets(root)
+                        if isinstance(w, ttk.Button) and "AIへのメッセージ" in str(w.cget("text"))
+                    )
                     msg_toggle.invoke()
                     msg_entry = next(w for w in widgets(root) if type(w) is ttk.Entry)
                     msg_entry.insert(0, "理由メモ")
@@ -1368,6 +1589,7 @@ class GasChangeTest(OfflineProject):
             return "出力済み（合成）"
 
         from spsheet_core.task_shell import TaskReviewShell
+
         with patch.object(TaskReviewShell, "wait", drive):
             gas.review(change, on_export)
         raise_first(errors)

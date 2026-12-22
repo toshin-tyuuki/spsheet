@@ -1,4 +1,5 @@
 """Own the Tk interpreter and pending callbacks for one receiver request."""
+
 from contextlib import suppress
 
 
@@ -53,9 +54,15 @@ def selection_differs(initial, current, *, ignored=()):
     )
 
 
-def unsaved_items(*, selection_changed=False, future_permission=False,
-                  feedback_texts=(), feedback_sent=False,
-                  input_text="", extras=()):
+def unsaved_items(
+    *,
+    selection_changed=False,
+    future_permission=False,
+    feedback_texts=(),
+    feedback_sent=False,
+    input_text="",
+    extras=(),
+):
     """Return ordered labels of user work that closing would discard.
 
     ``feedback_sent`` is True for paths that commit and send the AI message
@@ -67,9 +74,7 @@ def unsaved_items(*, selection_changed=False, future_permission=False,
         items.append("選択の変更")
     if future_permission:
         items.append("次回以降の設定")
-    if not feedback_sent and any(
-        bool(text and str(text).strip()) for text in feedback_texts
-    ):
+    if not feedback_sent and any(bool(text and str(text).strip()) for text in feedback_texts):
         items.append("AIへのメッセージ")
     if input_text and str(input_text).strip():
         items.append("入力した内容")
@@ -93,21 +98,23 @@ def discard_message(items, *, consequence="", cancel_note=_DEFAULT_CANCEL_NOTE):
     return "\n".join(parts)
 
 
-def confirm_discard(parent, items, *, title="入力を破棄", consequence="",
-                    cancel_note=_DEFAULT_CANCEL_NOTE, ask=None):
+def confirm_discard(parent, items, *, title="入力を破棄", consequence="", cancel_note=_DEFAULT_CANCEL_NOTE, ask=None):
     """Ask once before discarding *items*; default is Cancel. Empty *items* returns True."""
     items = tuple(item for item in items if item and str(item).strip())
     if not items:
         return True
     if ask is None:
         from tkinter import messagebox
+
         ask = messagebox.askokcancel
-    return bool(ask(
-        title,
-        discard_message(items, consequence=consequence, cancel_note=cancel_note),
-        parent=parent,
-        default="cancel",
-    ))
+    return bool(
+        ask(
+            title,
+            discard_message(items, consequence=consequence, cancel_note=cancel_note),
+            parent=parent,
+            default="cancel",
+        )
+    )
 
 
 class TaskReviewShell:
@@ -144,6 +151,7 @@ class TaskReviewShell:
     def screen(self, title, width, height, *, min_width, min_height, heading):
         """Clear the window and lay out the common confirmation frame (see review_frame)."""
         from tkinter import ttk
+
         from spsheet_core import review_frame
 
         for child in self.root.winfo_children():
@@ -175,9 +183,7 @@ class TaskReviewShell:
             return
         self._cancelling = True
         try:
-            if (not getattr(self, "committed", False)
-                    and self.before_cancel is not None
-                    and not self.before_cancel()):
+            if not getattr(self, "committed", False) and self.before_cancel is not None and not self.before_cancel():
                 return
             if self._cancel is not None:
                 self._cancel()

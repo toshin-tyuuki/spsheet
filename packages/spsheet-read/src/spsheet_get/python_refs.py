@@ -31,6 +31,7 @@ values built at runtime stay unresolved. Generic method names such as
 ``open`` and ``create`` are reported only on a receiver that is visibly a
 gspread client, so file and database calls are not mistaken for Sheets calls.
 """
+
 from __future__ import annotations
 
 import ast
@@ -44,26 +45,52 @@ from .cell_selection import parse_range, split_quoted_ranges
 
 _SENSITIVE = re.compile(
     r"(?i)token|secret|passw|pwd|credential|api[-_]?key|apikey|private[-_]?key"
-    r"|access[-_]?key|bearer|session|cookie")
+    r"|access[-_]?key|bearer|session|cookie"
+)
 _OPEN_BY_KEY = {"open_by_key", "open_by_id", "openById"}
 _OPEN_BY_URL = {"open_by_url", "openByUrl"}
-_SHEET_SELECT = {"worksheet", "get_worksheet", "get_worksheet_by_id",
-                 "add_worksheet", "insert_sheet"}
+_SHEET_SELECT = {"worksheet", "get_worksheet", "get_worksheet_by_id", "add_worksheet", "insert_sheet"}
 _SHEET_CREATE = {"add_worksheet", "insert_sheet"}
 _SHEET_TITLE = {"worksheet", "add_worksheet", "insert_sheet"}
 _API_WRITE = {"update", "batchUpdate", "append", "clear", "batchClear"}
 _SHEET_READ = {"get_all_values", "get_all_records", "get_values", "batch_get", "range"}
-_SHEET_WRITE = {"append", "append_row", "append_rows", "update", "insert_row",
-                "insert_rows", "update_cell", "update_cells", "batch_update",
-                "delete_row", "delete_rows", "delete_dimension", "clear", "format"}
+_SHEET_WRITE = {
+    "append",
+    "append_row",
+    "append_rows",
+    "update",
+    "insert_row",
+    "insert_rows",
+    "update_cell",
+    "update_cells",
+    "batch_update",
+    "delete_row",
+    "delete_rows",
+    "delete_dimension",
+    "clear",
+    "format",
+}
 # ``range`` is a Python builtin and a common method name, so it counts only
 # on a receiver already known to be a worksheet (kind == "sheet" below).
 _DISTINCTIVE = (_SHEET_READ - {"range"}) | (_SHEET_WRITE - {"append", "update", "clear", "format"})
-_CLIENT_CTORS = {"service_account", "service_account_from_dict", "service_account_from_json",
-                 "authorize", "oauth", "oauth_from_dict"}
+_CLIENT_CTORS = {
+    "service_account",
+    "service_account_from_dict",
+    "service_account_from_json",
+    "authorize",
+    "oauth",
+    "oauth_from_dict",
+}
 _BOOK_ID = re.compile(r"^[A-Za-z0-9_-]{20,}$")
-_NO_RANGE = {"update_cell", "update_cells", "insert_row", "insert_rows",
-             "delete_row", "delete_rows", "delete_dimension"}
+_NO_RANGE = {
+    "update_cell",
+    "update_cells",
+    "insert_row",
+    "insert_rows",
+    "delete_row",
+    "delete_rows",
+    "delete_dimension",
+}
 _URL_ID = re.compile(r"/spreadsheets/d/([^/\s?#]+)")
 # Sheet names, IDs and ranges are short. Capping literal length keeps constant
 # concatenation from expanding a small source into a huge string.
@@ -84,20 +111,19 @@ class _Analyzer:
         # One preorder walk shared by every fact collector below; collectors
         # iterate this list instead of re-traversing the tree each time.
         self._nodes = list(_inorder(tree))
-        self._parents = {child: node for node in self._nodes
-                         for child in ast.iter_child_nodes(node)}
+        self._parents = {child: node for node in self._nodes for child in ast.iter_child_nodes(node)}
         self._env_cache = {}
-        self.values = {}          # name -> set of literal strings it may hold
-        self.poisoned = set()     # names that no longer resolve to a literal
-        self.dicts = {}           # name -> {key: literal} for plain dict constants
-        self.bindings = {}        # name -> set of (book, tab, kind, created) chain bindings
+        self.values = {}  # name -> set of literal strings it may hold
+        self.poisoned = set()  # names that no longer resolve to a literal
+        self.dicts = {}  # name -> {key: literal} for plain dict constants
+        self.bindings = {}  # name -> set of (book, tab, kind, created) chain bindings
         self.client_vars = set()  # names visibly bound to a gspread client
         self.client_attrs = set()  # dotted attributes bound to a gspread client
-        self.shadowed = set()     # names bound as parameters or loop targets
+        self.shadowed = set()  # names bound as parameters or loop targets
         self._dict_dead = self._dict_poison_names()
         self._dict_conflicts = set()
         self._gspread_modules, self._client_ctor_names = self._gspread_aliases()
-        self.env_taint = {}       # name -> environment variable names it came from
+        self.env_taint = {}  # name -> environment variable names it came from
         self._collect_constants()
         self._collect_clients()
         self._collect_bindings()
@@ -117,8 +143,7 @@ class _Analyzer:
             values = self.values.get(node.id, ())
             return next(iter(values)) if len(values) == 1 else None
         if isinstance(node, ast.NamedExpr):
-            if _SENSITIVE.search(node.target.id) or node.target.id in self.shadowed \
-                    or self._scope_unknown(node):
+            if _SENSITIVE.search(node.target.id) or node.target.id in self.shadowed or self._scope_unknown(node):
                 return None
             return self.literal(node.value, depth + 1)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
@@ -139,9 +164,9 @@ class _Analyzer:
                     if item.conversion != -1:
                         return None
                     if item.format_spec is not None and not (
-                            isinstance(item.format_spec, ast.JoinedStr)
-                            and all(isinstance(p, ast.Constant) and p.value == ""
-                                    for p in item.format_spec.values)):
+                        isinstance(item.format_spec, ast.JoinedStr)
+                        and all(isinstance(p, ast.Constant) and p.value == "" for p in item.format_spec.values)
+                    ):
                         return None
                     text = self.literal(item.value, depth + 1)
                     if text is None:
@@ -198,8 +223,9 @@ class _Analyzer:
         """
         current = self._parents.get(node)
         while current is not None:
-            if isinstance(current, (ast.ListComp, ast.SetComp, ast.DictComp,
-                                      ast.GeneratorExp, ast.Lambda, ast.ClassDef)):
+            if isinstance(
+                current, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda, ast.ClassDef)
+            ):
                 return True
             current = self._parents.get(current)
         return False
@@ -224,9 +250,12 @@ class _Analyzer:
                     names.add(target.value.id)
             if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
                 names.add(node.target.id)
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
-                    and node.func.attr in {"clear", "pop", "popitem", "setdefault", "update"} \
-                    and isinstance(node.func.value, ast.Name):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"clear", "pop", "popitem", "setdefault", "update"}
+                and isinstance(node.func.value, ast.Name)
+            ):
                 names.add(node.func.value.id)
         return names
 
@@ -244,8 +273,7 @@ class _Analyzer:
                 else:
                     self.values.setdefault(target.id, set()).add(text)
             table = self.literal_dict(value_node)
-            if table is None or target.id in self._dict_dead \
-                    or target.id in self._dict_conflicts:
+            if table is None or target.id in self._dict_dead or target.id in self._dict_conflicts:
                 self.dicts.pop(target.id, None)
                 if table is None:
                     self._dict_conflicts.add(target.id)
@@ -254,8 +282,7 @@ class _Analyzer:
                 self._dict_conflicts.add(target.id)
             else:
                 self.dicts[target.id] = table
-        elif isinstance(target, (ast.Tuple, ast.List)) and all(
-                isinstance(item, ast.Name) for item in target.elts):
+        elif isinstance(target, (ast.Tuple, ast.List)) and all(isinstance(item, ast.Name) for item in target.elts):
             if isinstance(value_node, (ast.Tuple, ast.List)) and len(value_node.elts) == len(target.elts):
                 for name_node, item in zip(target.elts, value_node.elts):
                     self._assign_constant(name_node, item)
@@ -375,8 +402,7 @@ class _Analyzer:
             if item is None:
                 expanded.append(None)
             else:
-                expanded.extend(piece.strip() or None
-                                  for piece in split_quoted_ranges(item))
+                expanded.extend(piece.strip() or None for piece in split_quoted_ranges(item))
         return expanded
 
     def chain(self, node, depth=0):
@@ -391,8 +417,7 @@ class _Analyzer:
         if isinstance(node, ast.Await):
             return self.chain(node.value, depth + 1)
         if isinstance(node, ast.NamedExpr):
-            if _SENSITIVE.search(node.target.id) or node.target.id in self.shadowed \
-                    or self._scope_unknown(node):
+            if _SENSITIVE.search(node.target.id) or node.target.id in self.shadowed or self._scope_unknown(node):
                 return None, None, None, False
             return self.chain(node.value, depth + 1)
         if isinstance(node, ast.Name):
@@ -407,8 +432,9 @@ class _Analyzer:
         if isinstance(node, ast.Call):
             method = self._method_of(node)
             receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
-            book, tab, kind, created = (self.chain(receiver, depth + 1)
-                                        if receiver is not None else (None, None, None, False))
+            book, tab, kind, created = (
+                self.chain(receiver, depth + 1) if receiver is not None else (None, None, None, False)
+            )
             if method in _OPEN_BY_KEY:
                 return self._arg(node, 0, "key", "spreadsheet_id", "spreadsheetid", "id"), None, "book", False
             if method in _OPEN_BY_URL:
@@ -446,9 +472,11 @@ class _Analyzer:
             if isinstance(current, ast.Await):
                 stack.append((current.value, depth + 1))
             elif isinstance(current, ast.NamedExpr):
-                if not _SENSITIVE.search(current.target.id) \
-                        and current.target.id not in self.shadowed \
-                        and not self._scope_unknown(current):
+                if (
+                    not _SENSITIVE.search(current.target.id)
+                    and current.target.id not in self.shadowed
+                    and not self._scope_unknown(current)
+                ):
                     stack.append((current.value, depth + 1))
             elif isinstance(current, ast.Name):
                 names.add(current.id)
@@ -458,9 +486,13 @@ class _Analyzer:
                 stack.append((current.value, depth + 1))
             elif isinstance(current, ast.Call):
                 method = self._method_of(current)
-                if method in _OPEN_BY_KEY or method in _OPEN_BY_URL \
-                        or method in _SHEET_READ or method in _SHEET_WRITE \
-                        or method in _API_WRITE:
+                if (
+                    method in _OPEN_BY_KEY
+                    or method in _OPEN_BY_URL
+                    or method in _SHEET_READ
+                    or method in _SHEET_WRITE
+                    or method in _API_WRITE
+                ):
                     continue
                 if isinstance(current.func, ast.Attribute):
                     stack.append((current.func.value, depth + 1))
@@ -471,10 +503,8 @@ class _Analyzer:
         poisoned = set()
         for node in self._nodes:
             if isinstance(node, ast.Assign):
-                assignments.extend((t.id, node.value) for t in node.targets
-                                   if isinstance(t, ast.Name))
-            elif isinstance(node, ast.AnnAssign) and node.value is not None \
-                    and isinstance(node.target, ast.Name):
+                assignments.extend((t.id, node.value) for t in node.targets if isinstance(t, ast.Name))
+            elif isinstance(node, ast.AnnAssign) and node.value is not None and isinstance(node.target, ast.Name):
                 assignments.append((node.target.id, node.value))
             elif isinstance(node, ast.NamedExpr) and not self._scope_unknown(node):
                 assignments.append((node.target.id, node.value))
@@ -492,16 +522,14 @@ class _Analyzer:
         # assignment i schedules later assignments in the same pass and
         # earlier ones in the next pass, matching repeated full passes and
         # the intermediate bindings they observe.
-        eligible = [not _SENSITIVE.search(name) and name not in self.shadowed
-                    for name, _value in assignments]
+        eligible = [not _SENSITIVE.search(name) and name not in self.shadowed for name, _value in assignments]
         deps_of = []
         dependents = {}
         for index, ((_name, value), ok) in enumerate(zip(assignments, eligible)):
             if isinstance(value, ast.Name):
                 deps = (value.id,)
             else:
-                deps = tuple({child.id for child in _inorder(value)
-                              if isinstance(child, ast.Name)})
+                deps = tuple({child.id for child in _inorder(value) if isinstance(child, ast.Name)})
             deps_of.append(deps)
             if ok:
                 for dep in deps:
@@ -536,8 +564,7 @@ class _Analyzer:
             bound.add(entry)
             versions[name] = versions.get(name, 0) + 1
             for dependent in dependents.get(name, ()):
-                when = ((pass_no, dependent) if dependent > index
-                        else (pass_no + 1, dependent))
+                when = (pass_no, dependent) if dependent > index else (pass_no + 1, dependent)
                 if when not in scheduled:
                     scheduled.add(when)
                     heapq.heappush(pending, when)
@@ -549,14 +576,12 @@ class _Analyzer:
         # receiver binding is gone, so inheriting book/tab from a poisoned
         # name is bad too: the entry recorded from the stale binding must
         # not survive just because the kind does.
-        working = {name: values for name, values in known.items()
-                   if name not in poisoned}
+        working = {name: values for name, values in known.items() if name not in poisoned}
         self.bindings = working
         bad = [False] * len(assignments)
         newly = deque()
         for index, (name, value) in enumerate(assignments):
-            if not eligible[index] or self.chain(value)[2] is None \
-                    or inherited_of[index] & poisoned:
+            if not eligible[index] or self.chain(value)[2] is None or inherited_of[index] & poisoned:
                 bad[index] = True
                 if name not in poisoned:
                     poisoned.add(name)
@@ -567,8 +592,7 @@ class _Analyzer:
                 if bad[index]:
                     continue
                 name, value = assignments[index]
-                if self.chain(value)[2] is not None \
-                        and not inherited_of[index] & poisoned:
+                if self.chain(value)[2] is not None and not inherited_of[index] & poisoned:
                     continue
                 bad[index] = True
                 if name not in poisoned:
@@ -586,8 +610,11 @@ class _Analyzer:
                 for alias in node.names:
                     if alias.name == "gspread":
                         modules.add(alias.asname or "gspread")
-            elif isinstance(node, ast.ImportFrom) and node.module \
-                    and (node.module == "gspread" or node.module.startswith("gspread.")):
+            elif (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and (node.module == "gspread" or node.module.startswith("gspread."))
+            ):
                 for alias in node.names:
                     if alias.name in _CLIENT_CTORS:
                         ctor_names.add(alias.asname or alias.name)
@@ -605,8 +632,7 @@ class _Analyzer:
                 return node.func.id in self._client_ctor_names
             if isinstance(node.func, ast.Attribute) and node.func.attr in _CLIENT_CTORS:
                 base = self._dotted(node.func.value)
-                return base.split(".")[0] in self._gspread_modules \
-                    or base == "gspread" or base.endswith(".gspread")
+                return base.split(".")[0] in self._gspread_modules or base == "gspread" or base.endswith(".gspread")
         return False
 
     def _target_key(self, target):
@@ -792,16 +818,21 @@ class _Analyzer:
                 if name is None:
                     continue
                 func = child.func
-                if isinstance(func, ast.Attribute) and func.attr == "getenv" \
-                        and self._dotted(func.value).split(".")[-1] in self._os_modules:
+                if (
+                    isinstance(func, ast.Attribute)
+                    and func.attr == "getenv"
+                    and self._dotted(func.value).split(".")[-1] in self._os_modules
+                ):
                     found.add(name)
-                elif isinstance(func, ast.Attribute) and func.attr == "get" \
-                        and self._dotted(func.value).split(".")[-1] in self._environ_names:
+                elif (
+                    isinstance(func, ast.Attribute)
+                    and func.attr == "get"
+                    and self._dotted(func.value).split(".")[-1] in self._environ_names
+                ):
                     found.add(name)
                 elif isinstance(func, ast.Name) and func.id in self._getenv_names:
                     found.add(name)
-            elif isinstance(child, ast.Subscript) \
-                    and self._dotted(child.value).split(".")[-1] in self._environ_names:
+            elif isinstance(child, ast.Subscript) and self._dotted(child.value).split(".")[-1] in self._environ_names:
                 name = self.literal(child.slice)
                 if name is not None:
                     found.add(name)
@@ -931,17 +962,22 @@ class _Analyzer:
     def scan(self):
         results = []
 
-        def emit(node, method, operation, book, tab, cell_range, title=None,
-                 tab_unresolved=False, created_sheet=False):
-            results.append({
-                "line": node.lineno, "column": node.col_offset + 1,
-                "book": book, "book_title": title, "tab": tab,
-                "range": cell_range, "operation": operation,
-                "method": method,
-                "resolved": bool(book and _BOOK_ID.fullmatch(book)) and not tab_unresolved,
-                "created_sheet": bool(created_sheet),
-                "env_names": sorted(self._env_names_in(node)),
-            })
+        def emit(node, method, operation, book, tab, cell_range, title=None, tab_unresolved=False, created_sheet=False):
+            results.append(
+                {
+                    "line": node.lineno,
+                    "column": node.col_offset + 1,
+                    "book": book,
+                    "book_title": title,
+                    "tab": tab,
+                    "range": cell_range,
+                    "operation": operation,
+                    "method": method,
+                    "resolved": bool(book and _BOOK_ID.fullmatch(book)) and not tab_unresolved,
+                    "created_sheet": bool(created_sheet),
+                    "env_names": sorted(self._env_names_in(node)),
+                }
+            )
 
         for node in self._nodes:
             if not isinstance(node, ast.Call):
@@ -950,11 +986,11 @@ class _Analyzer:
             if not method:
                 continue
             receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
-            book, tab, kind, created = (self.chain(receiver) if receiver is not None
-                                        else (None, None, None, False))
+            book, tab, kind, created = self.chain(receiver) if receiver is not None else (None, None, None, False)
             if method in _OPEN_BY_KEY:
-                emit(node, method, "open",
-                     self._arg(node, 0, "key", "spreadsheet_id", "spreadsheetid", "id"), None, None)
+                emit(
+                    node, method, "open", self._arg(node, 0, "key", "spreadsheet_id", "spreadsheetid", "id"), None, None
+                )
             elif method in _OPEN_BY_URL:
                 url = self._arg(node, 0, "url")
                 match = _URL_ID.search(url) if url else None
@@ -966,14 +1002,20 @@ class _Analyzer:
             elif method in _SHEET_SELECT:
                 selected = self._arg(node, 0, "title", "name") if method in _SHEET_TITLE else None
                 operation = "create" if method in _SHEET_CREATE else "reference"
-                emit(node, method, operation, book, selected, None,
-                     tab_unresolved=selected is None,
-                     created_sheet=method in _SHEET_CREATE)
-            elif method in {"get", "batchGet", "update", "batchUpdate", "append",
-                            "clear", "batchClear"} and (
-                    kind in {"spreadsheets", "values"} or (kind is None and re.search(
-                        r"(^|\.)spreadsheets(\.|$)",
-                        self._dotted(node.func).lower()))):
+                emit(
+                    node,
+                    method,
+                    operation,
+                    book,
+                    selected,
+                    None,
+                    tab_unresolved=selected is None,
+                    created_sheet=method in _SHEET_CREATE,
+                )
+            elif method in {"get", "batchGet", "update", "batchUpdate", "append", "clear", "batchClear"} and (
+                kind in {"spreadsheets", "values"}
+                or (kind is None and re.search(r"(^|\.)spreadsheets(\.|$)", self._dotted(node.func).lower()))
+            ):
                 api_book = self._arg(node, 0, "spreadsheet_id", "spreadsheetid")
                 dotted = self._dotted(node.func).lower()
                 is_values = kind == "values" or ".values" in dotted
@@ -981,35 +1023,44 @@ class _Analyzer:
                 operation = "read" if method in {"get", "batchGet"} else "write"
                 book = api_book if api_book is not None else book
                 if ranges is None:
-                    emit(node, method, operation, book, tab, None,
-                         created_sheet=created)
+                    emit(node, method, operation, book, tab, None, created_sheet=created)
                 else:
                     for item in ranges:
                         item_tab = self._sheet_from_range(item) if item is not None else None
                         if item_tab is None:
                             item_tab = tab
-                        emit(node, method, operation, book, item_tab, item,
-                             tab_unresolved=item is None,
-                             created_sheet=created)
-            elif receiver is not None and (method in _SHEET_READ
-                                           or method in _SHEET_WRITE or method == "get"):
+                        emit(
+                            node,
+                            method,
+                            operation,
+                            book,
+                            item_tab,
+                            item,
+                            tab_unresolved=item is None,
+                            created_sheet=created,
+                        )
+            elif receiver is not None and (method in _SHEET_READ or method in _SHEET_WRITE or method == "get"):
                 if kind != "sheet" and method not in _DISTINCTIVE:
                     continue
                 operation = "read" if method in _SHEET_READ or method == "get" else "write"
-                ranges = None if method in {"get_all_values", "get_all_records"} \
-                    else self._ranges_of(node, method)
+                ranges = None if method in {"get_all_values", "get_all_records"} else self._ranges_of(node, method)
                 if ranges is None:
-                    emit(node, method, operation, book, tab, None,
-                         tab_unresolved=tab is None,
-                         created_sheet=created)
+                    emit(node, method, operation, book, tab, None, tab_unresolved=tab is None, created_sheet=created)
                 else:
                     for item in ranges:
                         item_tab = self._sheet_from_range(item) if item is not None else None
                         if item_tab is None:
                             item_tab = tab
-                        emit(node, method, operation, book, item_tab, item,
-                             tab_unresolved=item is None or item_tab is None,
-                             created_sheet=created)
+                        emit(
+                            node,
+                            method,
+                            operation,
+                            book,
+                            item_tab,
+                            item,
+                            tab_unresolved=item is None or item_tab is None,
+                            created_sheet=created,
+                        )
         return sorted(results, key=lambda item: item["line"])
 
 

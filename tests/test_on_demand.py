@@ -1,16 +1,18 @@
 """Exercise the real command dispatch and persistence with isolated clients."""
+
 import json
 import os
-from pathlib import Path
 import sqlite3
+from pathlib import Path
 from unittest.mock import patch
 
 from offline import OfflineProject
 from spsheet_core import access
 from spsheet_get import cli as read
 from spsheet_get import execution, review_cells
-from spsheet_write import cli as write, engine
-from test_changes import ADD, plan, op
+from spsheet_write import cli as write
+from spsheet_write import engine
+from test_changes import ADD, op, plan
 from test_write import PLAN, SID, metadata
 from tk_support import close_on_failure, find_named, raise_first, run_with_driver, tk_root, wait_until, widgets
 
@@ -46,8 +48,11 @@ class OnDemandTest(OfflineProject):
         plan(ADD).save(Path("draft.json"))
         PLAN.save(Path("pivot.json"))
         with patch("spsheet_core.receiver.submit") as submit, patch.object(write, "review", return_value=1) as review:
-            for argv in (["plan", "--changes", "draft.json", "-o", "plan.json", "--send-for-review"],
-                         ["apply", "pivot.json"], ["retry", "pivot.json"]):
+            for argv in (
+                ["plan", "--changes", "draft.json", "-o", "plan.json", "--send-for-review"],
+                ["apply", "pivot.json"],
+                ["retry", "pivot.json"],
+            ):
                 with self.subTest(command=argv[0]):
                     self.assertEqual(write.main(argv), 1)
                     review.assert_called_once()
@@ -56,8 +61,10 @@ class OnDemandTest(OfflineProject):
         submit.assert_not_called()
         self.writer.return_value.batch_update.assert_not_called()
         self.assertEqual([row[2] for row in self.store.history()], ["見送り"] * 3)
-        self.assertEqual(self.store.db.execute("SELECT count(DISTINCT attempt_id) FROM attempts "
-                                               "WHERE state='DECLINED'").fetchone(), (3,))
+        self.assertEqual(
+            self.store.db.execute("SELECT count(DISTINCT attempt_id) FROM attempts WHERE state='DECLINED'").fetchone(),
+            (3,),
+        )
 
     def test_send_binds_saved_plan_json_result_ledger_and_one_batch(self):
         # Use a managed tab; general edits always need a human. Do not mock the
@@ -76,8 +83,10 @@ class OnDemandTest(OfflineProject):
             if "ranges" not in params:
                 return metadata()
             self.assertEqual(params["ranges"], ["'明細'!A1"])
-            return {"spreadsheetId": SID, "sheets": [
-                {"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"}, "data": [{}]}]}
+            return {
+                "spreadsheetId": SID,
+                "sheets": [{"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"}, "data": [{}]}],
+            }
 
         http.fetch_sheet_metadata.side_effect = fetch
         with patch.object(write, "review") as review:
@@ -93,15 +102,17 @@ class OnDemandTest(OfflineProject):
         http.batch_update.assert_called_once()
         book, body = http.batch_update.call_args.args
         self.assertEqual(book, SID)
-        request, = body["requests"]
+        (request,) = body["requests"]
         update = request["updateCells"]
-        self.assertEqual(update["range"], dict(sheetId=0, startRowIndex=0, endRowIndex=1,
-                                               startColumnIndex=0, endColumnIndex=1))
+        self.assertEqual(
+            update["range"], dict(sheetId=0, startRowIndex=0, endRowIndex=1, startColumnIndex=0, endColumnIndex=1)
+        )
         self.assertEqual(update["rows"], [{"values": [{"userEnteredValue": {"stringValue": "private-canary"}}]}])
         self.assertEqual(update["fields"], "userEnteredValue")
 
     def test_impact_approval_cannot_override_delete_prohibition(self):
         from test_sheets_contract import grid
+
         proposal = plan(op("remove", axis="ROWS", start=1, count=1))
         proposal.save(Path("draft.json"))
         meta = metadata("COMMENTS_VIEW_MODE_INCLUDED")
@@ -112,11 +123,19 @@ class OnDemandTest(OfflineProject):
         def review(chosen, client, *, session, project):
             reviewed = write.target(client, chosen)
             self.assertTrue(reviewed.ticket.impacts)
+
             def after_approval(approved):
                 session.on_approval(approved)
                 self.store.update(SID, {"delete": ("禁止", 0)})
-            write.apply_once(client, chosen, reviewed, impact_ticket=reviewed.ticket,
-                             on_approval=after_approval, before_send=session.before_send)
+
+            write.apply_once(
+                client,
+                chosen,
+                reviewed,
+                impact_ticket=reviewed.ticket,
+                on_approval=after_approval,
+                before_send=session.before_send,
+            )
 
         with patch.object(write, "review", side_effect=review) as screen:
             code = write.main(["plan", "--changes", "draft.json", "-o", "plan.json", "--send", "--result-format=json"])
@@ -164,11 +183,14 @@ class OnDemandTest(OfflineProject):
 
     def test_detail_request_confirms_once_without_grant(self):
         from spsheet_auto.dashboard_data import attempt_notes
+
         self.store.update(SID, {"structure": ("許可", 0)})
         request = self.request + ["--request-detail", "--reason", "比較文字列の確認"]
         decision = dict(disclosure="full", grant=None)
-        with patch.object(execution, "_choose_structure_disclosure", return_value=decision) as choose, \
-                patch.object(execution.structure, "extract", return_value=("{}", 0)) as fetch:
+        with (
+            patch.object(execution, "_choose_structure_disclosure", return_value=decision) as choose,
+            patch.object(execution.structure, "extract", return_value=("{}", 0)) as fetch,
+        ):
             self.assertEqual(read.main(request), 0)
             self.assertEqual(choose.call_args.args, ("demo", SID))
             self.assertEqual(choose.call_args.kwargs["reason"], request[-1])
@@ -185,8 +207,9 @@ class OnDemandTest(OfflineProject):
             # A plain --reason without --request-detail keeps auto-approval behavior.
             self.assertEqual(read.main(self.request + ["--reason", "通常の確認"]), 0)
             self.assertEqual(fetch.call_args.args[1].disclosure, "limited")
-            automatic, = self.store.db.execute("SELECT attempt_id FROM publication_intents WHERE attempt_id<>?",
-                                                (attempt,)).fetchone()
+            (automatic,) = self.store.db.execute(
+                "SELECT attempt_id FROM publication_intents WHERE attempt_id<>?", (attempt,)
+            ).fetchone()
             self.assertIn("シート名や文字を伏せる（確認なしで取得", attempt_notes(self.store, automatic))
             choose.return_value = None
             self.assertNotEqual(read.main(request), 0)
@@ -199,11 +222,15 @@ class OnDemandTest(OfflineProject):
         self.store.update(SID, {"structure": ("許可", 0)}, auto_disclosure="full")
         request = self.request + ["--request-detail", "--reason", "比較条件の確認"]
         decision = dict(disclosure="limited", grant=None)
+
         def revoke(*args, **kwargs):
             self.store.update(SID, {"structure": ("禁止", 0)})
             return dict(decision, disclosure="full")
-        with patch.object(execution, "_choose_structure_disclosure", return_value=decision) as choose, \
-                patch.object(execution.structure, "extract", return_value=("{}", 0)) as fetch:
+
+        with (
+            patch.object(execution, "_choose_structure_disclosure", return_value=decision) as choose,
+            patch.object(execution.structure, "extract", return_value=("{}", 0)) as fetch,
+        ):
             self.assertEqual(read.main(request), 0)
             self.assertEqual(fetch.call_args.args[1].disclosure, "limited")
             self.assertEqual(self.store.snapshot_policy(SID).auto, "full")
@@ -215,9 +242,11 @@ class OnDemandTest(OfflineProject):
         from spsheet_auto import server
         from spsheet_core import outcome
 
-        request = {"schema": outcome.SCHEMA, "request_ref": "R-" + "1" * 32,
-                   "payload": {"read": "structure",
-                               "args": self.request[2:] + ["--request-detail", "--reason", "比較条件"]}}
+        request = {
+            "schema": outcome.SCHEMA,
+            "request_ref": "R-" + "1" * 32,
+            "payload": {"read": "structure", "args": self.request[2:] + ["--request-detail", "--reason", "比較条件"]},
+        }
         with patch.object(access.time, "time", return_value=1000) as clock:
             self.store.update(SID, {"structure": ("許可", 1010)})
 
@@ -235,9 +264,14 @@ class OnDemandTest(OfflineProject):
             self.reader.assert_not_called()
 
         # Verify --reason also passes through server.dispatch for GAS requests.
-        gas_request = {"schema": outcome.SCHEMA, "request_ref": "R-" + "2" * 32,
-                       "payload": {"read": "gas",
-                                   "args": ["--project", "demo", "--id", SID, "--reason", "通知条件を確認するため"]}}
+        gas_request = {
+            "schema": outcome.SCHEMA,
+            "request_ref": "R-" + "2" * 32,
+            "payload": {
+                "read": "gas",
+                "args": ["--project", "demo", "--id", SID, "--reason", "通知条件を確認するため"],
+            },
+        }
         with patch.object(execution.gas, "review", return_value=None) as gas_review:
             code, _wire = server.dispatch(gas_request)
         gas_review.assert_called_once()
@@ -288,8 +322,7 @@ class OnDemandTest(OfflineProject):
         # real tab names this time only; the stored settings never change either way.
         request = ["request", "cells", "--project", "demo", "--id", SID, "--suggest", "Tab!A1"]
         before = self.store.snapshot_policy(SID)
-        with patch.object(execution, "_review_cells",
-                          return_value={"ok": False, "status": "見送り"}) as review:
+        with patch.object(execution, "_review_cells", return_value={"ok": False, "status": "見送り"}) as review:
             self.assertEqual(read.main(request), 1)
         review.assert_called_once()
         self.assertTrue(review.call_args.kwargs["sheet_name_choice"])
@@ -301,11 +334,13 @@ class OnDemandTest(OfflineProject):
         self.store.update(SID, {"header": ("許可", 0)}, headers=[(0, 1, 1, 2)])
         props = {"title": "Tab", "sheetType": "GRID", "sheetId": 0, "gridProperties": {"rowCount": 1, "columnCount": 3}}
         self.reader.return_value.http_client.fetch_sheet_metadata.return_value = {
-            "spreadsheetId": SID, "sheets": [{"properties": props}]}
-        with patch.object(execution, "_review_cells",
-                          return_value={"ok": False, "status": "見送り"}) as review:
-            self.assertEqual(read.main(
-                ["request", "header", "--project", "demo", "--id", SID, "--suggest", "Tab!C1"]), 1)
+            "spreadsheetId": SID,
+            "sheets": [{"properties": props}],
+        }
+        with patch.object(execution, "_review_cells", return_value={"ok": False, "status": "見送り"}) as review:
+            self.assertEqual(
+                read.main(["request", "header", "--project", "demo", "--id", SID, "--suggest", "Tab!C1"]), 1
+            )
         review.assert_called_once()
         self.assertTrue(review.call_args.kwargs["sheet_name_choice"])
         self.assertEqual(self.store.mode(SID, "header"), "許可")
@@ -317,21 +352,30 @@ class OnDemandTest(OfflineProject):
         request = ["request", "header", "--project", "demo", "--id", SID, "--suggest", "Tab!A1"]
         props = {"title": "Tab", "sheetType": "GRID", "sheetId": 0, "gridProperties": {"rowCount": 1, "columnCount": 2}}
         metadata = {"spreadsheetId": SID, "sheets": [{"properties": props}]}
-        values = {"spreadsheetId": SID, "sheets": [{"properties": props, "data": [{"rowData": [
-            {"values": [{"userEnteredValue": {"stringValue": "synthetic-heading"}}]}]}]}]}
+        values = {
+            "spreadsheetId": SID,
+            "sheets": [
+                {
+                    "properties": props,
+                    "data": [{"rowData": [{"values": [{"userEnteredValue": {"stringValue": "synthetic-heading"}}]}]}],
+                }
+            ],
+        }
         fetch = self.reader.return_value.http_client.fetch_sheet_metadata
         fetch.side_effect = [metadata, values] * 3
         output = self.project / "shared"
         output.mkdir()
         seen = set()
-        for structure, auto, real in ((("許可", 0), "full", True),
-                                      (("許可", 0), "limited", False),
-                                      (("確認", 0), "full", False)):
+        for structure, auto, real in (
+            (("許可", 0), "full", True),
+            (("許可", 0), "limited", False),
+            (("確認", 0), "full", False),
+        ):
             self.store.update(SID, {"structure": structure}, auto_disclosure=auto)
             self.assertEqual(read.main(request), 0)
-            saved, = [p for p in output.glob("*.json") if p.name not in seen]
+            (saved,) = [p for p in output.glob("*.json") if p.name not in seen]
             seen.add(saved.name)
-            cell, = json.loads(saved.read_text(encoding="utf-8"))["cells"]
+            (cell,) = json.loads(saved.read_text(encoding="utf-8"))["cells"]
             self.assertEqual(cell["sheet_id"], 0)
             if real:
                 self.assertEqual(cell["sheet"], "Tab")
@@ -339,18 +383,38 @@ class OnDemandTest(OfflineProject):
                 self.assertNotIn('"Tab"', saved.read_text(encoding="utf-8"))
 
     def test_search_only_request_publishes_only_the_confirmed_cells(self):
-        command = ["request", "cells", "--project", "demo", "--id", SID,
-                   "--search-suggest", "Tab!B2:B10000", "完全一致", "private-canary", "F",
-                   "--result-format=json"]
-        cell = dict(sheet="Tab", cell="F8001", source="input", value_type="string",
-                    value="confirmed", display_value="confirmed")
+        command = [
+            "request",
+            "cells",
+            "--project",
+            "demo",
+            "--id",
+            SID,
+            "--search-suggest",
+            "Tab!B2:B10000",
+            "完全一致",
+            "private-canary",
+            "F",
+            "--result-format=json",
+        ]
+        cell = dict(
+            sheet="Tab", cell="F8001", source="input", value_type="string", value="confirmed", display_value="confirmed"
+        )
         payload = dict(format_version=2, spreadsheet_id=SID, cells=[cell])
         for ok, status in ((False, "declined"), (True, "artifact_released")):
-            with self.subTest(status=status), patch.object(
-                execution, "_review_cells", return_value={
-                    "ok": ok, "status": "見送り", "declined": not ok, "release": (payload, None),
-                },
-            ) as review:
+            with (
+                self.subTest(status=status),
+                patch.object(
+                    execution,
+                    "_review_cells",
+                    return_value={
+                        "ok": ok,
+                        "status": "見送り",
+                        "declined": not ok,
+                        "release": (payload, None),
+                    },
+                ) as review,
+            ):
                 self.assertEqual(read.main(command), 0 if ok else 1)
                 proposal = review.call_args.args[0]
                 self.assertEqual(proposal.ranges, ())
@@ -361,7 +425,7 @@ class OnDemandTest(OfflineProject):
                 self.assertNotIn("denied_cells", result)
                 files = list((self.project / "shared").glob("*.json"))
                 if ok:
-                    saved, = files
+                    (saved,) = files
                     self.assertEqual(json.loads(saved.read_text(encoding="utf-8"))["cells"], [cell])
                 else:
                     self.assertEqual(files, [])
@@ -370,8 +434,17 @@ class OnDemandTest(OfflineProject):
         self.reader.return_value.http_client.fetch_sheet_metadata.return_value = {
             "spreadsheetId": SID,
             "properties": {"title": "合成シート"},
-            "sheets": [{"data": [{}], "properties": {"sheetId": 0, "title": "Tab", "sheetType": "GRID",
-                                       "gridProperties": {"rowCount": 5, "columnCount": 3}}}],
+            "sheets": [
+                {
+                    "data": [{}],
+                    "properties": {
+                        "sheetId": 0,
+                        "title": "Tab",
+                        "sheetType": "GRID",
+                        "gridProperties": {"rowCount": 5, "columnCount": 3},
+                    },
+                }
+            ],
         }
         # A pre-existing interpreter must not capture the request's entry variables.
         other = tk_root()
@@ -384,10 +457,12 @@ class OnDemandTest(OfflineProject):
         def build(root, **kwargs):
             app = original(root, **kwargs)
             close_on_failure(root, errors)
+
             def dismiss():
                 wait_until(root, lambda: bool(app.sheets))
                 observed.append((app.id_entry.get(), app.id_entry.instate(["readonly"]), len(app.sheets)))
                 app.on_close()
+
             root.after(25, dismiss)
             return app
 
@@ -413,9 +488,11 @@ class OnDemandTest(OfflineProject):
         for requested in ("limited", "full"):
             decision = dict(disclosure=requested, grant=None, auto_disclosure=None, title="合成ブック")
             before = self.store.snapshot_policy(SID).auto_preference
-            with self.subTest(requested=requested), \
-                    patch.object(execution, "_choose_structure_disclosure", return_value=decision), \
-                    patch.object(execution.structure, "extract", side_effect=extract) as fetch:
+            with (
+                self.subTest(requested=requested),
+                patch.object(execution, "_choose_structure_disclosure", return_value=decision),
+                patch.object(execution.structure, "extract", side_effect=extract) as fetch,
+            ):
                 self.assertEqual(read.main(self.request), 0)
                 fetch.assert_called_once()
                 self.assertEqual(self.store.snapshot_policy(SID).auto_preference, before)
@@ -424,8 +501,10 @@ class OnDemandTest(OfflineProject):
 
     def test_explicit_future_auto_full_is_effective_on_the_next_read(self):
         decision = dict(disclosure="limited", grant=("許可", 0), auto_disclosure="full", title="")
-        with patch.object(execution, "_choose_structure_disclosure", return_value=decision), \
-                patch.object(execution.structure, "extract", return_value=("{}", 0)):
+        with (
+            patch.object(execution, "_choose_structure_disclosure", return_value=decision),
+            patch.object(execution.structure, "extract", return_value=("{}", 0)),
+        ):
             self.assertEqual(read.main(self.request), 0)
         self.assertEqual(self.store.mode(SID, "structure"), "許可")
         effective = self.store.auto_disclosure(SID)
@@ -436,11 +515,15 @@ class OnDemandTest(OfflineProject):
             self.assertEqual(fetch.call_args.args[1].disclosure, effective)
 
     def test_rejected_structure_read_blocks_the_ai_until_released(self):
-        with patch.object(execution, "_choose_structure_disclosure", return_value={"rejected": True}), \
-                patch.object(execution.structure, "extract") as fetch:
+        with (
+            patch.object(execution, "_choose_structure_disclosure", return_value={"rejected": True}),
+            patch.object(execution.structure, "extract") as fetch,
+        ):
             self.assertNotEqual(read.main(self.request), 0)
-        with patch.object(execution, "_choose_structure_disclosure") as dialog, \
-                patch.object(execution.structure, "extract") as again:
+        with (
+            patch.object(execution, "_choose_structure_disclosure") as dialog,
+            patch.object(execution.structure, "extract") as again,
+        ):
             self.assertNotEqual(read.main(self.request), 0)
             dialog.assert_not_called()  # Stopped at admission: the person is not asked again.
         fetch.assert_not_called()
@@ -450,7 +533,9 @@ class OnDemandTest(OfflineProject):
     def test_structure_dialog_separates_this_read_and_future_grant(self):
         import tkinter as tk
         from tkinter import ttk
+
         from spsheet_core import permissions as perm
+
         tk_root().destroy()
 
         for name, kwargs, grant_auto in (
@@ -460,6 +545,7 @@ class OnDemandTest(OfflineProject):
             ("detail", dict(allow_manage=False, reason="あ" * 200, detail_requested=True), None),
         ):
             with self.subTest(name=name):
+
                 def drive(root):
                     root.update()
                     radios = {w.cget("value"): w for w in widgets(root) if isinstance(w, ttk.Radiobutton)}
@@ -470,12 +556,12 @@ class OnDemandTest(OfflineProject):
                         # A one-time detail request offers no future setting, and the
                         # whole reason is available however long it is.
                         self.assertNotIn("allow", radios)
-                        reason, = [w for w in widgets(root) if isinstance(w, tk.Text)]
+                        (reason,) = [w for w in widgets(root) if isinstance(w, tk.Text)]
                         self.assertEqual(reason.get("1.0", "end-1c"), "あ" * 200)
                     else:
                         self.assertIn("allow", radios)
                         if name == "reason":
-                            reason, = [w for w in widgets(root) if isinstance(w, tk.Text)]
+                            (reason,) = [w for w in widgets(root) if isinstance(w, tk.Text)]
                             self.assertEqual(reason.get("1.0", "end-1c"), STRUCTURE_REASON)
                         else:
                             self.assertFalse([w for w in widgets(root) if isinstance(w, tk.Text)])
@@ -488,14 +574,19 @@ class OnDemandTest(OfflineProject):
                         root.update()
                     if name == "reason" and os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
                         from tk_screenshot import capture_tk_window
+
                         radios["limited"].invoke()
                         root.title("spsheet-test-structure-review")
                         capture_tk_window(root, "structure-review.png")
                         radios["full"].invoke()
                     find_named(root, "execute").invoke()
 
-                decision = run_with_driver(drive, lambda: execution._choose_structure_disclosure(
-                    "demo", SID, title="合成台帳", auto_fetch_title=False, **kwargs))
+                decision = run_with_driver(
+                    drive,
+                    lambda: execution._choose_structure_disclosure(
+                        "demo", SID, title="合成台帳", auto_fetch_title=False, **kwargs
+                    ),
+                )
                 self.assertEqual(decision["disclosure"], "full")
                 if grant_auto:
                     self.assertEqual(decision["grant"][0], "許可")
@@ -506,7 +597,9 @@ class OnDemandTest(OfflineProject):
 
     def test_declining_the_structure_dialog_with_input_asks_once_and_returns_nothing(self):
         from tkinter import ttk
+
         from tk_support import find_named
+
         tk_root().destroy()
 
         def drive(root):
@@ -517,9 +610,18 @@ class OnDemandTest(OfflineProject):
                 find_named(root, "decline").invoke()
                 confirm.assert_called_once()
 
-        decision = run_with_driver(drive, lambda: execution._choose_structure_disclosure(
-            "demo", SID, title="合成台帳", auto_fetch_title=False, allow_manage=True,
-            reason=STRUCTURE_REASON, detail_requested=True))
+        decision = run_with_driver(
+            drive,
+            lambda: execution._choose_structure_disclosure(
+                "demo",
+                SID,
+                title="合成台帳",
+                auto_fetch_title=False,
+                allow_manage=True,
+                reason=STRUCTURE_REASON,
+                detail_requested=True,
+            ),
+        )
         self.assertIsNone(decision)
 
     def test_concurrent_policy_change_aborts_a_confirmed_full_read(self):
@@ -529,16 +631,20 @@ class OnDemandTest(OfflineProject):
             self.store.update(SID, {}, auto_disclosure="limited")
             return {"disclosure": "full", "grant": None, "auto_disclosure": None, "title": ""}
 
-        with patch.object(execution, "_choose_structure_disclosure", side_effect=downgrade_during_confirm), \
-                patch.object(execution.structure, "extract", return_value=("{}", 0)) as extract:
+        with (
+            patch.object(execution, "_choose_structure_disclosure", side_effect=downgrade_during_confirm),
+            patch.object(execution.structure, "extract", return_value=("{}", 0)) as extract,
+        ):
             self.assertEqual(read.main(self.request), 1)
         extract.assert_not_called()
         self.assertEqual(list((self.project / "data").iterdir()), [])
 
     def test_deferred_auto_grant_is_not_saved_when_structure_fetch_fails(self):
         decision = dict(disclosure="limited", grant=("許可", 0), auto_disclosure="full", title="")
-        with patch.object(execution, "_choose_structure_disclosure", return_value=decision), \
-                patch.object(execution.structure, "extract", side_effect=RuntimeError("synthetic-api-error")):
+        with (
+            patch.object(execution, "_choose_structure_disclosure", return_value=decision),
+            patch.object(execution.structure, "extract", side_effect=RuntimeError("synthetic-api-error")),
+        ):
             self.assertEqual(read.main(self.request), 1)
         self.assertEqual(self.store.mode(SID, "structure"), "確認")
         self.assertEqual(self.store.auto_disclosure(SID), "limited")
@@ -546,10 +652,12 @@ class OnDemandTest(OfflineProject):
 
     def test_log_failure_after_save_withholds_success(self):
         self.store.update(SID, {"structure": ("許可", 0)})
-        with patch.object(execution.structure, "extract", return_value=("{}", 0)), \
-                patch.object(access.Store, "log", side_effect=sqlite3.OperationalError("private-detail")):
+        with (
+            patch.object(execution.structure, "extract", return_value=("{}", 0)),
+            patch.object(access.Store, "log", side_effect=sqlite3.OperationalError("private-detail")),
+        ):
             self.assertEqual(read.main(self.request), 3)
-        saved, = (self.project / "data").iterdir()
+        (saved,) = (self.project / "data").iterdir()
         self.assertNotIn(saved.name, self.out.getvalue())
         self.assertNotIn("private-detail", self.err.getvalue())
 
@@ -558,10 +666,17 @@ class OnDemandTest(OfflineProject):
         request = ["request", "header", "--project", "demo", "--id", SID, "--suggest", "Tab!A1"]
         props = {"title": "Tab", "sheetType": "GRID", "sheetId": 0, "gridProperties": {"rowCount": 1, "columnCount": 2}}
         metadata = {"spreadsheetId": SID, "sheets": [{"properties": props}]}
-        values = {"spreadsheetId": SID, "sheets": [{"properties": props, "data": [{"rowData": [
-            {"values": [{"userEnteredValue": {"stringValue": "synthetic-heading"}}]}]}]}]}
+        values = {
+            "spreadsheetId": SID,
+            "sheets": [
+                {
+                    "properties": props,
+                    "data": [{"rowData": [{"values": [{"userEnteredValue": {"stringValue": "synthetic-heading"}}]}]}],
+                }
+            ],
+        }
         fetch = self.reader.return_value.http_client.fetch_sheet_metadata
-        output = (self.project / "shared")
+        output = self.project / "shared"
         output.mkdir()
         with patch.object(execution, "_review_cells", return_value={"ok": False, "status": "見送り"}) as confirm:
             fetch.return_value = metadata
@@ -584,7 +699,7 @@ class OnDemandTest(OfflineProject):
             self.store.update(SID, {}, headers=[(0, 1, 1, 2)])
             fetch.side_effect = [metadata, values]
             self.assertEqual(read.main(request), 0)
-            saved, = output.iterdir()
+            (saved,) = output.iterdir()
             self.assertIn("synthetic-heading", saved.read_text(encoding="utf-8"))
             self.assertIn(saved.name, self.out.getvalue())
             self.assertNotIn("synthetic-heading", self.out.getvalue() + self.err.getvalue())
@@ -594,24 +709,69 @@ class OnDemandTest(OfflineProject):
         self.store.update(SID, {"header": ("許可", 0)}, headers=[(0, 1, 1, 3)])
         props = {"title": "Tab", "sheetType": "GRID", "sheetId": 0, "gridProperties": {"rowCount": 1, "columnCount": 3}}
         metadata = {"spreadsheetId": SID, "sheets": [{"properties": props}]}
-        ab = {"spreadsheetId": SID, "sheets": [{"properties": props, "data": [{"rowData": [{"values": [
-            {"userEnteredValue": {"stringValue": "h1"}},
-            {"userEnteredValue": {"stringValue": "h2"}},
-        ]}]}]}]}
-        bc = {"spreadsheetId": SID, "sheets": [{"properties": props, "data": [{"startColumn": 1, "rowData": [{"values": [
-            {"userEnteredValue": {"stringValue": "h2"}},
-            {"userEnteredValue": {"stringValue": "h3"}},
-        ]}]}]}]}
+        ab = {
+            "spreadsheetId": SID,
+            "sheets": [
+                {
+                    "properties": props,
+                    "data": [
+                        {
+                            "rowData": [
+                                {
+                                    "values": [
+                                        {"userEnteredValue": {"stringValue": "h1"}},
+                                        {"userEnteredValue": {"stringValue": "h2"}},
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                }
+            ],
+        }
+        bc = {
+            "spreadsheetId": SID,
+            "sheets": [
+                {
+                    "properties": props,
+                    "data": [
+                        {
+                            "startColumn": 1,
+                            "rowData": [
+                                {
+                                    "values": [
+                                        {"userEnteredValue": {"stringValue": "h2"}},
+                                        {"userEnteredValue": {"stringValue": "h3"}},
+                                    ]
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
         fetch = self.reader.return_value.http_client.fetch_sheet_metadata
         fetch.side_effect = [metadata, ab, bc]
-        output = (self.project / "shared")
+        output = self.project / "shared"
         output.mkdir()
         with patch.object(access.Store, "headers", autospec=True, side_effect=access.Store.headers) as headers:
-            code = read.main(["request", "header", "--project", "demo", "--id", SID,
-                              "--suggest", "Tab!A1:B1", "--suggest", "Tab!B1:C1"])
+            code = read.main(
+                [
+                    "request",
+                    "header",
+                    "--project",
+                    "demo",
+                    "--id",
+                    SID,
+                    "--suggest",
+                    "Tab!A1:B1",
+                    "--suggest",
+                    "Tab!B1:C1",
+                ]
+            )
         # Policy snapshot, initial check, one per fetch, final check.
         self.assertEqual(headers.call_count, 5)
         self.assertEqual(code, 0)
-        saved, = output.iterdir()
+        (saved,) = output.iterdir()
         data = json.loads(saved.read_text(encoding="utf-8"))
         self.assertEqual([c["cell"] for c in data["cells"]], ["A1", "B1", "C1"])

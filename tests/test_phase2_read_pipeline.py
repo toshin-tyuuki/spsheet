@@ -1,8 +1,9 @@
 """Acceptance for the shared GUI worker without a display or Google connection."""
+
 import threading
 import time
-from types import SimpleNamespace
 import unittest
+from types import SimpleNamespace
 
 from spsheet_core.review_style import ThreadWorker
 

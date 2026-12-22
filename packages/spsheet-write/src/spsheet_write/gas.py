@@ -16,21 +16,23 @@ produced, and refuses whatever it cannot place exactly:
 The person sees the originals before and after, chooses the edits, and receives a private candidate.
 Nothing here changes the originals or contacts Google.
 """
-from bisect import bisect_left, bisect_right
-from collections import Counter
-from dataclasses import dataclass, replace
+
 import difflib
 import hashlib
 import json
 import os
-from operator import itemgetter
 import re
 import secrets
 import shutil
 import sqlite3
+from bisect import bisect_left, bisect_right
+from collections import Counter
+from dataclasses import dataclass, replace
+from operator import itemgetter
 
 from spsheet_core import access, outcome, projects, receiver
-from spsheet_get import cell_exports, gas as share, gas_records, gas_redact, redact
+from spsheet_get import cell_exports, gas_records, gas_redact, redact
+from spsheet_get import gas as share
 
 from .changes import LIMIT, ReviewError, check, show
 from .plan import label
@@ -42,16 +44,19 @@ STANDALONE = share.STANDALONE
 MARKER = re.compile(r"〈[^〉\n]{0,80}〉|<spreadsheet-[0-9a-f]{6,}>|(?:シート|名前付き範囲)_[0-9a-f]{12,}")
 TOKENS = re.compile(MARKER.pattern + r"|\w+|\s+|[^\w\s]")
 UNSAFE = re.compile(r"[\\'\"`\n\r  ]|\$\{")
-REVEALS = ("この候補を後で共有すると，伏せていた値やその伏せ方がAIに見える形で変わります．"
-           "選択を見直すか，原本を直接編集してください．")
+REVEALS = (
+    "この候補を後で共有すると，伏せていた値やその伏せ方がAIに見える形で変わります．"
+    "選択を見直すか，原本を直接編集してください．"
+)
 
 
 def _checked_manifest(plan, raw, *, bind=False):
     digest = hashlib.sha256(raw).hexdigest()
     # Only a fresh draft can acquire a base. Never silently rebase a saved plan.
     if digest != plan.manifest and not (bind and not plan.manifest):
-        raise ReviewError("変更案と現在共有しているGASが異なります．照合後に変更案を作り直してください．",
-                          reason="gas_plan_stale")
+        raise ReviewError(
+            "変更案と現在共有しているGASが異なります．照合後に変更案を作り直してください．", reason="gas_plan_stale"
+        )
     return digest
 
 
@@ -82,31 +87,37 @@ def _candidate_digest(files):
 
 
 def _candidate_tree_digest(folder):
-    files = sorted((path.relative_to(folder).as_posix(), path)
-                   for path in folder.rglob("*") if path.is_file())
+    files = sorted((path.relative_to(folder).as_posix(), path) for path in folder.rglob("*") if path.is_file())
     return _candidate_digest((name, path.read_bytes()) for name, path in files)
 
 
 @dataclass
 class GasPlan:
-    gas: str            # the shared folder under sources/: its label or the standalone folder
+    gas: str  # the shared folder under sources/: its label or the standalone folder
     purpose: str
-    edits: list         # {"file", "old", "new"} replaces old; {"file", "new"} adds a file
+    edits: list  # {"file", "old", "new"} replaces old; {"file", "new"} adds a file
     manifest: str = ""  # SHA-256 of the shared manifest.json the edits were written against
 
     def __post_init__(self):
-        check(share.is_standalone(self.gas) or redact.is_book_folder_name(self.gas),
-              "gas には共有先フォルダ名（sources/ の下の spreadsheet-…，独立型スクリプト，独立型スクリプト-名前）を指定してください．")
+        check(
+            share.is_standalone(self.gas) or redact.is_book_folder_name(self.gas),
+            "gas には共有先フォルダ名（sources/ の下の spreadsheet-…，独立型スクリプト，独立型スクリプト-名前）を指定してください．",
+        )
         check(label(self.purpose, 300), "purpose に目的を300文字以内で指定してください．")
         check(isinstance(self.manifest, str) and re.fullmatch(r"(?:[0-9a-f]{64})?", self.manifest))
-        check(isinstance(self.edits, list) and 0 < len(self.edits) <= MAX_EDITS,
-              f"edits に1～{MAX_EDITS}件の変更を指定してください．")
+        check(
+            isinstance(self.edits, list) and 0 < len(self.edits) <= MAX_EDITS,
+            f"edits に1～{MAX_EDITS}件の変更を指定してください．",
+        )
         self.edits = [dict(edit) if isinstance(edit, dict) else edit for edit in self.edits]
         added = set()
         for number, edit in enumerate(self.edits, 1):
-            check(isinstance(edit, dict) and set(edit) in ({"file", "old", "new"}, {"file", "new"})
-                  and all(isinstance(v, str) for v in edit.values()),
-                  f"変更 {number}：file・old・new（新規ファイルは file・new）を文字列で指定してください．")
+            check(
+                isinstance(edit, dict)
+                and set(edit) in ({"file", "old", "new"}, {"file", "new"})
+                and all(isinstance(v, str) for v in edit.values()),
+                f"変更 {number}：file・old・new（新規ファイルは file・new）を文字列で指定してください．",
+            )
             for field in ("old", "new"):
                 if field in edit:
                     edit[field] = edit[field].replace("\r\n", "\n")
@@ -116,15 +127,22 @@ class GasPlan:
                 parts = [projects.component(part) for part in name.split("/")]
             except ValueError:
                 parts = []
-            check(parts and len(parts) <= share.MAX_DEPTH and name != share.MANIFEST,
-                  f"変更 {number}：ファイル名を確認してください．")
+            check(
+                parts and len(parts) <= share.MAX_DEPTH and name != share.MANIFEST,
+                f"変更 {number}：ファイル名を確認してください．",
+            )
             if "old" in edit:
-                check(name.endswith(EDITABLE), f"変更 {number}：既存のファイルで変更できるのは .gs と .js だけです．"
-                      "HTMLとappsscript.jsonは人が直接編集してください．")
+                check(
+                    name.endswith(EDITABLE),
+                    f"変更 {number}：既存のファイルで変更できるのは .gs と .js だけです．"
+                    "HTMLとappsscript.jsonは人が直接編集してください．",
+                )
                 check(edit["old"] and edit["old"] != edit["new"], f"変更 {number}：old と new を確認してください．")
             else:
-                check(name.endswith(ADDABLE) and name not in added and edit["new"].strip(),
-                      f"変更 {number}：追加できるのは内容のある .gs・.js・.html を各1件です．")
+                check(
+                    name.endswith(ADDABLE) and name not in added and edit["new"].strip(),
+                    f"変更 {number}：追加できるのは内容のある .gs・.js・.html を各1件です．",
+                )
                 added.add(name)
         share.validate_relative_names([edit["file"] for edit in self.edits])
 
@@ -161,20 +179,33 @@ def locate(plan, texts, names):
         name = edit["file"]
         if "old" in edit:
             text = texts.get(name)
-            check(text is not None, f"変更 {number}：{name} は共有されていないため変更できません．", "gas_patch_mismatch")
+            check(
+                text is not None, f"変更 {number}：{name} は共有されていないため変更できません．", "gas_patch_mismatch"
+            )
             start = text.find(edit["old"])
-            check(start >= 0 and text.find(edit["old"], start + 1) < 0,
-                  f"変更 {number}：old が {name} の中で一度だけ現れる文字列になっていません．前後の行を含めてください．", "gas_patch_mismatch")
+            check(
+                start >= 0 and text.find(edit["old"], start + 1) < 0,
+                f"変更 {number}：old が {name} の中で一度だけ現れる文字列になっていません．前後の行を含めてください．",
+                "gas_patch_mismatch",
+            )
             end = start + len(edit["old"])
-            check(all(end <= s or e <= start for s, e in spans.get(name, ())),
-                  f"変更 {number}：同じ箇所を変更する別の変更と重なっています．")
+            check(
+                all(end <= s or e <= start for s, e in spans.get(name, ())),
+                f"変更 {number}：同じ箇所を変更する別の変更と重なっています．",
+            )
             spans.setdefault(name, []).append((start, end))
         else:
-            check(name not in texts and name not in spans and not any(n.startswith(name + "/") for n in texts),
-                  f"変更 {number}：{name} は既にあります．", "gas_patch_mismatch")
+            check(
+                name not in texts and name not in spans and not any(n.startswith(name + "/") for n in texts),
+                f"変更 {number}：{name} は既にあります．",
+                "gas_patch_mismatch",
+            )
             # A file the person did not share must not be confirmed by name to the AI.
-            check(name not in names and not any(n.startswith(name + "/") for n in names),
-                  f"変更 {number}：このファイル名では追加できません．", "gas_patch_mismatch")
+            check(
+                name not in names and not any(n.startswith(name + "/") for n in names),
+                f"変更 {number}：このファイル名では追加できません．",
+                "gas_patch_mismatch",
+            )
             start = end = 0
         located.append((name, start, end, edit["new"]))
     return located
@@ -184,8 +215,11 @@ def with_base(project_root, plan):
     """Check a draft against the current shared copy and record which release it is written against."""
     if receiver.enabled():
         if not plan.manifest:
-            raise ReviewError("受信プロセスを使ってGASの変更案を作成するには，--verify で得た public_artifact_ref.sha256 "
-                              "を下書きの manifest に指定してください．", reason="write_arguments_invalid")
+            raise ReviewError(
+                "受信プロセスを使ってGASの変更案を作成するには，--verify で得た public_artifact_ref.sha256 "
+                "を下書きの manifest に指定してください．",
+                reason="write_arguments_invalid",
+            )
         # Only the receiver can resolve the active release and verify its receipt.
         return plan
     try:
@@ -195,7 +229,7 @@ def with_base(project_root, plan):
         raise ReviewError("再共有せず，管理者にGASの共有履歴の照合を依頼してください．", reason=exc.reason) from None
     except sqlite3.Error:
         raise ReviewError("GASの共有記録を読み出せません．管理者に確認してください．", reason="history_db") from None
-    except (OSError, ValueError, KeyError, TypeError):
+    except OSError, ValueError, KeyError, TypeError:
         raise ReviewError("gas のフォルダ名と共有記録を確認してください．", reason="gas_release_mismatch") from None
     digest = _checked_manifest(plan, raw, bind=True)
     locate(plan, texts, set(texts))
@@ -203,6 +237,7 @@ def with_base(project_root, plan):
 
 
 # --- executor ----------------------------------------------------------------------------------
+
 
 class Script:
     """One original script and its shared form, with the boundaries of every token in both."""
@@ -230,11 +265,11 @@ class Edit:
     number: int
     file: str
     added: bool
-    hunks: list            # (original start, original end, order key, original text, [(start, end, label)] restored)
-    substitutions: list    # (label, original value)
+    hunks: list  # (original start, original end, order key, original text, [(start, end, label)] restored)
+    substitutions: list  # (label, original value)
     problem: str | None = None  # shown to the person only: whether a label can be restored depends on its value
-    hidden_removed: int = 0     # hidden tokens the edit deletes, of which...
-    secrets_removed: int = 0    # ...credentials
+    hidden_removed: int = 0  # hidden tokens the edit deletes, of which...
+    secrets_removed: int = 0  # ...credentials
 
 
 @dataclass(frozen=True)
@@ -280,11 +315,12 @@ class Change:
             # creation belong to sharing, never to a candidate proposal (B2).
             try:
                 sid = share.spreadsheet_of(project_root, plan.gas, pseudonyms)
-                folder = share.existing_folder(project_root, sid,
-                                               standalone=plan.gas if not sid else STANDALONE)
+                folder = share.existing_folder(project_root, sid, standalone=plan.gas if not sid else STANDALONE)
                 source_id = gas_records.gas_source_id(project_root, sid, folder, register=False)
-            except (OSError, ValueError):
-                raise ReviewError("共有元と gas のフォルダ名を確認してください．", reason="gas_source_changed") from None
+            except OSError, ValueError:
+                raise ReviewError(
+                    "共有元と gas のフォルダ名を確認してください．", reason="gas_source_changed"
+                ) from None
             source = (sid, folder, source_id)
         self.sid, self.folder, self.source_id = source
         self.title = share.metadata(self.folder).get("title", "") if self.sid else plan.gas
@@ -317,8 +353,10 @@ class Change:
         for name, start, end, new in sorted(located, key=lambda item: item[1], reverse=True):
             proposed[name] = proposed.get(name, "")[:start] + new + proposed.get(name, "")[end:]
         for name in {item[0] for item in located}:
-            check(not name.endswith(EDITABLE) or not gas_redact.parse(proposed[name])[0].root_node.has_error,
-                  f"変更後の {name} を解析できません．構文を確認してください．")
+            check(
+                not name.endswith(EDITABLE) or not gas_redact.parse(proposed[name])[0].root_node.has_error,
+                f"変更後の {name} を解析できません．構文を確認してください．",
+            )
         self.edits, scripts = [], {}
         for number, (name, start, end, new) in enumerate(located, 1):
             if start == end == 0 and name not in self.shared:
@@ -333,21 +371,32 @@ class Change:
     def current(self):
         """(manifest, original texts, original bytes) after checking the release record and the originals."""
         try:
-            shared, raw, _ = share.verified_contents(self.project, self.sid, self.pseudonyms, store=self.store,
-                                                     standalone=self.plan.gas if not self.sid else STANDALONE)
+            shared, raw, _ = share.verified_contents(
+                self.project,
+                self.sid,
+                self.pseudonyms,
+                store=self.store,
+                standalone=self.plan.gas if not self.sid else STANDALONE,
+            )
             recorded, self.recorded_books = gas_records.gas_originals_and_books(shared)
         except share.VerifyFailed as exc:
-            raise ReviewError("再共有せず，管理者にGASの共有履歴の照合を依頼してください．", reason=exc.reason) from None
-        except (OSError, ValueError):
-            raise ReviewError("共有記録と照合できません．管理者に確認してください．", reason="gas_release_mismatch") from None
+            raise ReviewError(
+                "再共有せず，管理者にGASの共有履歴の照合を依頼してください．", reason=exc.reason
+            ) from None
+        except OSError, ValueError:
+            raise ReviewError(
+                "共有記録と照合できません．管理者に確認してください．", reason="gas_release_mismatch"
+            ) from None
         _checked_manifest(self.plan, raw)
         files, self.skipped, originals = share.read_sources(self.folder)
         if recorded is None:
-            raise ReviewError("共有時の原本の記録がありません．人が内容を確認して再共有してください．",
-                              reason="gas_redaction_changed")
+            raise ReviewError(
+                "共有時の原本の記録がありません．人が内容を確認して再共有してください．", reason="gas_redaction_changed"
+            )
         if recorded != share.digests(originals):
-            raise ReviewError("共有後に原本が変更されました．人が配置先と原本を確認してください．",
-                              reason="gas_source_changed")
+            raise ReviewError(
+                "共有後に原本が変更されました．人が配置先と原本を確認してください．", reason="gas_source_changed"
+            )
         return json.loads(raw), files, originals
 
     def _reproduce(self, manifest, files, books):
@@ -358,16 +407,22 @@ class Change:
         when this reproduction actually shows it -- first in __init__, which
         fixes the baseline -- and never by membership alone.
         """
-        context = gas_redact.Context(self.pseudonyms, manifest["disclosure"], self.sid, books,
-                                     revisions=getattr(self, "book_revisions", None))
+        context = gas_redact.Context(
+            self.pseudonyms, manifest["disclosure"], self.sid, books, revisions=getattr(self, "book_revisions", None)
+        )
         results = {r.name: r for r in gas_redact.process(files, context)}
         expected = {f["name"]: f.get("sha256") for f in manifest["files"]}
-        found = {name: hashlib.sha256(results[name].text.encode()).hexdigest()
-                 for name in expected if name in results and results[name].text is not None}
+        found = {
+            name: hashlib.sha256(results[name].text.encode()).hexdigest()
+            for name in expected
+            if name in results and results[name].text is not None
+        }
         if found != expected:
-            raise ReviewError("共有時の伏せた結果を再現できません．原本が変わったか，構造を再取得して"
-                              "仮名が変わった場合があります．最新の共有から案を作り直してください．",
-                              reason="gas_redaction_changed")
+            raise ReviewError(
+                "共有時の伏せた結果を再現できません．原本が変わったか，構造を再取得して"
+                "仮名が変わった場合があります．最新の共有から案を作り直してください．",
+                reason="gas_redaction_changed",
+            )
         return results
 
     def _book_revisions_changed(self):
@@ -397,8 +452,9 @@ class Change:
             raise ReviewError("共有時に開示した参照先が変わりました．", reason="gas_redaction_changed")
         self._reproduce(manifest, files, recorded)
         if self._book_revisions_changed():
-            raise ReviewError("参照先の設定が確認中に変更されました．候補を出力しません．",
-                              reason="gas_redaction_changed")
+            raise ReviewError(
+                "参照先の設定が確認中に変更されました．候補を出力しません．", reason="gas_redaction_changed"
+            )
         return manifest, files
 
     def _restore(self, edit, text, aliases):
@@ -418,7 +474,7 @@ class Change:
                 value = label
             else:
                 edit.substitutions.append((label, value))
-            out.append(text[pos:match.start()])
+            out.append(text[pos : match.start()])
             start = match.start() + shift
             shift += len(value) - len(label)
             spans.append((start, start + len(value), label))
@@ -439,12 +495,14 @@ class Change:
             if tag == "equal":
                 continue
             first, last = script.position(offsets[i1]), script.position(offsets[i2])
-            check(first is not None and last is not None,
-                  f"変更 {number}：{name} の伏せ字・仮名の一部だけを変更しています．伏せた値はまとめて残すか置き換えてください．")
+            check(
+                first is not None and last is not None,
+                f"変更 {number}：{name} の伏せ字・仮名の一部だけを変更しています．伏せた値はまとめて残すか置き換えてください．",
+            )
             for i in range(bisect_left(script.orig, first), bisect_left(script.orig, last)):
                 if not script.verbatim[i] and script.orig[i + 1] <= last:
                     edit.hidden_removed += 1
-                    edit.secrets_removed += gas_redact.SECRET in script.text[script.out[i]:script.out[i + 1]]
+                    edit.secrets_removed += gas_redact.SECRET in script.text[script.out[i] : script.out[i + 1]]
             edit.hunks.append((first, last, (offsets[i1], start), *self._restore(edit, "".join(after[j1:j2]), aliases)))
         return edit
 
@@ -457,7 +515,9 @@ class Change:
         for first, last, _, value, restored in sorted(hunks, key=lambda h: h[:3]):
             out += [text[pos:first], value]
             size += first - pos
-            spans.append((size, size + len(value), first, last, [(size + s, size + e, label) for s, e, label in restored]))
+            spans.append(
+                (size, size + len(value), first, last, [(size + s, size + e, label) for s, e, label in restored])
+            )
             size += len(value)
             pos = last
         out.append(text[pos:])
@@ -487,7 +547,7 @@ class Change:
                 start, end, first, last, _ = spans[cursor]
                 shift += (end - start) - (last - first)
                 cursor += 1
-            touched = spans[cursor:bisect_left(spans, b, lo=cursor, key=itemgetter(0))]
+            touched = spans[cursor : bisect_left(spans, b, lo=cursor, key=itemgetter(0))]
             if not touched:
                 old = before.get(a - shift)
                 if old is None or old[0] != original or (old[0] != old[1] and old[1] != shown):
@@ -503,7 +563,7 @@ class Change:
                 return False
             expected = original
             for start, end, label in sorted(restored, reverse=True):
-                expected = expected[:start - a] + label + expected[end - a:]
+                expected = expected[: start - a] + label + expected[end - a :]
             if shown != expected:
                 return False
         return True
@@ -516,8 +576,10 @@ class Change:
         """
         by_file = {}
         self.composed = None
-        check(selected and all(type(n) is int and 1 <= n <= len(self.edits) for n in selected),
-              "候補に含める変更を確認してください．")
+        check(
+            selected and all(type(n) is int and 1 <= n <= len(self.edits) for n in selected),
+            "候補に含める変更を確認してください．",
+        )
         selection = tuple(sorted(number - 1 for number in selected))
         for edit in self.edits:
             if edit.number in selected:
@@ -526,8 +588,13 @@ class Change:
         texts, layout = dict(self.files), {}
         for name, hunks in by_file.items():
             texts[name], layout[name] = self._apply(texts.get(name, ""), hunks)
-        context = gas_redact.Context(self.pseudonyms, self.disclosure, self.sid, self.reproduction_books,
-                                     revisions=getattr(self, "book_revisions", None))
+        context = gas_redact.Context(
+            self.pseudonyms,
+            self.disclosure,
+            self.sid,
+            self.reproduction_books,
+            revisions=getattr(self, "book_revisions", None),
+        )
         results = gas_redact.process(texts, context)
         for result in results:
             if result.name not in by_file:
@@ -536,7 +603,9 @@ class Change:
                     check(result.text == self.shared[result.name], REVEALS)
                 continue
             if result.text is None:
-                raise ReviewError(f"変更後の {result.name} を解析できません．選択を見直してください．", reason="request_invalid")
+                raise ReviewError(
+                    f"変更後の {result.name} を解析できません．選択を見直してください．", reason="request_invalid"
+                )
             if result.pieces is None:  # a new HTML file: no token map, so its text must be the AI's own
                 check(not any(s[4] for s in layout[result.name]), REVEALS)
             else:
@@ -564,8 +633,10 @@ class Change:
 
     def candidate_artifact(self, changed, candidate_id):
         """Return the exact candidate tree bytes and a stable digest before any output is created."""
-        check(changed is self.composed and changed.manifest == self.plan.manifest,
-              "候補が変わりました．最終差分を確認し直してください．")
+        check(
+            changed is self.composed and changed.manifest == self.plan.manifest,
+            "候補が変わりました．最終差分を確認し直してください．",
+        )
         data = dict(changed.files)
         manifest = {
             "format": "spsheet-gas-candidate-v1",
@@ -594,10 +665,11 @@ class Change:
             data, artifact_digest = self.candidate_artifact(changed, candidate_id)
         else:
             data, artifact_digest = artifact
-            check(changed is self.composed and changed.manifest == self.plan.manifest,
-                  "候補が変わりました．最終差分を確認し直してください．")
-        check(expected_digest == artifact_digest,
-              "承認済み候補の内容が変わりました．")
+            check(
+                changed is self.composed and changed.manifest == self.plan.manifest,
+                "候補が変わりました．最終差分を確認し直してください．",
+            )
+        check(expected_digest == artifact_digest, "承認済み候補の内容が変わりました．")
         home = projects.direct(access.home())
         sources = projects.direct(home / "sources")
         private = projects.direct(share.private_root(self.project, create=False))
@@ -619,15 +691,16 @@ class Change:
         try:
             for name, body in data.items():
                 share.write_private(stage, name, body)
-            if not share.verify_release_acl((*parents, private, root, stage, *stage.rglob("*")),
-                                            read_only_parents=parents):
+            if not share.verify_release_acl(
+                (*parents, private, root, stage, *stage.rglob("*")), read_only_parents=parents
+            ):
                 raise ReviewError("候補のファイル権限を安全に確認できません．", reason="gas_candidate_acl")
             # Verify again after staging, not twice before writing. The DB
             # fence serializes local policy changes, not external editors.
             self.recheck_reproduction()
             try:
                 current_source = gas_records.gas_source_id(self.project, self.sid, self.folder, register=False)
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 current_source = None
             if current_source != self.source_id:
                 raise ReviewError("原本の登録が変更されました．", reason="gas_source_changed")
@@ -638,8 +711,9 @@ class Change:
                 # Last check inside the fence, immediately before the rename: a referenced
                 # book whose setting changed since confirmation started stops the output.
                 if self._book_revisions_changed():
-                    raise ReviewError("参照先の設定が変更されたため候補を出力しません．",
-                                      reason="gas_redaction_changed")
+                    raise ReviewError(
+                        "参照先の設定が変更されたため候補を出力しません．", reason="gas_redaction_changed"
+                    )
                 os.rename(stage, final)
                 on_placed()
         except BaseException:
@@ -647,9 +721,10 @@ class Change:
             raise
         # A failure after rename is a possibly completed output. Keep it and leave the
         # durable intent unresolved for reconciliation; never retry into a second candidate.
-        if (not share.verify_release_acl((*parents, private, root, final, *final.rglob("*")),
-                                         read_only_parents=parents)
-                or _candidate_tree_digest(final) != artifact_digest):
+        if (
+            not share.verify_release_acl((*parents, private, root, final, *final.rglob("*")), read_only_parents=parents)
+            or _candidate_tree_digest(final) != artifact_digest
+        ):
             raise RuntimeError("候補は配置されましたが，内容または権限を照合できません．")
         return candidate_id
 
@@ -659,18 +734,17 @@ def _check_gas_vetoes(store, book, edits, zero_based_selection):
     selected = {number + 1 for number in zero_based_selection}
     denied = selected.intersection(store.gas_vetoes(book, edits))
     if denied:
-        raise ReviewError("却下された変更が選択に含まれています．画面を開き直して確認してください．",
-                          reason="vetoed")
+        raise ReviewError("却下された変更が選択に含まれています．画面を開き直して確認してください．", reason="vetoed")
 
 
-def gas_change_unsaved_items(initial_selection, current_selection, *, vetoed=(),
-                             feedback_texts=(), feedback_sent=False):
+def gas_change_unsaved_items(
+    initial_selection, current_selection, *, vetoed=(), feedback_texts=(), feedback_sent=False
+):
     """Items that closing the GAS candidate review without exporting would lose."""
     from spsheet_core import task_shell
 
     return task_shell.unsaved_items(
-        selection_changed=task_shell.selection_differs(
-            set(initial_selection), set(current_selection), ignored=vetoed),
+        selection_changed=task_shell.selection_differs(set(initial_selection), set(current_selection), ignored=vetoed),
         feedback_texts=feedback_texts,
         feedback_sent=feedback_sent,
     )
@@ -683,7 +757,9 @@ def review(change, on_export, on_failure=None):
     """
     import tkinter as tk
     from tkinter import messagebox, ttk
-    from spsheet_core import review_style as ui, task_shell
+
+    from spsheet_core import review_style as ui
+    from spsheet_core import task_shell
     from spsheet_core.feedback import Feedback
 
     shell = task_shell.TaskReviewShell()
@@ -720,11 +796,15 @@ def review(change, on_export, on_failure=None):
     outer = ttk.Frame(root, padding=(18, 14))
     outer.pack(fill="both", expand=True)
     target = f"{change.title or 'スプレッドシート'}（{change.sid}）" if change.sid else change.plan.gas
-    layout = review_frame.build(outer, "GAS変更候補を確認", [
-        (f"案件　{change.project.name}　｜　対象　{target}", "CardStrong.TLabel"),
-        (f"目的　{change.plan.purpose}", "Card.TLabel"),
-        ("出力先　非公開フォルダ（原本への反映と共有は別操作）", "CardHint.TLabel"),
-    ])
+    layout = review_frame.build(
+        outer,
+        "GAS変更候補を確認",
+        [
+            (f"案件　{change.project.name}　｜　対象　{target}", "CardStrong.TLabel"),
+            (f"目的　{change.plan.purpose}", "Card.TLabel"),
+            ("出力先　非公開フォルダ（原本への反映と共有は別操作）", "CardHint.TLabel"),
+        ],
+    )
     frame = layout.body
     encoding_info = {}
 
@@ -745,14 +825,16 @@ def review(change, on_export, on_failure=None):
     choices = ui.ScrollableFrame(body)
     choices.canvas.configure(width=280)
     # ttk.Checkbutton takes no wraplength of its own; its style does. A file name must stay readable.
-    choices.canvas.bind("<Configure>", lambda event: ttk.Style(root).configure(
-        "Wrap.TCheckbutton", wraplength=max(120, event.width - 36)), add="+")
+    choices.canvas.bind(
+        "<Configure>",
+        lambda event: ttk.Style(root).configure("Wrap.TCheckbutton", wraplength=max(120, event.width - 36)),
+        add="+",
+    )
     body.add(choices, weight=0)
     pane = ttk.Frame(body)
     details_frame = ttk.Frame(pane)
     details_frame.pack(side="top", fill="both", expand=True)
-    details = ui.text_box(details_frame, readonly=True, mono=True, wrap="none", scroll="yx",
-                          padx=10, pady=8)
+    details = ui.text_box(details_frame, readonly=True, mono=True, wrap="none", scroll="yx", padx=10, pady=8)
     details.pack(side="left", fill="both", expand=True)
 
     def configure_diff_tags(widget):
@@ -773,11 +855,15 @@ def review(change, on_export, on_failure=None):
     merged = ttk.Frame(pane)
     merged_label = ttk.Label(merged, text="合成差分（同じファイルの複数変更）", style="Strong.TLabel")
     merged_label.pack(anchor="w")
-    ui.tooltip(merged_label, "同じファイルの複数変更が隣り合うと，個別差分にない形になることがあります．候補に入る内容はこちらで確認してください．")
+    ui.tooltip(
+        merged_label,
+        "同じファイルの複数変更が隣り合うと，個別差分にない形になることがあります．候補に入る内容はこちらで確認してください．",
+    )
     combined_frame = ttk.Frame(merged)
     combined_frame.pack(fill="both", expand=True)
-    combined = ui.text_box(combined_frame, readonly=True, mono=True, height=10, wrap="none",
-                           scroll="yx", padx=10, pady=8)
+    combined = ui.text_box(
+        combined_frame, readonly=True, mono=True, height=10, wrap="none", scroll="yx", padx=10, pady=8
+    )
     combined.pack(side="left", fill="both", expand=True)
     configure_diff_tags(combined)
     body.add(pane, weight=1)
@@ -792,9 +878,13 @@ def review(change, on_export, on_failure=None):
         if edit.problem:
             details.insert("end", f"適用できません　{edit.problem}\n", "remove")
         if edit.hidden_removed:
-            details.insert("end", f"共有時に伏せた値を {edit.hidden_removed} 箇所削除します"
-                           + (f"（うち認証情報 {edit.secrets_removed} 箇所）" if edit.secrets_removed else "") + "\n",
-                           "remove" if edit.secrets_removed else "note")
+            details.insert(
+                "end",
+                f"共有時に伏せた値を {edit.hidden_removed} 箇所削除します"
+                + (f"（うち認証情報 {edit.secrets_removed} 箇所）" if edit.secrets_removed else "")
+                + "\n",
+                "remove" if edit.secrets_removed else "note",
+            )
         for value_label, value in edit.substitutions:
             details.insert("end", f"仮名を原本の値に置換　{value_label} → {value}\n", "note")
         for line in change.preview(edit):
@@ -808,10 +898,14 @@ def review(change, on_export, on_failure=None):
         # stays clickable for viewing, but its selection never changes.
         tag = "却下済み" if blocked else "適用不可" if edit.problem else "新規" if edit.added else ""
         label_text = f"変更 {edit.number}　{edit.file}" + (f"（{tag}）" if tag else "")
-        box = ttk.Checkbutton(choices.inner, variable=selected[edit.number], text=label_text,
-                              style="Wrap.TCheckbutton",
-                              state="disabled" if blocked else "normal",
-                              command=lambda e=edit: show_edit(e))
+        box = ttk.Checkbutton(
+            choices.inner,
+            variable=selected[edit.number],
+            text=label_text,
+            style="Wrap.TCheckbutton",
+            state="disabled" if blocked else "normal",
+            command=lambda e=edit: show_edit(e),
+        )
         box.pack(anchor="w", fill="x", pady=2)
         notes = []
         if blocked:
@@ -857,8 +951,11 @@ def review(change, on_export, on_failure=None):
         except ReviewError as exc:
             status.set(f"出力できません：{exc}")
             return
-        shared_files = {name for name, count in Counter(
-            edit.file for edit in change.edits if edit.number in numbers).items() if count > 1}
+        shared_files = {
+            name
+            for name, count in Counter(edit.file for edit in change.edits if edit.number in numbers).items()
+            if count > 1
+        }
         if shared_files:
             combined.configure(state="normal")
             combined.delete("1.0", "end")
@@ -873,8 +970,9 @@ def review(change, on_export, on_failure=None):
                 encoding_info[name] = f"{name}（新規）：{after_enc}"
             else:
                 before_enc = encoding_label(before)
-                encoding_info[name] = (f"{name}：{after_enc}" if before_enc == after_enc
-                                       else f"{name}：{before_enc} → {after_enc}")
+                encoding_info[name] = (
+                    f"{name}：{after_enc}" if before_enc == after_enc else f"{name}：{before_enc} → {after_enc}"
+                )
         files = "，".join(name for name, _data in changed.files)
         status.set(f"選択 {len(numbers)} / {len(change.edits)} 件：{files}")
         apply_button.configure(state="normal")
@@ -900,8 +998,9 @@ def review(change, on_export, on_failure=None):
             if len(files) == 1:
                 ttk.Label(copy_row, text=first_file, style="Strong.TLabel").pack(side="left")
             else:
-                ttk.Combobox(copy_row, textvariable=selected_file, values=list(files), state="readonly",
-                             width=28).pack(side="left")
+                ttk.Combobox(copy_row, textvariable=selected_file, values=list(files), state="readonly", width=28).pack(
+                    side="left"
+                )
 
             def copy_candidate():
                 path = selected_file.get()
@@ -929,13 +1028,19 @@ def review(change, on_export, on_failure=None):
             return True
         texts = feedback.pending_texts()
         items = gas_change_unsaved_items(
-            initial_selection, chosen(), vetoed=vetoed,
-            feedback_texts=texts, feedback_sent=feedback_sent,
+            initial_selection,
+            chosen(),
+            vetoed=vetoed,
+            feedback_texts=texts,
+            feedback_sent=feedback_sent,
         )
         consequence = ""
         if feedback_sent:
-            consequence = ("候補は出力せず，AIへのメッセージは送信されます．"
-                           if texts else "候補を出力せずに閉じます．再送時はまた確認します．")
+            consequence = (
+                "候補は出力せず，AIへのメッセージは送信されます．"
+                if texts
+                else "候補を出力せずに閉じます．再送時はまた確認します．"
+            )
         return task_shell.confirm_discard(root, items, title="入力を破棄", consequence=consequence)
 
     def cancel():
@@ -956,9 +1061,12 @@ def review(change, on_export, on_failure=None):
         if not numbers or on_reject is None:
             return
         labels = "，".join(str(number) for number in numbers)
-        if not messagebox.askyesno("変更案を却下",
-                                   f"変更 {labels} を却下しますか？\n管理画面で解除するまで再依頼できません．",
-                                   parent=root, default="no"):
+        if not messagebox.askyesno(
+            "変更案を却下",
+            f"変更 {labels} を却下しますか？\n管理画面で解除するまで再依頼できません．",
+            parent=root,
+            default="no",
+        ):
             return
         try:
             on_reject(numbers)
@@ -979,16 +1087,24 @@ def review(change, on_export, on_failure=None):
         feedback.clear()
         root.destroy()
 
-    buttons = review_frame.decisions(layout, on_decline=cancel, on_reject=reject_selected,
-                                     on_execute=submit, execute_label="候補を出力",
-                                     reject_effect="管理画面で解除するまで出力しません．")
+    buttons = review_frame.decisions(
+        layout,
+        on_decline=cancel,
+        on_reject=reject_selected,
+        on_execute=submit,
+        execute_label="候補を出力",
+        reject_effect="管理画面で解除するまで出力しません．",
+    )
     decline, reject_button, apply_button = buttons["decline"], buttons["reject"], buttons["execute"]
     reject_button.configure(state="disabled")
     ui.tooltip(reject_button, "選択した変更を却下します（管理画面で解除するまで出力しません）．")
-    ui.tooltip(apply_button, lambda: (
-        "選んだ変更を非公開フォルダへ候補出力します（原本・共有版は未変更）．"
-        + (f"\n{encoding_tooltip()}" if encoding_info else "")
-    ))
+    ui.tooltip(
+        apply_button,
+        lambda: (
+            "選んだ変更を非公開フォルダへ候補出力します（原本・共有版は未変更）．"
+            + (f"\n{encoding_tooltip()}" if encoding_info else "")
+        ),
+    )
     root.after_idle(refresh)  # as a Tk callback, so an unexpected error reaches failed()
     shell.bind_window(close_confirmed, before_cancel=lambda: confirm_close(feedback_sent=False))
     try:
@@ -1016,26 +1132,46 @@ def process(store, plan, project, *, retry=False):
     """Verify, review the final diff, export a private candidate and record the result."""
     total = len(plan.edits)
     if project is None:
-        return outcome.Outcome("invalid", "GASの変更案は案件の changes/ に保存してください．",
-                               reason="request_invalid", stage="admission", proposed_count=total)
+        return outcome.Outcome(
+            "invalid",
+            "GASの変更案は案件の changes/ に保存してください．",
+            reason="request_invalid",
+            stage="admission",
+            proposed_count=total,
+        )
     if not plan.manifest:
-        return outcome.Outcome("invalid", "GASの変更案には，共有記録と照合した版のマニフェストが必要です．",
-                               reason="request_invalid", stage="admission", proposed_count=total)
+        return outcome.Outcome(
+            "invalid",
+            "GASの変更案には，共有記録と照合した版のマニフェストが必要です．",
+            reason="request_invalid",
+            stage="admission",
+            proposed_count=total,
+        )
     try:
         root = projects.project(project)
         pseudonyms = cell_exports.project_pseudonyms(root, create=False)
         sid = share.spreadsheet_of(root, plan.gas, pseudonyms)
-    except (OSError, ValueError):
-        return outcome.Outcome("invalid", "共有元を特定できません．",
-                               reason="gas_release_mismatch", stage="admission", proposed_count=total)
+    except OSError, ValueError:
+        return outcome.Outcome(
+            "invalid",
+            "共有元を特定できません．",
+            reason="gas_release_mismatch",
+            stage="admission",
+            proposed_count=total,
+        )
     try:
         # Read-only resolution, before the proposal is claimed: an unshared source is
         # refused here without creating a folder or a registration row.
         source_folder = share.existing_folder(root, sid, standalone=plan.gas if not sid else STANDALONE)
         source_id = gas_records.gas_source_id(root, sid, source_folder, register=False)
-    except (OSError, ValueError):
-        return outcome.Outcome("invalid", "共有元を特定できません．",
-                               reason="gas_release_mismatch", stage="admission", proposed_count=total)
+    except OSError, ValueError:
+        return outcome.Outcome(
+            "invalid",
+            "共有元を特定できません．",
+            reason="gas_release_mismatch",
+            stage="admission",
+            proposed_count=total,
+        )
     book = sid or f"gas-standalone:{source_id}"
     retry = retry or store._only_declined(plan)
     digest = store.claim_retry(plan, book) if retry else store.claim(plan, book)
@@ -1053,10 +1189,18 @@ def process(store, plan, project, *, retry=False):
             store.set_attempt_reason(attempt_id, reason, at)
         if status == "declined" and 0 < len(vetoed_numbers) < total:
             status = "mixed"
-        terminal = outcome.Outcome(status, message, selected_count=selected,
-                                   unselected_count=total - selected, proposed_count=total,
-                                   attempt_id=attempt_id, backend="gas", reason=reason, stage=at,
-                                   denied_ops=sorted(vetoed_numbers) or None)
+        terminal = outcome.Outcome(
+            status,
+            message,
+            selected_count=selected,
+            unselected_count=total - selected,
+            proposed_count=total,
+            attempt_id=attempt_id,
+            backend="gas",
+            reason=reason,
+            stage=at,
+            denied_ops=sorted(vetoed_numbers) or None,
+        )
         return terminal
 
     def stopped(label, reason, message="候補出力前に停止しました．"):
@@ -1081,12 +1225,17 @@ def process(store, plan, project, *, retry=False):
             placed = True
 
         try:
-            if (changed is not change.composed or type(selected_count) is not int
-                    or not 0 < selected_count <= total or selected_count != len(changed.selection)):
+            if (
+                changed is not change.composed
+                or type(selected_count) is not int
+                or not 0 < selected_count <= total
+                or selected_count != len(changed.selection)
+            ):
                 raise ReviewError("最終確認した内容と選択が一致しません．", reason="selection_changed")
             selected = selected_count
-            if (not store.update_attempt_selection(attempt_id, selected, total - selected)
-                    or not store.transition_attempt(attempt_id, "REVIEW", "READY")):
+            if not store.update_attempt_selection(
+                attempt_id, selected, total - selected
+            ) or not store.transition_attempt(attempt_id, "REVIEW", "READY"):
                 raise ReviewError("依頼の選択件数を確定できません．", reason="history_db")
             check_policy()
             change.recheck_reproduction()
@@ -1094,13 +1243,24 @@ def process(store, plan, project, *, retry=False):
             stage = "history"
             intent_started = True
             store.create_gas_candidate_intent(
-                attempt_id, digest, candidate_id, candidate_digest, change.release_id,
-                selected, total - selected,
-                check_veto=lambda: _check_gas_vetoes(store, book, plan.edits, changed.selection))
+                attempt_id,
+                digest,
+                candidate_id,
+                candidate_digest,
+                change.release_id,
+                selected,
+                total - selected,
+                check_veto=lambda: _check_gas_vetoes(store, book, plan.edits, changed.selection),
+            )
             stage = "publish"
             exporting = True
-            change.export_candidate(changed, candidate_id, candidate_digest, on_placed=acknowledge,
-                                    artifact=(artifact_data, candidate_digest))
+            change.export_candidate(
+                changed,
+                candidate_id,
+                candidate_digest,
+                on_placed=acknowledge,
+                artifact=(artifact_data, candidate_digest),
+            )
             placed = True
             stage = "reconcile"
             store.finish_gas_candidate_intent(attempt_id, digest)
@@ -1114,19 +1274,29 @@ def process(store, plan, project, *, retry=False):
             else:
                 access.record_error(exc)
                 reason = outcome.reason_for(exc)
-            effect = "exported" if placed else (
-                _candidate_effect(root, candidate_id, candidate_digest) if exporting else "none")
+            effect = (
+                "exported"
+                if placed
+                else (_candidate_effect(root, candidate_id, candidate_digest) if exporting else "none")
+            )
             if effect == "exported":
                 closed = store.close_attempt(digest, attempt_id, "候補出力済み・履歴未確定", "HISTORY_PENDING")
                 note = "" if closed else "履歴状態の更新にも失敗しました．"
-                return result("exported_unrecorded",
-                              f"候補は配置されましたが，照合または履歴の確認に失敗しました．{note}再出力せず履歴を確認してください．",
-                              reason, at="reconcile").message
+                return result(
+                    "exported_unrecorded",
+                    f"候補は配置されましたが，照合または履歴の確認に失敗しました．{note}再出力せず履歴を確認してください．",
+                    reason,
+                    at="reconcile",
+                ).message
             if effect == "unknown":
                 closed = store.close_attempt(digest, attempt_id, "結果未確認", "UNKNOWN")
                 note = "" if closed else "履歴状態の更新にも失敗しました（送信中の記録が残っています）．"
-                return result("unknown", f"候補の配置状態を照合できません．{note}再出力せず履歴を確認してください．",
-                              reason, at="reconcile").message
+                return result(
+                    "unknown",
+                    f"候補の配置状態を照合できません．{note}再出力せず履歴を確認してください．",
+                    reason,
+                    at="reconcile",
+                ).message
             # A failed intent commit can leave a durable INTENT even before export.
             # Abort only after excluding placement; otherwise leave it unresolved.
             if intent_started:
@@ -1138,8 +1308,12 @@ def process(store, plan, project, *, retry=False):
                         result("rejected", "候補出力前に停止しました．", reason)
                 except Exception as record_exc:
                     access.record_error(record_exc)
-                    result("rejected", "候補出力前に停止しました．再実行せず履歴を確認してください．",
-                           reason, at="reconcile")
+                    result(
+                        "rejected",
+                        "候補出力前に停止しました．再実行せず履歴を確認してください．",
+                        reason,
+                        at="reconcile",
+                    )
             if terminal is None:
                 stopped("候補出力前に拒否" if isinstance(exc, ReviewError) else "候補出力前に停止", reason)
             # The executor's window may show more than the terminal message sent to the AI.
@@ -1164,6 +1338,7 @@ def process(store, plan, project, *, retry=False):
             return stopped("却下済みの変更", "vetoed", "却下済みの変更は再依頼できません．")
         change.vetoed = vetoed_numbers
         stage = "review"
+
         def reject_edits(numbers):
             store.reject_gas_edits(book, plan.edits, numbers)
             vetoed_numbers.update(numbers)
@@ -1189,8 +1364,11 @@ def process(store, plan, project, *, retry=False):
         label = "一部却下" if partial else "却下"
         if not store.close_attempt(digest, attempt_id, label, "DECLINED"):
             return result("declined", "却下しましたが，履歴を確認してください．", "history_db", at="reconcile")
-        message = ("一部の変更を却下し，残りは出力せずに終了しました．原本と共有済み内容は変更していません．"
-                   if partial else "却下しました．原本と共有済み内容は変更していません．")
+        message = (
+            "一部の変更を却下し，残りは出力せずに終了しました．原本と共有済み内容は変更していません．"
+            if partial
+            else "却下しました．原本と共有済み内容は変更していません．"
+        )
         return result("declined", message, "vetoed")
     if not store.close_attempt(digest, attempt_id, "見送り", "DECLINED"):
         return result("declined", "見送りました．履歴を確認してください．", "history_db", at="reconcile")

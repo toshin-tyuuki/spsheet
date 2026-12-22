@@ -1,11 +1,12 @@
 """Synthetic tests for pure undo payload building, planning and conflict checks."""
+
 import json
 import unittest
 from types import SimpleNamespace
 
 from spsheet_core import access
-from spsheet_write.changes import ChangePlan, Reviewed, ReviewError, _kept_cell, approval_groups, selected_plan
 from spsheet_write import undo
+from spsheet_write.changes import ChangePlan, Reviewed, ReviewError, _kept_cell, approval_groups, selected_plan
 
 SID = "abcdefghijklmnopqrstuv"
 TABS = {"明細": 0, "別": 1}
@@ -47,14 +48,16 @@ class BuildUndoPayloadTest(unittest.TestCase):
         self.assertEqual(payload_cells(result), [[0, 1, 1, {"stringValue": "old"}]])
         self.assertEqual(json.loads(result.payload)["applied_digest"], result.applied_digest)
         self.assertEqual(access._undo_cell_count(result.payload), 1)
-        self.assertTrue(undo.matches_applied_state(
-            result.payload, reviewed({(0, 1, 1): entered_cell({"stringValue": "new"})})))
+        self.assertTrue(
+            undo.matches_applied_state(result.payload, reviewed({(0, 1, 1): entered_cell({"stringValue": "new"})}))
+        )
 
     def test_number_bool_and_formula_old_values(self):
         for before, after in (
-                ({"numberValue": 2}, [[3]]),
-                ({"boolValue": True}, [[False]]),
-                ({"formulaValue": "=A1"}, [[9]])):
+            ({"numberValue": 2}, [[3]]),
+            ({"boolValue": True}, [[False]]),
+            ({"formulaValue": "=A1"}, [[9]]),
+        ):
             with self.subTest(before=before):
                 plan = make_plan([write("明細", "A1", after)])
                 result = undo.build_undo_payload(plan, reviewed({(0, 0, 0): entered_cell(before)}))
@@ -63,10 +66,12 @@ class BuildUndoPayloadTest(unittest.TestCase):
     def test_number_digest_treats_int_and_float_alike(self):
         plan = make_plan([write("明細", "A1", [[3]])])
         result = undo.build_undo_payload(plan, reviewed({(0, 0, 0): entered_cell({"numberValue": 2.0})}))
-        self.assertTrue(undo.matches_applied_state(
-            result.payload, reviewed({(0, 0, 0): entered_cell({"numberValue": 3.0})})))
-        self.assertFalse(undo.matches_applied_state(
-            result.payload, reviewed({(0, 0, 0): entered_cell({"numberValue": 4.0})})))
+        self.assertTrue(
+            undo.matches_applied_state(result.payload, reviewed({(0, 0, 0): entered_cell({"numberValue": 3.0})}))
+        )
+        self.assertFalse(
+            undo.matches_applied_state(result.payload, reviewed({(0, 0, 0): entered_cell({"numberValue": 4.0})}))
+        )
 
     def test_value_erasure_records_old_and_applies_blank(self):
         plan = make_plan([write("明細", "A1", [[None]])])
@@ -81,8 +86,9 @@ class BuildUndoPayloadTest(unittest.TestCase):
         result = undo.build_undo_payload(plan, reviewed({(0, 0, 0): entered_cell({"stringValue": "old"})}))
         for current in ({}, {(0, 0, 0): entered_cell({"stringValue": ""})}):
             self.assertTrue(undo.matches_applied_state(result.payload, reviewed(current)))
-        self.assertFalse(undo.matches_applied_state(
-            result.payload, reviewed({(0, 0, 0): entered_cell({"stringValue": "later"})})))
+        self.assertFalse(
+            undo.matches_applied_state(result.payload, reviewed({(0, 0, 0): entered_cell({"stringValue": "later"})}))
+        )
 
     def test_write_on_blank_records_empty_object(self):
         plan = make_plan([write("明細", "A1", [["new"]])])
@@ -93,15 +99,13 @@ class BuildUndoPayloadTest(unittest.TestCase):
 
     def test_unchanged_write_cell_is_not_recorded(self):
         plan = make_plan([write("明細", "A1", [["same"]])])
-        result = undo.build_undo_payload(
-            plan, reviewed({(0, 0, 0): entered_cell({"stringValue": "same"})}))
+        result = undo.build_undo_payload(plan, reviewed({(0, 0, 0): entered_cell({"stringValue": "same"})}))
         self.assertIsNone(result.payload)
         self.assertEqual(result.reason, "empty")
 
     def test_only_changed_cells_in_a_rectangle_are_recorded(self):
         plan = make_plan([write("明細", "A1:B1", [["keep", "new"]])])
-        previous = {(0, 0, 0): entered_cell({"stringValue": "keep"}),
-                    (0, 0, 1): entered_cell({"stringValue": "old"})}
+        previous = {(0, 0, 0): entered_cell({"stringValue": "keep"}), (0, 0, 1): entered_cell({"stringValue": "old"})}
         result = undo.build_undo_payload(plan, reviewed(previous))
         self.assertEqual(payload_cells(result), [[0, 0, 1, {"stringValue": "old"}]])
 
@@ -109,8 +113,7 @@ class BuildUndoPayloadTest(unittest.TestCase):
         plan = make_plan([note("明細", "A1", "new")])
         result = undo.build_undo_payload(plan, reviewed({(0, 0, 0): {"note": "old"}}))
         self.assertEqual(payload_cells(result), [[0, 0, 0, {"note": "old"}]])
-        self.assertTrue(undo.matches_applied_state(
-            result.payload, reviewed({(0, 0, 0): {"note": "new"}})))
+        self.assertTrue(undo.matches_applied_state(result.payload, reviewed({(0, 0, 0): {"note": "new"}})))
         restored = undo.build_undo_plan(result.payload, spreadsheet_id=SID, tabs=TABS)
         self.assertEqual(restored.changes, [note("明細", "A1", "old")])
 
@@ -154,15 +157,14 @@ class BuildUndoPayloadTest(unittest.TestCase):
         plan = make_plan([write("明細", "A1", [["new"]]), note("明細", "A1", "new note")])
         previous = {(0, 0, 0): entered_cell({"stringValue": "old"}, note="old note")}
         result = undo.build_undo_payload(plan, reviewed(previous))
-        self.assertEqual(payload_cells(result),
-                         [[0, 0, 0, {"stringValue": "old", "note": "old note"}]])
+        self.assertEqual(payload_cells(result), [[0, 0, 0, {"stringValue": "old", "note": "old note"}]])
         restored = undo.build_undo_plan(result.payload, spreadsheet_id=SID, tabs=TABS)
-        self.assertEqual(restored.changes, [write("明細", "A1", [["old"]]),
-                                            note("明細", "A1", "old note")])
+        self.assertEqual(restored.changes, [write("明細", "A1", [["old"]]), note("明細", "A1", "old note")])
 
     def test_both_fields_on_blank_cell_are_excluded_as_ambiguous(self):
-        plan = make_plan([write("明細", "A1", [["new"]]), note("明細", "A1", "new note"),
-                          write("別", "A1", [["other"]])])
+        plan = make_plan(
+            [write("明細", "A1", [["new"]]), note("明細", "A1", "new note"), write("別", "A1", [["other"]])]
+        )
         result = undo.build_undo_payload(plan, reviewed({}))
         # One excluded cell makes the whole attempt ineligible: no partial
         # payload for the other tab, but its exclusion reason is kept.
@@ -170,8 +172,7 @@ class BuildUndoPayloadTest(unittest.TestCase):
         self.assertIsNone(result.applied_digest)
         self.assertEqual(result.cell_count, 0)
         self.assertEqual(result.reason, "excluded")
-        self.assertEqual(result.excluded,
-                         (undo.ExcludedCell(0, 0, 0, "cell", "ambiguous_blank"),))
+        self.assertEqual(result.excluded, (undo.ExcludedCell(0, 0, 0, "cell", "ambiguous_blank"),))
 
     def test_blank_value_with_unchanged_note_is_not_ambiguous(self):
         plan = make_plan([write("明細", "A1", [["new"]]), note("明細", "A1", None)])
@@ -180,8 +181,7 @@ class BuildUndoPayloadTest(unittest.TestCase):
         self.assertEqual(result.excluded, ())
 
     def test_rich_chip_pivot_and_computed_cells_are_excluded(self):
-        plan = make_plan([write("明細", "A1:D1", [["a", "b", "c", "d"]]),
-                          write("別", "A1", [["e"]])])
+        plan = make_plan([write("明細", "A1:D1", [["a", "b", "c", "d"]]), write("別", "A1", [["e"]])])
         previous = {
             (0, 0, 0): entered_cell({"stringValue": "old"}, textFormatRuns=True),
             (0, 0, 1): entered_cell({"stringValue": "old"}, chipRuns=True),
@@ -193,14 +193,14 @@ class BuildUndoPayloadTest(unittest.TestCase):
         self.assertIsNone(result.applied_digest)
         self.assertEqual(result.cell_count, 0)
         self.assertEqual(result.reason, "excluded")
-        self.assertEqual([(item.field, item.reason) for item in result.excluded],
-                         [("value", "text_runs"), ("value", "chip"),
-                          ("cell", "generated_table"), ("value", "computed_only")])
+        self.assertEqual(
+            [(item.field, item.reason) for item in result.excluded],
+            [("value", "text_runs"), ("value", "chip"), ("cell", "generated_table"), ("value", "computed_only")],
+        )
 
     def test_malformed_before_values_are_excluded_without_leaking(self):
         secret = "sentinel-value"
-        plan = make_plan([write("明細", "A1:B1", [["a", "b"]]),
-                          note("明細", "C1", "n"), write("別", "A1", [["ok"]])])
+        plan = make_plan([write("明細", "A1:B1", [["a", "b"]]), note("明細", "C1", "n"), write("別", "A1", [["ok"]])])
         previous = {
             (0, 0, 0): entered_cell({"numberValue": secret}),
             (0, 0, 1): entered_cell({"stringValue": secret, "numberValue": 1}),
@@ -211,26 +211,27 @@ class BuildUndoPayloadTest(unittest.TestCase):
         self.assertIsNone(result.applied_digest)
         self.assertEqual(result.cell_count, 0)
         self.assertEqual(result.reason, "excluded")
-        self.assertEqual([item.reason for item in result.excluded],
-                         ["malformed_value", "malformed_value", "malformed_note"])
+        self.assertEqual(
+            [item.reason for item in result.excluded], ["malformed_value", "malformed_value", "malformed_note"]
+        )
         self.assertNotIn(secret, repr(result))
         self.assertNotIn("7", json.dumps([item.reason for item in result.excluded]))
 
     def test_unsupported_trials_build_nothing(self):
-        mixed = make_plan([write("明細", "A1", [["new"]]),
-                           dict(op="format", sheet="明細", range="B1", style={"bold": True})])
+        mixed = make_plan(
+            [write("明細", "A1", [["new"]]), dict(op="format", sheet="明細", range="B1", style={"bold": True})]
+        )
         result = undo.build_undo_payload(mixed, reviewed({}))
         self.assertIsNone(result.payload)
         self.assertEqual(result.reason, "unsupported_trial")
 
         appended = make_plan([dict(op="append", sheet="明細", values=[["new"]])])
-        self.assertEqual(undo.build_undo_payload(appended, reviewed({})).reason,
-                         "unsupported_trial")
+        self.assertEqual(undo.build_undo_payload(appended, reviewed({})).reason, "unsupported_trial")
 
-        created = make_plan([dict(op="add", sheet="新規", rows=10, cols=2),
-                             write("新規", "A1", [["new"]])], tabs={"明細": 0})
-        self.assertEqual(undo.build_undo_payload(created, reviewed({})).reason,
-                         "unsupported_trial")
+        created = make_plan(
+            [dict(op="add", sheet="新規", rows=10, cols=2), write("新規", "A1", [["new"]])], tabs={"明細": 0}
+        )
+        self.assertEqual(undo.build_undo_payload(created, reviewed({})).reason, "unsupported_trial")
 
     def test_selected_subset_only_records_selected_operations(self):
         first = dict(write("明細", "A1", [["one"]]), group="first")
@@ -241,14 +242,16 @@ class BuildUndoPayloadTest(unittest.TestCase):
         self.assertEqual(payload_cells(result), [[0, 0, 0, {}]])
 
     def test_duplicate_targets_and_bad_shapes_build_nothing(self):
-        fake = SimpleNamespace(tabs=TABS, changes=[
-            write("明細", "A1", [["a"]]), write("明細", "A1", [["b"]])])
+        fake = SimpleNamespace(tabs=TABS, changes=[write("明細", "A1", [["a"]]), write("明細", "A1", [["b"]])])
         result = undo.build_undo_payload(fake, reviewed({}))
         self.assertIsNone(result.payload)
         self.assertEqual(result.reason, "unsupported_trial")
-        for bad_plan, bad_reviewed in ((None, reviewed({})), (make_plan([write("明細", "A1", [["a"]])]), None),
-                                       (make_plan([write("明細", "A1", [["a"]])]), reviewed(None)),
-                                       (make_plan([write("明細", "A1", [["a"]])]), reviewed({(0, 0, 0): "broken"}))):
+        for bad_plan, bad_reviewed in (
+            (None, reviewed({})),
+            (make_plan([write("明細", "A1", [["a"]])]), None),
+            (make_plan([write("明細", "A1", [["a"]])]), reviewed(None)),
+            (make_plan([write("明細", "A1", [["a"]])]), reviewed({(0, 0, 0): "broken"})),
+        ):
             result = undo.build_undo_payload(bad_plan, bad_reviewed)
             self.assertIsNone(result.payload)
             self.assertNotIn("broken", repr(result))
@@ -273,8 +276,7 @@ class BuildUndoPayloadTest(unittest.TestCase):
         # range, so this isolates build_undo_payload's own bound. The range
         # spans far more than the limit, yet only the first cells up to the
         # limit may be materialised before the early rejection.
-        fake = SimpleNamespace(tabs=TABS,
-                               changes=[note("明細", "A1:XFD1000000", "memo")])
+        fake = SimpleNamespace(tabs=TABS, changes=[note("明細", "A1:XFD1000000", "memo")])
         result = undo.build_undo_payload(fake, reviewed({}))
         self.assertIsNone(result.payload)
         self.assertIsNone(result.applied_digest)
@@ -284,16 +286,17 @@ class BuildUndoPayloadTest(unittest.TestCase):
 
     def test_target_limit_counts_distinct_cells_not_fields(self):
         rows = [["new"] for _ in range(access.UNDO_MAX_CELLS)]
-        changes = [write("明細", f"A1:A{access.UNDO_MAX_CELLS}", rows),
-                   note("明細", f"A1:A{access.UNDO_MAX_CELLS}", None)]
+        changes = [
+            write("明細", f"A1:A{access.UNDO_MAX_CELLS}", rows),
+            note("明細", f"A1:A{access.UNDO_MAX_CELLS}", None),
+        ]
         fake = SimpleNamespace(tabs=TABS, changes=changes)
         result = undo.build_undo_payload(fake, reviewed({}))
         self.assertIsNone(result.reason)
         self.assertEqual(result.cell_count, access.UNDO_MAX_CELLS)
 
         over = access.UNDO_MAX_CELLS + 1
-        changes = [write("明細", f"A1:A{over}", [["new"] for _ in range(over)]),
-                   note("明細", f"A1:A{over}", None)]
+        changes = [write("明細", f"A1:A{over}", [["new"] for _ in range(over)]), note("明細", f"A1:A{over}", None)]
         fake = SimpleNamespace(tabs=TABS, changes=changes)
         result = undo.build_undo_payload(fake, reviewed({}))
         self.assertIsNone(result.payload)
@@ -315,56 +318,67 @@ class RestoreAndConflictTest(unittest.TestCase):
             (0, 1, 0): entered_cell({"stringValue": "gone"}),
             (0, 1, 2): {"note": "memo"},
         }
-        result = self.build([
-            write("明細", "A1:D2", [[1, 1, True, 0], [None, "filled", None, "x"]]),
-            note("明細", "C2", None),
-            note("明細", "A2", "new memo"),
-        ], previous)
+        result = self.build(
+            [
+                write("明細", "A1:D2", [[1, 1, True, 0], [None, "filled", None, "x"]]),
+                note("明細", "C2", None),
+                note("明細", "A2", "new memo"),
+            ],
+            previous,
+        )
         restored = undo.build_undo_plan(result.payload, spreadsheet_id=SID, tabs=TABS)
-        self.assertEqual(restored.changes, [
-            write("明細", "A1:D1", [["s", 2, False, {"formula": "=SUM(A1:A2)"}]]),
-            write("明細", "A2:B2", [["gone", None]]),
-            note("明細", "A2", None),
-            note("明細", "C2", "memo"),
-            write("明細", "D2", [[None]]),
-        ])
+        self.assertEqual(
+            restored.changes,
+            [
+                write("明細", "A1:D1", [["s", 2, False, {"formula": "=SUM(A1:A2)"}]]),
+                write("明細", "A2:B2", [["gone", None]]),
+                note("明細", "A2", None),
+                note("明細", "C2", "memo"),
+                write("明細", "D2", [[None]]),
+            ],
+        )
         self.assertTrue(all(op["op"] in ("write", "note") for op in restored.changes))
         # Only the recorded tab enters the plan; unused tabs are dropped.
         self.assertEqual(restored.tabs, {"明細": 0})
         self.assertEqual(restored.spreadsheet_id, SID)
 
     def test_restore_groups_rectangles_and_splits_notes_by_text(self):
-        previous = {(0, row, col): entered_cell({"stringValue": f"old{row}{col}"})
-                    for row in range(2) for col in range(2)}
+        previous = {
+            (0, row, col): entered_cell({"stringValue": f"old{row}{col}"}) for row in range(2) for col in range(2)
+        }
         previous[(0, 0, 0)]["note"] = "n1"
         previous[(0, 0, 1)]["note"] = "n2"
         previous[(0, 1, 0)]["note"] = "n1"
         previous[(0, 1, 1)]["note"] = "n1"
-        result = self.build([
-            write("明細", "A1:B2", [["a", "b"], ["c", "d"]]),
-            note("明細", "A1:B2", "applied"),
-        ], previous)
+        result = self.build(
+            [
+                write("明細", "A1:B2", [["a", "b"], ["c", "d"]]),
+                note("明細", "A1:B2", "applied"),
+            ],
+            previous,
+        )
         restored = undo.build_undo_plan(result.payload, spreadsheet_id=SID, tabs=TABS)
         writes = [op for op in restored.changes if op["op"] == "write"]
         notes = [op for op in restored.changes if op["op"] == "note"]
         self.assertEqual(writes, [write("明細", "A1:B2", [["old00", "old01"], ["old10", "old11"]])])
-        self.assertEqual(sorted((op["range"], op["text"]) for op in notes),
-                         [("A1", "n1"), ("A2:B2", "n1"), ("B1", "n2")])
+        self.assertEqual(
+            sorted((op["range"], op["text"]) for op in notes), [("A1", "n1"), ("A2:B2", "n1"), ("B1", "n2")]
+        )
 
     def test_restore_accepts_parsed_dict_payload(self):
-        result = self.build([write("明細", "A1", [["new"]])],
-                            {(0, 0, 0): entered_cell({"stringValue": "old"})})
+        result = self.build([write("明細", "A1", [["new"]])], {(0, 0, 0): entered_cell({"stringValue": "old"})})
         restored = undo.build_undo_plan(json.loads(result.payload), spreadsheet_id=SID, tabs=TABS)
         self.assertEqual(restored.changes[0]["values"], [["old"]])
-        undo.check_undo_conflicts(json.loads(result.payload),
-                                  reviewed({(0, 0, 0): entered_cell({"stringValue": "new"})}))
+        undo.check_undo_conflicts(
+            json.loads(result.payload), reviewed({(0, 0, 0): entered_cell({"stringValue": "new"})})
+        )
 
     def test_conflict_on_any_single_value_aborts(self):
-        result = self.build([write("明細", "A1:B1", [["a", "b"]])],
-                            {(0, 0, 0): entered_cell({"stringValue": "o1"}),
-                             (0, 0, 1): entered_cell({"stringValue": "o2"})})
-        applied = {(0, 0, 0): entered_cell({"stringValue": "a"}),
-                   (0, 0, 1): entered_cell({"stringValue": "b"})}
+        result = self.build(
+            [write("明細", "A1:B1", [["a", "b"]])],
+            {(0, 0, 0): entered_cell({"stringValue": "o1"}), (0, 0, 1): entered_cell({"stringValue": "o2"})},
+        )
+        applied = {(0, 0, 0): entered_cell({"stringValue": "a"}), (0, 0, 1): entered_cell({"stringValue": "b"})}
         undo.check_undo_conflicts(result.payload, reviewed(applied))
         for changed in ({(0, 0, 0): entered_cell({"stringValue": "someone"})}, {}):
             current = dict(applied)
@@ -378,31 +392,30 @@ class RestoreAndConflictTest(unittest.TestCase):
             self.assertFalse(undo.matches_applied_state(result.payload, reviewed(current)))
 
     def test_already_reverted_cell_is_a_conflict(self):
-        result = self.build([write("明細", "A1", [["new"]])],
-                            {(0, 0, 0): entered_cell({"stringValue": "old"})})
+        result = self.build([write("明細", "A1", [["new"]])], {(0, 0, 0): entered_cell({"stringValue": "old"})})
         with self.assertRaises(ReviewError):
-            undo.check_undo_conflicts(result.payload,
-                                      reviewed({(0, 0, 0): entered_cell({"stringValue": "old"})}))
+            undo.check_undo_conflicts(result.payload, reviewed({(0, 0, 0): entered_cell({"stringValue": "old"})}))
 
     def test_conflict_on_note_only_and_unrelated_cells_ignored(self):
-        result = self.build([note("明細", "A1", "applied"),
-                             write("別", "A1", [["v"]])],
-                            {(0, 0, 0): {"note": "old"}, (1, 0, 0): entered_cell({"stringValue": "o"})})
-        applied = {(0, 0, 0): {"note": "applied"}, (1, 0, 0): entered_cell({"stringValue": "v"}),
-                   (0, 5, 5): entered_cell({"stringValue": "unrelated"})}
+        result = self.build(
+            [note("明細", "A1", "applied"), write("別", "A1", [["v"]])],
+            {(0, 0, 0): {"note": "old"}, (1, 0, 0): entered_cell({"stringValue": "o"})},
+        )
+        applied = {
+            (0, 0, 0): {"note": "applied"},
+            (1, 0, 0): entered_cell({"stringValue": "v"}),
+            (0, 5, 5): entered_cell({"stringValue": "unrelated"}),
+        }
         undo.check_undo_conflicts(result.payload, applied)
         applied[(0, 0, 0)] = {"note": "edited later"}
         with self.assertRaises(ReviewError):
             undo.check_undo_conflicts(result.payload, reviewed(applied))
 
     def test_value_restore_conflicts_on_later_partial_format_or_chip(self):
-        result = self.build([write("明細", "A1", [["new"]])],
-                            {(0, 0, 0): entered_cell({"stringValue": "old"})})
+        result = self.build([write("明細", "A1", [["new"]])], {(0, 0, 0): entered_cell({"stringValue": "old"})})
         plain = {(0, 0, 0): entered_cell({"stringValue": "new"})}
         undo.check_undo_conflicts(result.payload, reviewed(plain))
-        for extra in ({"textFormatRuns": True},
-                      {"chipRuns": True},
-                      {"textFormatRuns": [{"format": {"bold": True}}]}):
+        for extra in ({"textFormatRuns": True}, {"chipRuns": True}, {"textFormatRuns": [{"format": {"bold": True}}]}):
             with self.subTest(extra=extra):
                 current = {(0, 0, 0): entered_cell({"stringValue": "new"}, **extra)}
                 with self.assertRaises(ReviewError) as stopped:
@@ -410,46 +423,39 @@ class RestoreAndConflictTest(unittest.TestCase):
                 self.assertEqual(stopped.exception.reason, "observation_changed")
                 self.assertFalse(undo.matches_applied_state(result.payload, reviewed(current)))
 
-        erased = self.build([write("明細", "A1", [[None]])],
-                            {(0, 0, 0): entered_cell({"stringValue": "old"})})
-        self.assertFalse(undo.matches_applied_state(
-            erased.payload, reviewed({(0, 0, 0): {"textFormatRuns": True}})))
+        erased = self.build([write("明細", "A1", [[None]])], {(0, 0, 0): entered_cell({"stringValue": "old"})})
+        self.assertFalse(undo.matches_applied_state(erased.payload, reviewed({(0, 0, 0): {"textFormatRuns": True}})))
 
     def test_value_restore_conflicts_on_later_generated_table(self):
-        result = self.build([write("明細", "A1", [["new"]])],
-                            {(0, 0, 0): entered_cell({"stringValue": "old"})})
-        for extra in ({"pivotTable": True}, {"dataSourceTable": True},
-                      {"pivotTable": {"source": {}}}):
+        result = self.build([write("明細", "A1", [["new"]])], {(0, 0, 0): entered_cell({"stringValue": "old"})})
+        for extra in ({"pivotTable": True}, {"dataSourceTable": True}, {"pivotTable": {"source": {}}}):
             with self.subTest(extra=extra):
                 current = {(0, 0, 0): entered_cell({"stringValue": "new"}, **extra)}
-                self.assertFalse(undo.matches_applied_state(
-                    result.payload, reviewed(current)))
+                self.assertFalse(undo.matches_applied_state(result.payload, reviewed(current)))
 
     def test_value_restore_conflicts_on_computed_only_state(self):
-        erased = self.build([write("明細", "A1", [[None]])],
-                            {(0, 0, 0): entered_cell({"stringValue": "old"})})
+        erased = self.build([write("明細", "A1", [[None]])], {(0, 0, 0): entered_cell({"stringValue": "old"})})
         self.assertTrue(undo.matches_applied_state(erased.payload, reviewed({})))
         computed_only = {(0, 0, 0): {"effectiveValue": {"stringValue": "new"}}}
         self.assertFalse(undo.matches_applied_state(erased.payload, reviewed(computed_only)))
 
-        result = self.build([write("明細", "A1", [["new"]])],
-                            {(0, 0, 0): entered_cell({"stringValue": "old"})})
+        result = self.build([write("明細", "A1", [["new"]])], {(0, 0, 0): entered_cell({"stringValue": "old"})})
         self.assertFalse(undo.matches_applied_state(result.payload, reviewed(computed_only)))
 
         # An effective value beside a real entered value (a formula result,
         # or an equal string the projection would drop) is not computed-only.
-        formula = self.build([write("明細", "A1", [[{"formula": "=1+1"}]])],
-                             {(0, 0, 0): entered_cell({"stringValue": "old"})})
-        formula_now = {(0, 0, 0): entered_cell({"formulaValue": "=1+1"},
-                                               effectiveValue={"numberValue": 2})}
+        formula = self.build(
+            [write("明細", "A1", [[{"formula": "=1+1"}]])], {(0, 0, 0): entered_cell({"stringValue": "old"})}
+        )
+        formula_now = {(0, 0, 0): entered_cell({"formulaValue": "=1+1"}, effectiveValue={"numberValue": 2})}
         self.assertTrue(undo.matches_applied_state(formula.payload, reviewed(formula_now)))
-        string_now = {(0, 0, 0): entered_cell({"stringValue": "new"},
-                                              effectiveValue={"stringValue": "new"})}
+        string_now = {(0, 0, 0): entered_cell({"stringValue": "new"}, effectiveValue={"stringValue": "new"})}
         self.assertTrue(undo.matches_applied_state(result.payload, reviewed(string_now)))
 
     def test_note_only_restore_ignores_value_side_state(self):
-        result = self.build([note("明細", "A1", "applied")],
-                            {(0, 0, 0): entered_cell({"stringValue": "keep"}, note="old")})
+        result = self.build(
+            [note("明細", "A1", "applied")], {(0, 0, 0): entered_cell({"stringValue": "keep"}, note="old")}
+        )
         later_cells = [
             entered_cell({"stringValue": "changed"}, note="applied", textFormatRuns=True),
             entered_cell({"stringValue": "changed"}, note="applied", chipRuns=True),
@@ -460,18 +466,18 @@ class RestoreAndConflictTest(unittest.TestCase):
         ]
         for cell_now in later_cells:
             with self.subTest(cell_now=sorted(cell_now)):
-                self.assertTrue(undo.matches_applied_state(
-                    result.payload, reviewed({(0, 0, 0): cell_now})))
+                self.assertTrue(undo.matches_applied_state(result.payload, reviewed({(0, 0, 0): cell_now})))
         restored = undo.build_undo_plan(result.payload, spreadsheet_id=SID, tabs=TABS)
         self.assertEqual([op["op"] for op in restored.changes], ["note"])
 
     def test_both_fields_restore_conflicts_on_later_runs(self):
-        result = self.build([write("明細", "A1", [["new"]]), note("明細", "A1", "new note")],
-                            {(0, 0, 0): entered_cell({"stringValue": "old"}, note="old note")})
+        result = self.build(
+            [write("明細", "A1", [["new"]]), note("明細", "A1", "new note")],
+            {(0, 0, 0): entered_cell({"stringValue": "old"}, note="old note")},
+        )
         plain = {(0, 0, 0): entered_cell({"stringValue": "new"}, note="new note")}
         self.assertTrue(undo.matches_applied_state(result.payload, reviewed(plain)))
-        with_chip = {(0, 0, 0): entered_cell({"stringValue": "new"}, note="new note",
-                                             chipRuns=True)}
+        with_chip = {(0, 0, 0): entered_cell({"stringValue": "new"}, note="new note", chipRuns=True)}
         self.assertFalse(undo.matches_applied_state(result.payload, reviewed(with_chip)))
 
     def test_snapshot_projection_markers_reach_the_conflict_check(self):
@@ -481,17 +487,13 @@ class RestoreAndConflictTest(unittest.TestCase):
         def projected(raw):
             return _kept_cell(raw, {"write"})
 
-        result = self.build([write("明細", "A1", [["new"]])],
-                            {(0, 0, 0): entered_cell({"stringValue": "old"})})
-        plain_raw = {"userEnteredValue": {"stringValue": "new"},
-                     "effectiveValue": {"stringValue": "new"}}
+        result = self.build([write("明細", "A1", [["new"]])], {(0, 0, 0): entered_cell({"stringValue": "old"})})
+        plain_raw = {"userEnteredValue": {"stringValue": "new"}, "effectiveValue": {"stringValue": "new"}}
         self.assertEqual(projected(plain_raw), {"userEnteredValue": {"stringValue": "new"}})
-        self.assertTrue(undo.matches_applied_state(
-            result.payload, reviewed({(0, 0, 0): projected(plain_raw)})))
+        self.assertTrue(undo.matches_applied_state(result.payload, reviewed({(0, 0, 0): projected(plain_raw)})))
 
         rich_raws = [
-            {"userEnteredValue": {"stringValue": "new"},
-             "textFormatRuns": [{"format": {"bold": True}}]},
+            {"userEnteredValue": {"stringValue": "new"}, "textFormatRuns": [{"format": {"bold": True}}]},
             {"userEnteredValue": {"stringValue": "new"}, "chipRuns": [{"chip": {}}]},
             {"userEnteredValue": {"stringValue": "new"}, "pivotTable": {"source": {}}},
             {"userEnteredValue": {"stringValue": "new"}, "dataSourceTable": {}},
@@ -499,39 +501,43 @@ class RestoreAndConflictTest(unittest.TestCase):
         for raw in rich_raws:
             with self.subTest(raw=sorted(raw)):
                 kept = projected(raw)
-                self.assertTrue(any(kept.get(name) is True
-                                    for name in ("textFormatRuns", "chipRuns",
-                                                 "pivotTable", "dataSourceTable")))
-                self.assertFalse(undo.matches_applied_state(
-                    result.payload, reviewed({(0, 0, 0): kept})))
+                self.assertTrue(
+                    any(
+                        kept.get(name) is True
+                        for name in ("textFormatRuns", "chipRuns", "pivotTable", "dataSourceTable")
+                    )
+                )
+                self.assertFalse(undo.matches_applied_state(result.payload, reviewed({(0, 0, 0): kept})))
 
-        erased = self.build([write("明細", "A1", [[None]])],
-                            {(0, 0, 0): entered_cell({"stringValue": "old"})})
+        erased = self.build([write("明細", "A1", [[None]])], {(0, 0, 0): entered_cell({"stringValue": "old"})})
         computed_raw = {"effectiveValue": {"numberValue": 1}}
         self.assertEqual(projected(computed_raw), {"effectiveValue": {"numberValue": 1}})
-        self.assertFalse(undo.matches_applied_state(
-            erased.payload, reviewed({(0, 0, 0): projected(computed_raw)})))
+        self.assertFalse(undo.matches_applied_state(erased.payload, reviewed({(0, 0, 0): projected(computed_raw)})))
 
-        formula = self.build([write("明細", "A1", [[{"formula": "=1+1"}]])],
-                             {(0, 0, 0): entered_cell({"stringValue": "old"})})
-        formula_raw = {"userEnteredValue": {"formulaValue": "=1+1"},
-                       "effectiveValue": {"numberValue": 2}}
-        self.assertTrue(undo.matches_applied_state(
-            formula.payload, reviewed({(0, 0, 0): projected(formula_raw)})))
+        formula = self.build(
+            [write("明細", "A1", [[{"formula": "=1+1"}]])], {(0, 0, 0): entered_cell({"stringValue": "old"})}
+        )
+        formula_raw = {"userEnteredValue": {"formulaValue": "=1+1"}, "effectiveValue": {"numberValue": 2}}
+        self.assertTrue(undo.matches_applied_state(formula.payload, reviewed({(0, 0, 0): projected(formula_raw)})))
 
     def test_malformed_payloads_are_rejected_generically(self):
         secret = "sentinel-value"
-        good = self.build([write("明細", "A1", [["new"]])],
-                          {(0, 0, 0): entered_cell({"stringValue": "old"})})
+        good = self.build([write("明細", "A1", [["new"]])], {(0, 0, 0): entered_cell({"stringValue": "old"})})
         data = json.loads(good.payload)
         bad_payloads = [
-            "", "not json", {}, {"v": 2, "cells": data["cells"], "applied_digest": data["applied_digest"]},
+            "",
+            "not json",
+            {},
+            {"v": 2, "cells": data["cells"], "applied_digest": data["applied_digest"]},
             {"v": 1, "cells": [], "applied_digest": data["applied_digest"]},
             {"v": 1, "cells": [[0, 0, 0, {}], [0, 0, 0, {}]], "applied_digest": data["applied_digest"]},
             {"v": 1, "cells": [[0, -1, 0, {}]], "applied_digest": data["applied_digest"]},
             {"v": 1, "cells": [[True, 0, 0, {}]], "applied_digest": data["applied_digest"]},
-            {"v": 1, "cells": [[0, 0, 0, {"stringValue": secret, "numberValue": 1}]],
-             "applied_digest": data["applied_digest"]},
+            {
+                "v": 1,
+                "cells": [[0, 0, 0, {"stringValue": secret, "numberValue": 1}]],
+                "applied_digest": data["applied_digest"],
+            },
             {"v": 1, "cells": [[0, 0, 0, {"note": 1}]], "applied_digest": data["applied_digest"]},
             {"v": 1, "cells": data["cells"], "applied_digest": "not-a-digest"},
             {"v": 1, "cells": data["cells"]},
@@ -545,8 +551,7 @@ class RestoreAndConflictTest(unittest.TestCase):
                 self.assertFalse(undo.matches_applied_state(bad, reviewed({})))
 
     def test_restore_with_unknown_tab_is_rejected_generically(self):
-        result = self.build([write("別", "A1", [["new"]])],
-                            {(1, 0, 0): entered_cell({"stringValue": "old"})})
+        result = self.build([write("別", "A1", [["new"]])], {(1, 0, 0): entered_cell({"stringValue": "old"})})
         with self.assertRaises(ReviewError) as stopped:
             undo.build_undo_plan(result.payload, spreadsheet_id=SID, tabs={"明細": 0})
         self.assertEqual(stopped.exception.reason, "request_invalid")
@@ -559,14 +564,22 @@ class RestoreAndConflictTest(unittest.TestCase):
         # tab to be GRID) stopped the undo of unrelated GRID cells.
         from spsheet_write.changes import compile_changes
 
-        result = self.build([write("明細", "A1", [["new"]])],
-                            {(0, 0, 0): entered_cell({"stringValue": "old"})})
+        result = self.build([write("明細", "A1", [["new"]])], {(0, 0, 0): entered_cell({"stringValue": "old"})})
         tabs = {"明細": 0, "チャート": 9}
-        meta = {"spreadsheetId": SID, "sheets": [
-            {"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID",
-                            "gridProperties": {"rowCount": 10, "columnCount": 5}}},
-            {"properties": {"sheetId": 9, "title": "チャート", "sheetType": "OBJECT"}},
-        ]}
+        meta = {
+            "spreadsheetId": SID,
+            "sheets": [
+                {
+                    "properties": {
+                        "sheetId": 0,
+                        "title": "明細",
+                        "sheetType": "GRID",
+                        "gridProperties": {"rowCount": 10, "columnCount": 5},
+                    }
+                },
+                {"properties": {"sheetId": 9, "title": "チャート", "sheetType": "OBJECT"}},
+            ],
+        }
         restored = undo.build_undo_plan(result.payload, spreadsheet_id=SID, tabs=tabs)
         self.assertEqual(restored.tabs, {"明細": 0})
         self.assertEqual(restored.changes, [write("明細", "A1", [["old"]])])
@@ -574,18 +587,23 @@ class RestoreAndConflictTest(unittest.TestCase):
         self.assertEqual(len(batch.requests), 1)
 
         # The target tab itself is still type-checked against live metadata.
-        object_target = {"spreadsheetId": SID, "sheets": [
-            {"properties": {"sheetId": 0, "title": "明細", "sheetType": "OBJECT"}},
-        ]}
+        object_target = {
+            "spreadsheetId": SID,
+            "sheets": [
+                {"properties": {"sheetId": 0, "title": "明細", "sheetType": "OBJECT"}},
+            ],
+        }
         with self.assertRaises(ReviewError) as stopped:
             compile_changes(restored, object_target)
         self.assertEqual(stopped.exception.reason, "target_changed")
 
         # Whole-mapping validation is kept: duplicate gids, an unknown
         # target gid and a bad book id still reject the whole plan.
-        for bad_tabs, book in (({"明細": 0, "複製": 0}, SID),
-                               ({"別": 1}, SID),
-                               ({"明細": 0, "チャート": 9}, "bad-book")):
+        for bad_tabs, book in (
+            ({"明細": 0, "複製": 0}, SID),
+            ({"別": 1}, SID),
+            ({"明細": 0, "チャート": 9}, "bad-book"),
+        ):
             with self.subTest(tabs=bad_tabs, book=book):
                 with self.assertRaises(ReviewError) as stopped:
                     undo.build_undo_plan(result.payload, spreadsheet_id=book, tabs=bad_tabs)
@@ -594,10 +612,14 @@ class RestoreAndConflictTest(unittest.TestCase):
 
     def test_restore_plan_compiles_through_normal_path(self):
         from spsheet_write.changes import compile_changes
-        result = self.build([write("明細", "A1:B1", [["new1", None]]),
-                             note("明細", "A1", "memo")],
-                            {(0, 0, 0): entered_cell({"stringValue": "old1"}, note="old memo"),
-                             (0, 0, 1): entered_cell({"stringValue": "old2"})})
+
+        result = self.build(
+            [write("明細", "A1:B1", [["new1", None]]), note("明細", "A1", "memo")],
+            {
+                (0, 0, 0): entered_cell({"stringValue": "old1"}, note="old memo"),
+                (0, 0, 1): entered_cell({"stringValue": "old2"}),
+            },
+        )
         restored = undo.build_undo_plan(result.payload, spreadsheet_id=SID, tabs=TABS)
         batch = compile_changes(restored)
         fields = [request[next(iter(request))].get("fields") for request in batch.requests]

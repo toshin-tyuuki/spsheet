@@ -22,21 +22,36 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 
 from spsheet_core import column, quote_sheet
-from collections import Counter
 
 FORMAT_VERSION = 2
 ERROR_RANGE_LIMIT = 20
 INLINE_DEPTH = 6  # containers at this nesting depth or deeper are written on one line
 INLINE_WIDTH = 80  # shorter containers are written on one line at any depth
 
-LIST_SECTIONS = ("formulas", "dependencies", "dynamic_references", "formula_analysis_issues",
-                 "errors", "pivot_tables", "data_validations", "cell_formats", "conditional_formats", "setting_dependencies",
-                 "merges", "protected_ranges", "filter_views", "tables", "row_groups", "column_groups",
-                 "charts", "banded_ranges")
-PROPERTY_KEYS = {"sheetId", "title", "index", "hidden", "sheetType", "gridProperties",
-                 "rightToLeft", "tabColorStyle"}
+LIST_SECTIONS = (
+    "formulas",
+    "dependencies",
+    "dynamic_references",
+    "formula_analysis_issues",
+    "errors",
+    "pivot_tables",
+    "data_validations",
+    "cell_formats",
+    "conditional_formats",
+    "setting_dependencies",
+    "merges",
+    "protected_ranges",
+    "filter_views",
+    "tables",
+    "row_groups",
+    "column_groups",
+    "charts",
+    "banded_ranges",
+)
+PROPERTY_KEYS = {"sheetId", "title", "index", "hidden", "sheetType", "gridProperties", "rightToLeft", "tabColorStyle"}
 GRID_KEYS = {"rowCount", "columnCount", "frozenRowCount", "frozenColumnCount", "hideGridlines"}
 _VERTICAL_RANGE = re.compile(r"([A-Z]{1,3})([0-9]+)(?::([A-Z]{1,3})([0-9]+))?")
 
@@ -54,7 +69,9 @@ def grid_range_coords(grid_range):
     if not isinstance(grid_range, dict):
         return None
     values = [grid_range.get(key) for key in ("startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex")]
-    if any(value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0) for value in values):
+    if any(
+        value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0) for value in values
+    ):
         return None
     row0, row1, col0, col1 = values
     # A GridRange is half-open: an end at or before the start is empty, not "to the end".
@@ -149,7 +166,9 @@ def _validation(item):
         out["dropdown"] = rule["showCustomUi"]
     if "inputMessage" in rule:
         out["input_message"] = rule["inputMessage"]
-    extra = {key: value for key, value in rule.items() if key not in ("condition", "strict", "showCustomUi", "inputMessage")}
+    extra = {
+        key: value for key, value in rule.items() if key not in ("condition", "strict", "showCustomUi", "inputMessage")
+    }
     if extra:
         out.setdefault("extra", {}).update(extra)
     out.update({key: value for key, value in item.items() if key != "rule"})
@@ -159,7 +178,11 @@ def _validation(item):
 def _conditional_format(item, titles: dict):
     if not isinstance(item, dict):
         return item
-    out = {"ranges": [grid_range_a1(r, titles) or r for r in item["ranges"]]} if isinstance(item.get("ranges"), list) else {}
+    out = (
+        {"ranges": [grid_range_a1(r, titles) or r for r in item["ranges"]]}
+        if isinstance(item.get("ranges"), list)
+        else {}
+    )
     boolean = item.get("booleanRule")
     if isinstance(boolean, dict):
         out.update(_condition(boolean.get("condition")))
@@ -261,8 +284,11 @@ def _filter_specs(specs):
         if type(col) is int and col >= 0:
             entry["column_index"] = col
         crit = spec.get("filterCriteria")
-        cond_type = (crit["condition"].get("type") if isinstance(crit, dict)
-                     and isinstance(crit.get("condition"), dict) else None)
+        cond_type = (
+            crit["condition"].get("type")
+            if isinstance(crit, dict) and isinstance(crit.get("condition"), dict)
+            else None
+        )
         if isinstance(cond_type, str) and cond_type:
             entry["condition_type"] = cond_type
         if entry:
@@ -370,17 +396,21 @@ def _chart_sources(value):
             yield from _chart_sources(member)
     elif isinstance(value, dict):
         for key, child in value.items():
-            if key == "sourceRange" and isinstance(child, dict) \
-                    and isinstance(child.get("sources"), list):
+            if key == "sourceRange" and isinstance(child, dict) and isinstance(child.get("sources"), list):
                 yield from child["sources"]
             else:
                 yield from _chart_sources(child)
 
 
 _CHART_KINDS = {
-    "pieChart": "PIE", "histogramChart": "HISTOGRAM", "bubbleChart": "BUBBLE",
-    "orgChart": "ORG", "waterfallChart": "WATERFALL", "candlestickChart": "CANDLESTICK",
-    "treemapChart": "TREEMAP", "scorecardChart": "SCORECARD",
+    "pieChart": "PIE",
+    "histogramChart": "HISTOGRAM",
+    "bubbleChart": "BUBBLE",
+    "orgChart": "ORG",
+    "waterfallChart": "WATERFALL",
+    "candlestickChart": "CANDLESTICK",
+    "treemapChart": "TREEMAP",
+    "scorecardChart": "SCORECARD",
 }
 
 
@@ -404,19 +434,24 @@ def _chart(item, titles: dict):
             out["kind"] = kind
         # legendPosition lives inside the kind body (basicChart, pieChart,
         # histogramChart, ...), never directly on ChartSpec.
-        bodies = [basic] + [spec[key] for key in _CHART_KINDS
-                            if isinstance(spec.get(key), dict)]
+        bodies = [basic] + [spec[key] for key in _CHART_KINDS if isinstance(spec.get(key), dict)]
         for body in bodies:
             legend = body.get("legendPosition") if isinstance(body, dict) else None
             if isinstance(legend, str) and legend:
                 out["legend_position"] = legend
                 break
-        domain_titles = [entry["axisTitle"] for entry in basic.get("domains", [])
-                         if isinstance(entry, dict) and isinstance(entry.get("axisTitle"), str)]
+        domain_titles = [
+            entry["axisTitle"]
+            for entry in basic.get("domains", [])
+            if isinstance(entry, dict) and isinstance(entry.get("axisTitle"), str)
+        ]
         if domain_titles:
             out["domain_axis_titles"] = domain_titles
-        series_titles = [entry["axisTitle"] for entry in basic.get("series", [])
-                         if isinstance(entry, dict) and isinstance(entry.get("axisTitle"), str)]
+        series_titles = [
+            entry["axisTitle"]
+            for entry in basic.get("series", [])
+            if isinstance(entry, dict) and isinstance(entry.get("axisTitle"), str)
+        ]
         if series_titles:
             out["series_axis_titles"] = series_titles
         sources = []
@@ -429,13 +464,17 @@ def _chart(item, titles: dict):
     position = item.get("position") if isinstance(item.get("position"), dict) else {}
     overlay = position.get("overlayPosition") if isinstance(position.get("overlayPosition"), dict) else {}
     anchor = overlay.get("anchorCell") if isinstance(overlay.get("anchorCell"), dict) else None
-    if anchor is not None and type(anchor.get("rowIndex", 0)) is int \
-            and type(anchor.get("columnIndex", 0)) is int:
-        text = grid_range_a1({
-            "sheetId": anchor.get("sheetId", 0),
-            "startRowIndex": anchor.get("rowIndex", 0), "endRowIndex": anchor.get("rowIndex", 0) + 1,
-            "startColumnIndex": anchor.get("columnIndex", 0),
-            "endColumnIndex": anchor.get("columnIndex", 0) + 1}, titles)
+    if anchor is not None and type(anchor.get("rowIndex", 0)) is int and type(anchor.get("columnIndex", 0)) is int:
+        text = grid_range_a1(
+            {
+                "sheetId": anchor.get("sheetId", 0),
+                "startRowIndex": anchor.get("rowIndex", 0),
+                "endRowIndex": anchor.get("rowIndex", 0) + 1,
+                "startColumnIndex": anchor.get("columnIndex", 0),
+                "endColumnIndex": anchor.get("columnIndex", 0) + 1,
+            },
+            titles,
+        )
         if text is not None:
             out["anchor"] = text
     return out
@@ -469,7 +508,10 @@ def _sheet(sheet: dict, titles: dict) -> dict:
             if not value and key != "pivot_tables":
                 continue
             if key == "formulas":
-                out[key] = [{k: v for k, v in item.items() if k != "normalized"} if isinstance(item, dict) else item for item in value]
+                out[key] = [
+                    {k: v for k, v in item.items() if k != "normalized"} if isinstance(item, dict) else item
+                    for item in value
+                ]
             elif key == "errors":
                 out[key] = [_error(item) for item in value]
             elif key == "data_validations":
@@ -498,11 +540,16 @@ def _sheet(sheet: dict, titles: dict) -> dict:
 
 
 def _total(items, key: str) -> int:
-    return sum(item[key] for item in items if isinstance(item, dict) and isinstance(item.get(key), int) and not isinstance(item[key], bool))
+    return sum(
+        item[key]
+        for item in items
+        if isinstance(item, dict) and isinstance(item.get(key), int) and not isinstance(item[key], bool)
+    )
 
 
 def overview_item(sheet: dict) -> dict:
     """One line about a v2 sheet: size, how many formulas and errors, and what it refers to."""
+
     def listed(key):  # a value that is not a list counts as empty; review_output reports it as unknown
         value = sheet.get(key)
         return value if isinstance(value, list) else []
@@ -526,13 +573,19 @@ def overview_item(sheet: dict) -> dict:
         item["imports"] = imports
     if listed("dynamic_references"):
         item["dynamic_cells"] = len(listed("dynamic_references"))
-    unparsed = [issue for issue in listed("formula_analysis_issues")
-                if isinstance(issue, dict) and issue.get("unparsed") is True]
+    unparsed = [
+        issue
+        for issue in listed("formula_analysis_issues")
+        if isinstance(issue, dict) and issue.get("unparsed") is True
+    ]
     if unparsed:
         item["unparsed_cells"] = len(unparsed)
     for resolution, key in (("Unresolved", "unresolved_cells"), ("Ambiguous", "ambiguous_cells")):
-        count = sum(issue.get("unparsed") is not True and issue.get("resolution") == resolution
-                    for issue in listed("formula_analysis_issues") if isinstance(issue, dict))
+        count = sum(
+            issue.get("unparsed") is not True and issue.get("resolution") == resolution
+            for issue in listed("formula_analysis_issues")
+            if isinstance(issue, dict)
+        )
         if count:
             item[key] = count
     return item
@@ -545,8 +598,11 @@ def _spreadsheet(spreadsheet: dict) -> dict:
         if isinstance(props, dict) and isinstance(props.get("title"), str):
             sid = props.get("sheetId", 0)
             titles[sid] = props["title"] if sid not in titles else None
-    sheets = [_sheet(sheet, titles) if isinstance(sheet, dict) else sheet for sheet in spreadsheet.get("sheets", [])] \
-        if isinstance(spreadsheet.get("sheets"), list) else None
+    sheets = (
+        [_sheet(sheet, titles) if isinstance(sheet, dict) else sheet for sheet in spreadsheet.get("sheets", [])]
+        if isinstance(spreadsheet.get("sheets"), list)
+        else None
+    )
     out = {}
     for key, value in spreadsheet.items():
         if key in ("named_ranges", "sheets") and sheets is not None and "overview" not in out:
@@ -555,7 +611,8 @@ def _spreadsheet(spreadsheet: dict) -> dict:
             if value:
                 out[key] = [
                     {**item, "range": grid_range_a1(item["range"], titles) or item["range"]}
-                    if isinstance(item, dict) and "range" in item else item
+                    if isinstance(item, dict) and "range" in item
+                    else item
                     for item in value
                 ]
         elif key == "sheets" and sheets is not None:
@@ -624,7 +681,9 @@ def _dump(value, depth: int) -> str:
             return rendered
     pad, close = "  " * (depth + 1), "  " * depth
     if isinstance(value, dict):
-        body = ",\n".join(f"{pad}{json.dumps(key, ensure_ascii=False)}: {_dump(item, depth + 1)}" for key, item in value.items())
+        body = ",\n".join(
+            f"{pad}{json.dumps(key, ensure_ascii=False)}: {_dump(item, depth + 1)}" for key, item in value.items()
+        )
         return "{\n" + body + "\n" + close + "}"
     return "[\n" + ",\n".join(pad + _dump(item, depth + 1) for item in value) + "\n" + close + "]"
 

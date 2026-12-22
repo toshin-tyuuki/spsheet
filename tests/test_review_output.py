@@ -27,37 +27,75 @@ class RichHTTP:
                 "properties": {"title": "評価表_サンプル", "locale": "ja_JP"},
                 "namedRanges": [{"name": "対象者リスト", "range": {"sheetId": 1}}],
                 "sheets": [
-                    {"properties": {"sheetId": 1, "title": "名簿", "sheetType": "GRID", "gridProperties": {"rowCount": 3, "columnCount": 3}},
-                     "conditionalFormats": [{
-                         "ranges": [{"sheetId": 1}],
-                         "booleanRule": {"condition": {"type": "TEXT_EQ", "values": [{"userEnteredValue": "サンプル花子"}]},
-                                         "format": {"textFormat": {"bold": True}}},
-                     }]},
-                    {"properties": {"sheetId": 2, "title": "評価_山田", "sheetType": "GRID", "gridProperties": {"rowCount": 2, "columnCount": 2}},
-                     "conditionalFormats": []},
+                    {
+                        "properties": {
+                            "sheetId": 1,
+                            "title": "名簿",
+                            "sheetType": "GRID",
+                            "gridProperties": {"rowCount": 3, "columnCount": 3},
+                        },
+                        "conditionalFormats": [
+                            {
+                                "ranges": [{"sheetId": 1}],
+                                "booleanRule": {
+                                    "condition": {"type": "TEXT_EQ", "values": [{"userEnteredValue": "サンプル花子"}]},
+                                    "format": {"textFormat": {"bold": True}},
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "properties": {
+                            "sheetId": 2,
+                            "title": "評価_山田",
+                            "sheetType": "GRID",
+                            "gridProperties": {"rowCount": 2, "columnCount": 2},
+                        },
+                        "conditionalFormats": [],
+                    },
                 ],
             }
         if fields == s.GRID_FIELDS:
             sheet_title = params["ranges"].split("!")[0].strip("'")
             if sheet_title == "名簿":
                 rows = [
-                    {"values": [
-                        {"userEnteredValue": {"formulaValue": '=IF(A2="サンプル太郎","要面談","")'}},
-                        {"dataValidation": {"condition": {"type": "ONE_OF_LIST", "values": [
-                            {"userEnteredValue": "合格"}, {"userEnteredValue": "不合格"}]}}},
-                        {"userEnteredValue": {"formulaValue": f'=IMPORTRANGE("https://docs.google.com/spreadsheets/d/{OTHER}","A1")'}},
-                    ]},
-                    {"values": [
-                        {"userEnteredValue": {"formulaValue": '=IF(A3="サンプル太郎","要面談","")'}},
-                        {"userEnteredValue": {"formulaValue": '=\'評価_山田\'!B1&"taro@example.com"'}},
-                    ]},
+                    {
+                        "values": [
+                            {"userEnteredValue": {"formulaValue": '=IF(A2="サンプル太郎","要面談","")'}},
+                            {
+                                "dataValidation": {
+                                    "condition": {
+                                        "type": "ONE_OF_LIST",
+                                        "values": [{"userEnteredValue": "合格"}, {"userEnteredValue": "不合格"}],
+                                    }
+                                }
+                            },
+                            {
+                                "userEnteredValue": {
+                                    "formulaValue": f'=IMPORTRANGE("https://docs.google.com/spreadsheets/d/{OTHER}","A1")'
+                                }
+                            },
+                        ]
+                    },
+                    {
+                        "values": [
+                            {"userEnteredValue": {"formulaValue": '=IF(A3="サンプル太郎","要面談","")'}},
+                            {"userEnteredValue": {"formulaValue": "='評価_山田'!B1&\"taro@example.com\""}},
+                        ]
+                    },
                 ]
             else:
                 rows = [{"values": [{"userEnteredValue": {"formulaValue": '=VLOOKUP("090-1234-5678",A:B,2,FALSE)'}}]}]
             sheet_id = 1 if sheet_title == "名簿" else 2
-            return {"spreadsheetId": spreadsheet_id,
-                    "sheets": [{"properties": {"sheetId": sheet_id, "title": sheet_title, "sheetType": "GRID"},
-                                "data": [{"rowData": rows}]}]}
+            return {
+                "spreadsheetId": spreadsheet_id,
+                "sheets": [
+                    {
+                        "properties": {"sheetId": sheet_id, "title": sheet_title, "sheetType": "GRID"},
+                        "data": [{"rowData": rows}],
+                    }
+                ],
+            }
         raise AssertionError(fields)
 
 
@@ -65,8 +103,11 @@ def raw_structure_output():
     client = type("Client", (), {"http_client": RichHTTP()})()
     args = argparse.Namespace(chunk_rows=None, include_setting_values=False, header=[])
     data, imports = s.inspect_one(client, SID, args)
-    return {"extracted_at_utc": "2026-12-05T00:00:00+00:00", "spreadsheets": [data],
-            "unfollowed_import_ids": sorted(imports)}
+    return {
+        "extracted_at_utc": "2026-12-05T00:00:00+00:00",
+        "spreadsheets": [data],
+        "unfollowed_import_ids": sorted(imports),
+    }
 
 
 def real_structure_output():
@@ -75,8 +116,10 @@ def real_structure_output():
 
 class FormulaHelpersTest(unittest.TestCase):
     def test_authored_text_unescapes_literals_and_skips_references(self):
-        self.assertEqual(formula.authored_text('=IF(A1="x""y","a","")&Sheet1!B2'),
-                         [("literal", 'x"y'), ("literal", "a"), ("literal", ""), ("sheet", "Sheet1")])
+        self.assertEqual(
+            formula.authored_text('=IF(A1="x""y","a","")&Sheet1!B2'),
+            [("literal", 'x"y'), ("literal", "a"), ("literal", ""), ("sheet", "Sheet1")],
+        )
         self.assertEqual(formula.authored_text("=SUM(A1:B2)"), [])
 
     def test_unterminated_literal_is_detected(self):
@@ -121,11 +164,28 @@ class CollectTest(unittest.TestCase):
         document = real_structure_output()
         document["spreadsheets"][0]["headers"] = [{"sheet": "名簿", "cell": "A1", "value": "氏名"}]
         document["spreadsheets"][0]["sheets"][0]["formulas"].append(
-            {"formula": '=IF(A1,"途中の山田', "normalized": "UNPARSED", "count": 1, "ranges": ["Z9"]})
+            {"formula": '=IF(A1,"途中の山田', "normalized": "UNPARSED", "count": 1, "ranges": ["Z9"]}
+        )
         document["reviewed_cells"] = [
-            {"sheet": "名簿", "cell": "A2", "source": "input", "value_type": "string", "value": "b3xq7k2m", "display_value": "b3xq7k2m",
-             "masked": True, "mask_group": "氏名", "original_value_type": "string"},
-            {"sheet": "名簿", "cell": "B2", "source": "input", "value_type": "number", "value": 85, "display_value": "85"},
+            {
+                "sheet": "名簿",
+                "cell": "A2",
+                "source": "input",
+                "value_type": "string",
+                "value": "b3xq7k2m",
+                "display_value": "b3xq7k2m",
+                "masked": True,
+                "mask_group": "氏名",
+                "original_value_type": "string",
+            },
+            {
+                "sheet": "名簿",
+                "cell": "B2",
+                "source": "input",
+                "value_type": "number",
+                "value": 85,
+                "display_value": "85",
+            },
         ]
         report = ro.collect(document)
         self.assertEqual(set(report.entries["header"]), {"氏名"})
@@ -138,13 +198,45 @@ class CollectTest(unittest.TestCase):
     def test_reviewed_mask_count_uses_the_saved_masked_flag_not_the_label_prefix(self):
         document = real_structure_output()
         document["reviewed_cells"] = [
-            {"sheet": "名簿", "cell": "A2", "source": "input", "value_type": "string", "value": "〈仮名1〉", "display_value": "〈仮名1〉"},
-            {"sheet": "名簿", "cell": "A3", "source": "input", "value_type": "string", "value": "〈仮名2〉", "display_value": "〈仮名2〉",
-             "masked": False},
-            {"sheet": "名簿", "cell": "A4", "source": "input", "value_type": "string", "value": "k7m2p9q4", "display_value": "k7m2p9q4",
-             "masked": True, "mask_group": "氏名", "original_value_type": "string"},
-            {"sheet": "名簿", "cell": "A5", "source": "input", "value_type": "string", "value": "k7m2p9q4", "display_value": "k7m2p9q4",
-             "masked": True, "mask_group": "部署", "original_value_type": "string"},
+            {
+                "sheet": "名簿",
+                "cell": "A2",
+                "source": "input",
+                "value_type": "string",
+                "value": "〈仮名1〉",
+                "display_value": "〈仮名1〉",
+            },
+            {
+                "sheet": "名簿",
+                "cell": "A3",
+                "source": "input",
+                "value_type": "string",
+                "value": "〈仮名2〉",
+                "display_value": "〈仮名2〉",
+                "masked": False,
+            },
+            {
+                "sheet": "名簿",
+                "cell": "A4",
+                "source": "input",
+                "value_type": "string",
+                "value": "k7m2p9q4",
+                "display_value": "k7m2p9q4",
+                "masked": True,
+                "mask_group": "氏名",
+                "original_value_type": "string",
+            },
+            {
+                "sheet": "名簿",
+                "cell": "A5",
+                "source": "input",
+                "value_type": "string",
+                "value": "k7m2p9q4",
+                "display_value": "k7m2p9q4",
+                "masked": True,
+                "mask_group": "部署",
+                "original_value_type": "string",
+            },
         ]
         text = ro.render(ro.collect(document))
         self.assertIn("承認済みセル値: 4 件（うち仮名 2 件）", text)
@@ -152,8 +244,22 @@ class CollectTest(unittest.TestCase):
     def test_a_reviewed_value_is_flagged_even_when_only_the_saved_value_looks_personal(self):
         document = real_structure_output()
         document["reviewed_cells"] = [
-            {"sheet": "名簿", "cell": "A2", "source": "input", "value_type": "number", "value": 12345678, "display_value": "12,345,678"},
-            {"sheet": "名簿", "cell": "A3", "source": "input", "value_type": "string", "value": "taro@example.com", "display_value": ""},
+            {
+                "sheet": "名簿",
+                "cell": "A2",
+                "source": "input",
+                "value_type": "number",
+                "value": 12345678,
+                "display_value": "12,345,678",
+            },
+            {
+                "sheet": "名簿",
+                "cell": "A3",
+                "source": "input",
+                "value_type": "string",
+                "value": "taro@example.com",
+                "display_value": "",
+            },
         ]
         text = ro.render(ro.collect(document))
         self.assertIn('⚠ [承認済みセル値] "12345678"  （長い数字列）', text)
@@ -165,19 +271,29 @@ class CollectTest(unittest.TestCase):
         document["spreadsheets"][0]["owner_notes"] = "メモ"
         document["spreadsheets"][0]["sheets"][0]["comments"] = ["山田さんへ"]
         report = ro.collect(document)
-        self.assertEqual(set(report.unknown), {"最上位の項目 new_top_level", "スプレッドシート内の項目 owner_notes", "シート内の項目 comments"})
+        self.assertEqual(
+            set(report.unknown),
+            {"最上位の項目 new_top_level", "スプレッドシート内の項目 owner_notes", "シート内の項目 comments"},
+        )
         self.assertIn("知らない項目", ro.render(report))
 
     def test_unlisted_rule_text_lands_in_other(self):
         document = real_structure_output()
         document["spreadsheets"][0]["sheets"][0]["data_validations"].append(
-            {"rule": {"condition": {"type": "CUSTOM", "note": "個人メモ"}}, "ranges": ["C1"]})
+            {"rule": {"condition": {"type": "CUSTOM", "note": "個人メモ"}}, "ranges": ["C1"]}
+        )
         self.assertEqual(set(ro.collect(document).entries["other"]), {"個人メモ"})
 
     def test_rule_formulas_contribute_their_string_literals(self):
         document = raw_structure_output()
         document["spreadsheets"][0]["sheets"][1]["data_validations"].append(
-            {"rule": {"condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": '=A1="サンプル次郎"'}]}}, "ranges": ["A1"]})
+            {
+                "rule": {
+                    "condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": '=A1="サンプル次郎"'}]}
+                },
+                "ranges": ["A1"],
+            }
+        )
         self.assertIn("サンプル次郎", ro.collect(compact.to_v2(document)).entries["validation"])
 
     def test_a_value_of_the_wrong_type_is_reported_and_never_crashes(self):
@@ -191,16 +307,25 @@ class CollectTest(unittest.TestCase):
 
         sheet = ("spreadsheets", 0, "sheets", 0)
         cases = [
-            (("unfollowed_import_ids",), "x"), (("failed_imports",), 5), (("reviewed_cells",), 5),
-            ((*sheet, "formulas"), 5), ((*sheet, "dependencies"), 5), ((*sheet, "setting_dependencies"), 5),
-            ((*sheet, "data_validations"), 5), ((*sheet, "conditional_formats"), "x"),
-            (("spreadsheets", 0, "title"), {"a": 1}), (("spreadsheets", 0, "spreadsheet_id"), 5), ((*sheet, "name"), 5),
+            (("unfollowed_import_ids",), "x"),
+            (("failed_imports",), 5),
+            (("reviewed_cells",), 5),
+            ((*sheet, "formulas"), 5),
+            ((*sheet, "dependencies"), 5),
+            ((*sheet, "setting_dependencies"), 5),
+            ((*sheet, "data_validations"), 5),
+            ((*sheet, "conditional_formats"), "x"),
+            (("spreadsheets", 0, "title"), {"a": 1}),
+            (("spreadsheets", 0, "spreadsheet_id"), 5),
+            ((*sheet, "name"), 5),
         ]
         for path, value in cases:
             with self.subTest(path=path):
                 self.assertNotEqual(ro.collect(broken(path, value)).unknown, [])
         nested = real_structure_output()
-        nested["spreadsheets"][0]["sheets"][0]["setting_dependencies"] = [{"dependencies": {"sheets": 5, "imports": "x"}}]
+        nested["spreadsheets"][0]["sheets"][0]["setting_dependencies"] = [
+            {"dependencies": {"sheets": 5, "imports": "x"}}
+        ]
         self.assertEqual(len(ro.collect(nested).unknown), 2)
 
     def test_rejects_unversioned_and_unsupported_structure_output(self):
@@ -242,7 +367,8 @@ class UnknownOnlyTest(unittest.TestCase):
             "overview_nondict": lambda d: d["spreadsheets"][0].update(overview=["x"]),
             "refers_nonlist": lambda d: d["spreadsheets"][0]["overview"][0].update(refers_to=5),
             "setting_deps_badtypes": lambda d: sheet(d).update(
-                setting_dependencies=[{"dependencies": {"sheets": 5, "imports": "x"}}]),
+                setting_dependencies=[{"dependencies": {"sheets": 5, "imports": "x"}}]
+            ),
             "pivot_unknown": lambda d: sheet(d).update(pivot_tables=[{"cell": "A1", "extra": 1}]),
             "pivot_invalid": lambda d: sheet(d).update(pivot_tables=[{"bogus": True}]),
             "pivot_nonlist": lambda d: sheet(d).update(pivot_tables=5),
@@ -256,19 +382,15 @@ class UnknownOnlyTest(unittest.TestCase):
             "overview_nonlist": lambda d: d["spreadsheets"][0].update(overview="x"),
             "sheets_nonlist": lambda d: d["spreadsheets"][0].update(sheets=5),
             "formula_badtypes": lambda d: sheet(d).update(
-                formulas=[{"formula": 5, "ranges": ["A1"]}, "x", {"count": 1}]),
+                formulas=[{"formula": 5, "ranges": ["A1"]}, "x", {"count": 1}]
+            ),
         }
-        for section in ("formulas", "errors", "dependencies", "formula_analysis_issues",
-                        "setting_dependencies"):
-            cases[f"item_bogus_{section}"] = (
-                lambda d, s=section: second_sheet(d).update(**{s: [{"bogus_key": 1}]}))
-            cases[f"item_nonlist_{section}"] = (
-                lambda d, s=section: second_sheet(d).update(**{s: 5}))
-            cases[f"item_nondict_{section}"] = (
-                lambda d, s=section: second_sheet(d).update(**{s: ["x", 7]}))
+        for section in ("formulas", "errors", "dependencies", "formula_analysis_issues", "setting_dependencies"):
+            cases[f"item_bogus_{section}"] = lambda d, s=section: second_sheet(d).update(**{s: [{"bogus_key": 1}]})
+            cases[f"item_nonlist_{section}"] = lambda d, s=section: second_sheet(d).update(**{s: 5})
+            cases[f"item_nondict_{section}"] = lambda d, s=section: second_sheet(d).update(**{s: ["x", 7]})
         for section in ro.LIST_SECTIONS:
-            cases[f"section_nonlist_{section}"] = (
-                lambda d, s=section: second_sheet(d).update(**{s: "x"}))
+            cases[f"section_nonlist_{section}"] = lambda d, s=section: second_sheet(d).update(**{s: "x"})
         for name, mutate in cases.items():
             with self.subTest(case=name):
                 document = real_structure_output()
@@ -278,7 +400,8 @@ class UnknownOnlyTest(unittest.TestCase):
     def test_no_text_is_listed_and_no_formula_is_parsed(self):
         document = real_structure_output()
         document["reviewed_cells"] = [
-            {"sheet": "名簿", "cell": "A2", "source": "input", "value_type": "string", "value": "承認値"}]
+            {"sheet": "名簿", "cell": "A2", "source": "input", "value_type": "string", "value": "承認値"}
+        ]
         with patch.object(formula, "authored_text", wraps=formula.authored_text) as parsed:
             light = ro.collect(copy.deepcopy(document), unknown_only=True)
             self.assertEqual(parsed.call_count, 0)
@@ -291,19 +414,30 @@ class UnknownOnlyTest(unittest.TestCase):
         self.assertIn("サンプル太郎", full.entries["literal"])  # the default listing is untouched
 
     def test_format_rejections_still_raise(self):
-        for document in ([], {}, {"spreadsheets": "x"},
-                         dict(real_structure_output(), format_version=99)):
+        for document in ([], {}, {"spreadsheets": "x"}, dict(real_structure_output(), format_version=99)):
             with self.subTest(document=repr(document)[:40]), self.assertRaises(ValueError):
                 ro.collect(copy.deepcopy(document), unknown_only=True)
 
     def test_locations_keep_first_seen_order_once(self):
-        document = {"format_version": 2, "spreadsheets": [{
-            "spreadsheet_id": SID, "title": "T",
-            "sheets": [{"name": "S", "formulas": [
-                {"formula": '=IF(A1="同じ","値","")', "count": 1, "ranges": ["A1"]},
-                {"formula": '=IF(A2="同じ","値","")', "count": 1, "ranges": ["A1"]},
-                {"formula": '=IF(A3="同じ","値","")', "count": 1, "ranges": ["A2"]},
-            ]}]}]}
+        document = {
+            "format_version": 2,
+            "spreadsheets": [
+                {
+                    "spreadsheet_id": SID,
+                    "title": "T",
+                    "sheets": [
+                        {
+                            "name": "S",
+                            "formulas": [
+                                {"formula": '=IF(A1="同じ","値","")', "count": 1, "ranges": ["A1"]},
+                                {"formula": '=IF(A2="同じ","値","")', "count": 1, "ranges": ["A1"]},
+                                {"formula": '=IF(A3="同じ","値","")', "count": 1, "ranges": ["A2"]},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
         entry = ro.collect(document).entries["literal"]["同じ"]
         self.assertEqual(entry.count, 3)
         self.assertEqual(list(entry.locations), ["S!A1", "S!A2"])
@@ -316,17 +450,32 @@ class RenderTest(unittest.TestCase):
     def test_summary_lists_flagged_values_first_and_every_category(self):
         text = ro.render(ro.collect(real_structure_output()), source="structure.json", size=2048)
         self.assertLess(text.index("個人情報の可能性"), text.index("--- 数式内の文字列"))
-        for expected in ("structure.json", "評価表_サンプル", "対象者リスト", '"サンプル太郎" ×2', "合格", "サンプル花子",
-                         "taro@example.com", "090-1234-5678", OTHER, "メール", "電話番号らしい"):
+        for expected in (
+            "structure.json",
+            "評価表_サンプル",
+            "対象者リスト",
+            '"サンプル太郎" ×2',
+            "合格",
+            "サンプル花子",
+            "taro@example.com",
+            "090-1234-5678",
+            OTHER,
+            "メール",
+            "電話番号らしい",
+        ):
             self.assertIn(expected, text)
         self.assertIn("保証ではない", text)
-        flagged_section = text[text.index("個人情報の可能性"):text.index("--- 文書名")]
+        flagged_section = text[text.index("個人情報の可能性") : text.index("--- 文書名")]
         self.assertNotIn("[スプレッドシートID]", flagged_section)  # IDs are listed, but not flagged as personal data
 
     def test_limit_truncates_and_all_shows_everything(self):
         document = real_structure_output()
         document["spreadsheets"][0]["sheets"][0]["data_validations"].append(
-            {"rule": {"condition": {"values": [{"userEnteredValue": f"値{i:03d}"} for i in range(60)]}}, "ranges": ["A1"]})
+            {
+                "rule": {"condition": {"values": [{"userEnteredValue": f"値{i:03d}"} for i in range(60)]}},
+                "ranges": ["A1"],
+            }
+        )
         report = ro.collect(document)
         limited = ro.render(report, limit=5)
         self.assertIn("ほか", limited)
@@ -369,7 +518,12 @@ class CommandTest(unittest.TestCase):
             utf16.write_text(json.dumps(real_structure_output()), encoding="utf-16")
             wrong = Path(directory) / "wrong.json"
             wrong.write_text("[1, 2]", encoding="utf-8")
-            for path, hint in ((broken, "読めない"), (utf16, "UTF-16"), (wrong, "構造出力"), (Path(directory) / "none.json", "開けない")):
+            for path, hint in (
+                (broken, "読めない"),
+                (utf16, "UTF-16"),
+                (wrong, "構造出力"),
+                (Path(directory) / "none.json", "開けない"),
+            ):
                 with self.subTest(path=path.name):
                     code, out, err = self.run_main(str(path))
                     self.assertEqual((code, out), (2, ""))

@@ -1,10 +1,11 @@
 """Human-run checks for the local spsheet environment."""
-from contextlib import closing
+
 import importlib.util
 import os
-from pathlib import Path
 import sqlite3
 import sys
+from contextlib import closing
+from pathlib import Path
 
 from spsheet_core import access, projects, protection
 
@@ -43,13 +44,13 @@ def check_history_db(home_dir=None):
             return ("履歴DB（形式を確認できません）", False, "保存先が通常のファイルか確認してください．")
         if path.stat().st_nlink != 1:
             return ("履歴DB（保存先エラー）", False, "保存先にハードリンクは使えません．")
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return ("履歴DB（保存先を確認できません）", False, "保存先のリンク状態と権限を確認してください．")
 
     uri = path.absolute().as_uri() + "?mode=ro"
     try:
         with closing(sqlite3.connect(uri, uri=True)) as db:
-            version, = db.execute("PRAGMA user_version").fetchone()
+            (version,) = db.execute("PRAGMA user_version").fetchone()
             if version == 0 and not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
                 return ("履歴DB（空・初回起動時に初期化）", True, "")
             unresolved = _unresolved_count(db)
@@ -71,7 +72,7 @@ def check_history_db(home_dir=None):
             except access.UnsupportedHistory:
                 return (f"履歴DB（版 {version}{count_note}・旧形式・移行が必要）", False, migration_guidance)
             return (f"履歴DB（版 {version}{count_note}）", True, "")
-    except (OSError, sqlite3.Error):
+    except OSError, sqlite3.Error:
         return (
             "履歴DB（読み取り失敗）",
             False,
@@ -89,39 +90,47 @@ def runtime_modes(env=None, *, hook_issue=_UNSET, developing=None):
 
     if not receiver_set:
         receiver = (
-            "直接実行", True,
+            "直接実行",
+            True,
             "この端末で依頼を直接処理します（SPSHEET_RECEIVER 未設定）．",
         )
     elif receiver_valid:
         receiver = (
-            "受信プロセス経由", True,
+            "受信プロセス経由",
+            True,
             "この端末から受信プロセスへ転送します．到達性は spsheet-auto check-receiver で確認します．",
         )
     else:
         receiver = (
-            "受信プロセス経由（設定異常）", False,
+            "受信プロセス経由（設定異常）",
+            False,
             "SPSHEET_RECEIVER が 1 以外です．直接実行には戻りません．1 を設定するか解除してください．",
         )
 
     if not gas_reader_set:
         separation = (
-            "未設定", True,
+            "未設定",
+            True,
             "別OSユーザーへのGAS読み取り権限付与は無効です（分離モードの受信側では SPSHEET_GAS_READER を設定）．",
         )
     elif gas_reader_valid:
         separation = (
-            "設定あり", True,
+            "設定あり",
+            True,
             "これから共有するGASに別OSユーザーへの読み取り権限を付けます．OS権限の実動作は別途確認してください．",
         )
     else:
         separation = (
-            "設定異常（空文字）", False,
+            "設定異常（空文字）",
+            False,
             "SPSHEET_GAS_READER が空文字のためGASの共有が止まります．名前を設定するか解除してください．",
         )
 
     if hook_issue is _UNSET:
-        is_dev = (environ.get("SPSHEET_GUARD_DEV") == "1") if (developing is None and env is not None) else (
-            protection.developing() if developing is None else bool(developing)
+        is_dev = (
+            (environ.get("SPSHEET_GUARD_DEV") == "1")
+            if (developing is None and env is not None)
+            else (protection.developing() if developing is None else bool(developing))
         )
         issue = "開発用の環境です．" if is_dev else protection.warning()
     else:
@@ -133,17 +142,20 @@ def runtime_modes(env=None, *, hook_issue=_UNSET, developing=None):
 
     if is_dev:
         hook = (
-            "開発用モード", False,
+            "開発用モード",
+            False,
             "開発用の環境（SPSHEET_GUARD_DEV=1）です．通常利用には開発設定のない端末を開いてください．",
         )
     elif issue is None:
         hook = (
-            "保護対象は一致", True,
+            "保護対象は一致",
+            True,
             "実行前フックの本体・設定に未コミットの変更はありません（ハーネス上での有効性は別途確認）．",
         )
     else:
         hook = (
-            "要確認", False,
+            "要確認",
+            False,
             "フックの保護対象に未コミットの変更がないか確認してください（docs/user/agent-installation.md）．",
         )
 
@@ -179,10 +191,8 @@ def checks(*, root=ROOT, python_version=None, find_spec=None, tk=None, home=None
     rows = [
         ("作業フォルダ", Path.cwd().resolve() == root.resolve(), "リポジトリのルートでコマンドを実行してください．"),
         ("Python 3.14 以降", python_version >= (3, 14), "uv sync --locked を実行してから uv run を使ってください．"),
-        ("spsheet共通パッケージ", find_spec("spsheet_core") is not None,
-         "uv sync --locked を実行してください．"),
-        ("Google Sheets接続ライブラリ", find_spec("gspread") is not None,
-         "uv sync --locked を実行してください．"),
+        ("spsheet共通パッケージ", find_spec("spsheet_core") is not None, "uv sync --locked を実行してください．"),
+        ("Google Sheets接続ライブラリ", find_spec("gspread") is not None, "uv sync --locked を実行してください．"),
     ]
     try:
         if tk is None:

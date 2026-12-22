@@ -20,8 +20,9 @@ COMMANDS = {
 
 def command_help(prog, usage, commands, epilog):
     """argparse help for commands dispatched by hand, laid out and colored like the other CLIs."""
-    parser = argparse.ArgumentParser(prog=prog, usage=usage, epilog=epilog,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        prog=prog, usage=usage, epilog=epilog, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = parser.add_subparsers(title="コマンド", metavar="<コマンド>")
     for command, text in commands.items():
         sub.add_parser(command, help=text)
@@ -33,8 +34,12 @@ def read_main(argv=None) -> int:
 
 
 def _print_help(name, stream):
-    command_help(name, f"{name} <コマンド> [オプション]", COMMANDS,
-                 f"各コマンドの説明は {name} <コマンド> --help で確認できます．").print_help(stream)
+    command_help(
+        name,
+        f"{name} <コマンド> [オプション]",
+        COMMANDS,
+        f"各コマンドの説明は {name} <コマンド> --help で確認できます．",
+    ).print_help(stream)
 
 
 def main(argv=None, *, name="spsheet-get") -> int:
@@ -47,12 +52,15 @@ def main(argv=None, *, name="spsheet-get") -> int:
     prog = f"{name} {command}"
     if command == "project":
         from spsheet_core import projects
+
         return projects.run(rest, prog)
     if command == "request":
         from . import request
+
         return request.main(rest, prog)
     if command in ("structure", "review-cells") and rest in (["--help"], ["-h"]):
         from . import cell_args, structure
+
         (structure if command == "structure" else cell_args).build_parser(prog).print_help()
         return 0
     if command in ("structure", "review-cells") and "SPSHEET_RECEIVER" in os.environ:
@@ -60,21 +68,27 @@ def main(argv=None, *, name="spsheet-get") -> int:
         return 1
     if command == "structure":
         from . import structure
+
         return structure.run(rest, prog)
     if command == "review-cells":
         from . import review_cells
+
         return review_cells.main(rest, prog) or 0
     if command == "review-output":
         from . import review_output
+
         return review_output.main(rest, prog)
     if command == "show":
         from . import show
+
         return show.main(rest, prog)
     if command == "check":
         from . import check
+
         return check.main(rest, prog)
     if command == "dependencies":
         from . import dependencies
+
         return dependencies.main(rest, prog)
     print(f"{name}: 不明なコマンド '{command}'\n", file=sys.stderr)
     _print_help(name, sys.stderr)

@@ -1,6 +1,8 @@
 """Sheets review state, approval and dispatch. No Tk objects or event loop."""
 
-from spsheet_core import access, google, outcome as results
+from spsheet_core import access, google
+from spsheet_core import outcome as results
+
 from .approval import approve, issue, validate
 from .changes import ReviewError, ReviewRow, SendRejected, compile_changes, selected_plan, snapshot
 
@@ -18,6 +20,7 @@ def send_batch(http, spreadsheet_id, body):
             google.batch_update_bytes(http, spreadsheet_id, body)
         else:
             import json
+
             http.batch_update(spreadsheet_id, json.loads(body))
     except Exception as exc:
         status = google.rejected_status(exc)
@@ -26,12 +29,23 @@ def send_batch(http, spreadsheet_id, body):
         raise SendRejected(status) from None
 
 
-def apply_once(http, plan, reviewed, *, before_send=None, on_approval=None, approval_origin="human",
-               impact_ticket=None, append_permission=None, undo_check=None):
+def apply_once(
+    http,
+    plan,
+    reviewed,
+    *,
+    before_send=None,
+    on_approval=None,
+    approval_origin="human",
+    impact_ticket=None,
+    append_permission=None,
+    undo_check=None,
+):
     if reviewed.ticket is None:
         raise ReviewError("承認対象の取得結果がありません．変更案を再確認してください．", reason="approval_mismatch")
-    approved = approve(reviewed.ticket, approval_origin, impact_ticket=impact_ticket,
-                       append_permission=append_permission)
+    approved = approve(
+        reviewed.ticket, approval_origin, impact_ticket=impact_ticket, append_permission=append_permission
+    )
     if undo_check is not None:
         # An undo binds to the observation on screen, human approval only.
         if approved.origin != "human":
@@ -85,8 +99,9 @@ class ReviewSelection:
         elif all(self.selected):
             self.chosen = self.plan
         else:
-            self.chosen = selected_plan(self.plan, self.groups, list(self.selected),
-                                        _analysis_cache=self._analysis_cache)
+            self.chosen = selected_plan(
+                self.plan, self.groups, list(self.selected), _analysis_cache=self._analysis_cache
+            )
 
     def select(self, selected):
         self.generation += 1
@@ -182,7 +197,13 @@ def settle_review(future, session):
             session.reason = results.reason_for(exc)
             return 3, "変更は適用済みです．履歴と許可の保存状態を確認してください．"
         if session.grant_result == "conflict":
-            return 0, "変更は適用済みです．許可の更新が競合しました．今回の変更を再送せず，管理画面で許可を確認してください．"
+            return (
+                0,
+                "変更は適用済みです．許可の更新が競合しました．今回の変更を再送せず，管理画面で許可を確認してください．",
+            )
         if session.grant_result == "failed":
-            return 0, "変更は適用済みです．許可を保存できませんでした．今回の変更を再送せず，管理画面で許可を確認してください．"
+            return (
+                0,
+                "変更は適用済みです．許可を保存できませんでした．今回の変更を再送せず，管理画面で許可を確認してください．",
+            )
     return 0, "変更を適用しました．シートを開いて結果を確認してください．"

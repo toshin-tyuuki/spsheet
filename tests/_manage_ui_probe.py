@@ -1,22 +1,25 @@
-from contextlib import chdir
-from unittest.mock import patch
-from pathlib import Path
 import tempfile
 import tkinter as tk
+from contextlib import chdir
+from pathlib import Path
 from tkinter import messagebox, ttk
+from unittest.mock import patch
 
 from spsheet_auto import cli
 from spsheet_core import access, projects
+from spsheet_core.permissions import PermissionEditor, edit_scopes_dialog
+from spsheet_core.permissions import permissions as permissions_dialog
 from spsheet_write.engine import Store as WriteStore
-from spsheet_core.permissions import PermissionEditor, edit_scopes_dialog, permissions as permissions_dialog
 from tk_screenshot import capture_tk_window
 from tk_support import find_named, run_with_driver, select_tab, widgets
 
-WINDOWS = {"spsheet  |  許可の管理": "spsheet-test-permissions-dashboard",
-           "未保存の変更": "spsheet-test-permissions-dirty",
-           "依頼の詳細": "spsheet-test-attempt-detail",
-           "許可の設定": "spsheet-test-permissions-modal",
-           "範囲ごとの許可": "spsheet-test-scope-dialog"}
+WINDOWS = {
+    "spsheet  |  許可の管理": "spsheet-test-permissions-dashboard",
+    "未保存の変更": "spsheet-test-permissions-dirty",
+    "依頼の詳細": "spsheet-test-attempt-detail",
+    "許可の設定": "spsheet-test-permissions-modal",
+    "範囲ごとの許可": "spsheet-test-scope-dialog",
+}
 original_title = tk.Wm.title
 
 
@@ -32,12 +35,17 @@ def probe():
     store = WriteStore(dbpath)
     book = "synthetic-ledger-0123456789"
     store.register_book(book, "合成 経理台帳")
-    store.update(book, {"structure": ("許可", 0), "delete": ("禁止", 0)},
-                 auto_disclosure="limited")
+    store.update(book, {"structure": ("許可", 0), "delete": ("禁止", 0)}, auto_disclosure="limited")
     store.log(book, "取得", "構造")
-    store.create_attempt(book, "sheets_write", request_ref="R-" + "a" * 32,
-                         proposal_ref="b" * 64, state="UNKNOWN", selected_count=3,
-                         unselected_count=1)
+    store.create_attempt(
+        book,
+        "sheets_write",
+        request_ref="R-" + "a" * 32,
+        proposal_ref="b" * 64,
+        state="UNKNOWN",
+        selected_count=3,
+        unselected_count=1,
+    )
     second = "synthetic-ledger-9876543210"
     store.register_book(second, "合成 入金台帳")
     store.update(second, {"structure": ("確認", 0)})
@@ -121,13 +129,20 @@ def probe():
             history = find_named(root, "history_table")
             history.selection_set(history.get_children()[0])
             root.update()
-            shown = [item.getvar(str(item.cget("textvariable"))) if str(item.cget("textvariable"))
-                     else str(item.cget("text")) for item in widgets(root) if isinstance(item, ttk.Label)]
+            shown = [
+                item.getvar(str(item.cget("textvariable")))
+                if str(item.cget("textvariable"))
+                else str(item.cget("text"))
+                for item in widgets(root)
+                if isinstance(item, ttk.Label)
+            ]
             if any(cli.UNSAVED_NOTICES[0] == text for text in shown):
                 raise AssertionError("the conflict notice stayed after the draft was discarded")
             root.update_idletasks()
             root.update()
-            capture_tk_window(root, Path(__file__).resolve().parents[1] / "docs" / "_build" / "screenshots" / "manage-review.png")
+            capture_tk_window(
+                root, Path(__file__).resolve().parents[1] / "docs" / "_build" / "screenshots" / "manage-review.png"
+            )
             root.geometry("1120x720")
             root.update()
             capture_tk_window(root, "manage-history-1120.png")
@@ -216,15 +231,17 @@ def probe():
     try:
         # The user-guide image shows the normal setup, not this development terminal.
         from spsheet_auto import diagnostics
-        with patch.object(diagnostics.protection, "developing", return_value=False), \
-             patch.object(tk.Wm, "title", test_title), \
-             patch.object(messagebox, "showinfo", lambda *args, **kwargs: None), \
-             chdir(temp.name), \
-             patch.object(access, "home", return_value=Path(temp.name) / "private"):
+
+        with (
+            patch.object(diagnostics.protection, "developing", return_value=False),
+            patch.object(tk.Wm, "title", test_title),
+            patch.object(messagebox, "showinfo", lambda *args, **kwargs: None),
+            chdir(temp.name),
+            patch.object(access, "home", return_value=Path(temp.name) / "private"),
+        ):
             projects.project("合成案件A", create=True)
             run_with_driver(mainloop, lambda: cli.dashboard(store, auto_fetch=False), timeout_ms=45000)
-        print("PASS: overview, F5 continue, book switch save, CAS conflict draft, "
-              "unresolved history, close discard")
+        print("PASS: overview, F5 continue, book switch save, CAS conflict draft, unresolved history, close discard")
     finally:
         store.db.close()
         temp.cleanup()

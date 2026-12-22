@@ -1,15 +1,19 @@
 """Scrollable spreadsheet canvas with Google Sheets / Excel-like pointer and keyboard interaction."""
+
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
-from itertools import accumulate
 import re
 import tkinter as tk
 import tkinter.font as tkfont
+from bisect import bisect_left, bisect_right
+from itertools import accumulate
 from tkinter import ttk
 
-from spsheet_core import cell, column as column_label, review_style as ui
-from .cell_selection import CellRange, SheetInfo, DEFAULT_COLS, DEFAULT_ROWS
+from spsheet_core import cell
+from spsheet_core import column as column_label
+from spsheet_core import review_style as ui
+
+from .cell_selection import DEFAULT_COLS, DEFAULT_ROWS, CellRange, SheetInfo
 
 HEAD_BG, BORDER = ui.SUBTLE, ui.LINE
 SELECTED_BG, SELECTED_FG = ui.CELL_SELECTED_BG, ui.CELL_SELECTED_FG
@@ -31,13 +35,24 @@ class GridView(ttk.Frame):
 
     _gesture_text = None
 
-    def __init__(self, master, get_cell, is_loaded, is_selected, group_for, on_focus, on_target,
-                 on_view=None, *, on_context_menu=None):
+    def __init__(
+        self,
+        master,
+        get_cell,
+        is_loaded,
+        is_selected,
+        group_for,
+        on_focus,
+        on_target,
+        on_view=None,
+        *,
+        on_context_menu=None,
+    ):
         super().__init__(master)
         self.get_cell, self.is_loaded, self.is_selected, self.group_for = get_cell, is_loaded, is_selected, group_for
         self.on_focus, self.on_target, self.on_view = on_focus, on_target, on_view
         self.on_context_menu = on_context_menu
-        self.read_state = lambda key: '未取得'
+        self.read_state = lambda key: "未取得"
 
         self._fitted: dict[tuple[str, int], str] = {}
         self.font = tkfont.nametofont("TkDefaultFont", root=self)
@@ -66,12 +81,14 @@ class GridView(ttk.Frame):
         self.corner = tk.Canvas(self, height=self.head_h, highlightthickness=0, bg=HEAD_BG, cursor="hand2")
         self.cols = tk.Canvas(self, height=self.head_h, highlightthickness=0, bg=HEAD_BG)
         self.rows = tk.Canvas(self, width=self.head_w, highlightthickness=0, bg=HEAD_BG)
-        self.body = tk.Canvas(self, highlightthickness=1, highlightbackground=BORDER,
-                              highlightcolor=FOCUS, bg=ui.PAPER, takefocus=True)
+        self.body = tk.Canvas(
+            self, highlightthickness=1, highlightbackground=BORDER, highlightcolor=FOCUS, bg=ui.PAPER, takefocus=True
+        )
         self.vbar = ttk.Scrollbar(self, orient="vertical", command=self.body.yview)
         self.hbar = ttk.Scrollbar(self, orient="horizontal", command=self.body.xview)
-        self.body.configure(xscrollcommand=self._xscroll, yscrollcommand=self._yscroll,
-                            xscrollincrement=0, yscrollincrement=self.cell_h)
+        self.body.configure(
+            xscrollcommand=self._xscroll, yscrollcommand=self._yscroll, xscrollincrement=0, yscrollincrement=self.cell_h
+        )
         self.corner.grid(row=0, column=0, sticky="nsew")
         self.cols.grid(row=0, column=1, sticky="ew", padx=1)
         self.rows.grid(row=1, column=0, sticky="ns", pady=1)
@@ -136,8 +153,12 @@ class GridView(ttk.Frame):
         if self.sheet is None:
             return None
         left, top, width, height = self._view()
-        return (max(1, 1 + int(top // self.cell_h)), min(self.n_rows, 1 + int((top + height - 1) // self.cell_h)),
-                max(1, self._col_at(left)), min(self.n_cols, self._col_at(left + width - 1)))
+        return (
+            max(1, 1 + int(top // self.cell_h)),
+            min(self.n_rows, 1 + int((top + height - 1) // self.cell_h)),
+            max(1, self._col_at(left)),
+            min(self.n_cols, self._col_at(left + width - 1)),
+        )
 
     def _view(self) -> tuple[float, float, int, int]:
         inset = int(self.body.cget("highlightthickness")) + int(self.body.cget("borderwidth"))
@@ -172,8 +193,7 @@ class GridView(ttk.Frame):
         return bisect_right(self._edges, x)
 
     def _layout_columns(self) -> None:
-        widths = (self._widths.get((self.sheet.title, c), self.default_cell_w)
-                  for c in range(1, self.n_cols + 1))
+        widths = (self._widths.get((self.sheet.title, c), self.default_cell_w) for c in range(1, self.n_cols + 1))
         self._edges = list(accumulate(widths, initial=0))
         self.body.configure(scrollregion=(0, 0, self._edges[-1], self.n_rows * self.cell_h))
         self.cols.configure(scrollregion=(0, 0, self._edges[-1], self.head_h))
@@ -274,7 +294,11 @@ class GridView(ttk.Frame):
                 fill, fg, text, anchor = ui.PAPER, ui.INK, "", "w"
                 tx = x + pad
                 if candidate is not None:
-                    text = "空欄" if candidate.value_type == "blank" and candidate.source == "blank" else candidate.display_value
+                    text = (
+                        "空欄"
+                        if candidate.value_type == "blank" and candidate.source == "blank"
+                        else candidate.display_value
+                    )
                     if candidate.value_type == "number":
                         anchor, tx = "e", right - pad
                     if candidate.value_type == "error":
@@ -301,11 +325,19 @@ class GridView(ttk.Frame):
                     anchor, tx = "w", x + pad
                 self.body.create_rectangle(x, y, right, y + self.cell_h, fill=fill, outline=BORDER, tags="cell")
                 if (title, row, col) in self.matches:
-                    self.body.create_rectangle(x + 4, y + 4, right - 4, y + self.cell_h - 4,
-                                               fill=MATCH_BG, outline=MATCH_BORDER, tags="cell")
+                    self.body.create_rectangle(
+                        x + 4, y + 4, right - 4, y + self.cell_h - 4, fill=MATCH_BG, outline=MATCH_BORDER, tags="cell"
+                    )
                 if text:
-                    self.body.create_text(tx, y + self.cell_h / 2, text=self._fit(text, right - x - 2 * pad),
-                                          anchor=anchor, fill=fg, font=self.font, tags="cell")
+                    self.body.create_text(
+                        tx,
+                        y + self.cell_h / 2,
+                        text=self._fit(text, right - x - 2 * pad),
+                        anchor=anchor,
+                        fill=fg,
+                        font=self.font,
+                        tags="cell",
+                    )
         for area in self.proposals:
             self._outline(area, SUGGESTED, 1, 2 if area == self.highlight else 1)
         for area in self.targets:
@@ -331,9 +363,13 @@ class GridView(ttk.Frame):
         if area.sheet != self.sheet.title or area.first_col > self.n_cols or area.first_row > self.n_rows:
             return
         self.body.create_rectangle(
-            self._edges[area.first_col - 1] + gap, (area.first_row - 1) * self.cell_h + gap,
-            self._edges[min(area.last_col, self.n_cols)] - gap, min(area.last_row, self.n_rows) * self.cell_h - gap,
-            outline=color, width=width, tags=tags,
+            self._edges[area.first_col - 1] + gap,
+            (area.first_row - 1) * self.cell_h + gap,
+            self._edges[min(area.last_col, self.n_cols)] - gap,
+            min(area.last_row, self.n_rows) * self.cell_h - gap,
+            outline=color,
+            width=width,
+            tags=tags,
         )
 
     def _draw_headers(self, first_row: int, last_row: int, first_col: int, last_col: int) -> None:
@@ -485,8 +521,12 @@ class GridView(ttk.Frame):
                 # Remove one cell without enumerating a whole row or column.
                 row, col = toggle
                 a, b, c, d = area.first_row, area.first_col, area.last_row, area.last_col
-                for top, left, bottom, right in ((a, b, row-1, d), (row+1, b, c, d),
-                                                 (row, b, row, col-1), (row, col+1, row, d)):
+                for top, left, bottom, right in (
+                    (a, b, row - 1, d),
+                    (row + 1, b, c, d),
+                    (row, b, row, col - 1),
+                    (row, col + 1, row, d),
+                ):
                     if top <= bottom and left <= right:
                         parts.append(CellRange(area.sheet, top, left, bottom, right).cells_a1)
                 text = ""
@@ -501,8 +541,9 @@ class GridView(ttk.Frame):
         self._header_anchor = None
         r1, r2 = sorted((first[0], last[0]))
         c1, c2 = sorted((first[1], last[1]))
-        self._combine(base, cell(*first) if first == last else f"{cell(r1, c1)}:{cell(r2, c2)}",
-                      first if toggle else None)
+        self._combine(
+            base, cell(*first) if first == last else f"{cell(r1, c1)}:{cell(r2, c2)}", first if toggle else None
+        )
 
     def _press(self, event) -> None:
         self.body.focus_set()

@@ -11,18 +11,19 @@ permissions (docs/developer/hooks.md).
 
 Never print tool inputs or file contents.
 """
-from dataclasses import dataclass
+
 import json
 import ntpath
 import os
-from pathlib import Path
 import posixpath
 import re
 import sys
-
+from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import guard_syntax as syntax, protection as p
+from . import guard_syntax as syntax
+from . import protection as p
 
 STOP = (
     "この操作と，これに依存する作業を停止してください．再試行，別の手段での実行，制限の変更は禁止です．"
@@ -67,6 +68,7 @@ def human_reason(command):
     }
     return HUMAN.format(command, purpose[tool])
 
+
 UNDETERMINED = {
     "unsupported shell": "未対応のシェル",
     "unsupported cmd syntax": "cmdの複合構文",
@@ -90,7 +92,21 @@ UNDETERMINED = {
 # --- 1. Agent events -------------------------------------------------------------------------
 
 SHELL = {"bash", "powershell", "run_command", "exec_command", "shell", "local_shell"}
-WRITE_HINTS = ("write", "edit", "patch", "create", "delete", "move", "replace", "rename", "update", "copy", "append", "save", "remove")
+WRITE_HINTS = (
+    "write",
+    "edit",
+    "patch",
+    "create",
+    "delete",
+    "move",
+    "replace",
+    "rename",
+    "update",
+    "copy",
+    "append",
+    "save",
+    "remove",
+)
 PATH_HINTS = ("path", "file", "dir", "target", "cwd", "glob", "include")
 
 
@@ -100,6 +116,7 @@ def _home():
     except RuntimeError:
         # Muse Code clears the hook's environment, so ask Windows for the profile folder.
         import ctypes
+
         folder = ctypes.create_unicode_buffer(260)
         if ctypes.windll.shell32.SHGetFolderPathW(None, 0x28, None, 0, folder):  # CSIDL_PROFILE
             raise
@@ -113,11 +130,12 @@ REPO_HOOKS = {p.ROOT.as_posix().casefold() + "/" + path for path in p.FILES}
 @dataclass(frozen=True)
 class ToolSchema:
     """Argument classification for a known built-in tool across supported harnesses."""
-    kind: str                                 # read, write, or search
-    path_keys: frozenset[str]                 # file or directory path arguments
-    glob_keys: frozenset[str] = frozenset()   # path glob/pattern arguments relative to search dir
-    body_keys: frozenset[str] = frozenset()   # non-path content, query, or option arguments
-    require_path: bool = False                # whether a valid call must name at least one path
+
+    kind: str  # read, write, or search
+    path_keys: frozenset[str]  # file or directory path arguments
+    glob_keys: frozenset[str] = frozenset()  # path glob/pattern arguments relative to search dir
+    body_keys: frozenset[str] = frozenset()  # non-path content, query, or option arguments
+    require_path: bool = False  # whether a valid call must name at least one path
 
 
 # Actual argument schemas of built-in tools in the supported agents.
@@ -125,103 +143,181 @@ class ToolSchema:
 TOOL_SCHEMAS: dict[str, ToolSchema] = {
     # Claude Code, Codex and OpenCode
     "read": ToolSchema(
-        "read", frozenset({"file_path", "path"}),
-        body_keys=frozenset({"offset", "limit", "pages"}), require_path=True,
+        "read",
+        frozenset({"file_path", "path"}),
+        body_keys=frozenset({"offset", "limit", "pages"}),
+        require_path=True,
     ),
     "write": ToolSchema(
-        "write", frozenset({"file_path", "path"}),
-        body_keys=frozenset({"content"}), require_path=True,
+        "write",
+        frozenset({"file_path", "path"}),
+        body_keys=frozenset({"content"}),
+        require_path=True,
     ),
     "edit": ToolSchema(
-        "write", frozenset({"file_path", "path"}),
+        "write",
+        frozenset({"file_path", "path"}),
         body_keys=frozenset({"old_string", "new_string", "replace_all", "oldstring", "newstring", "replaceall"}),
         require_path=True,
     ),
     "multiedit": ToolSchema(
-        "write", frozenset({"file_path"}),
-        body_keys=frozenset({"edits"}), require_path=True,
+        "write",
+        frozenset({"file_path"}),
+        body_keys=frozenset({"edits"}),
+        require_path=True,
     ),
     "notebookread": ToolSchema(
-        "read", frozenset({"notebook_path"}), require_path=True,
+        "read",
+        frozenset({"notebook_path"}),
+        require_path=True,
     ),
     "notebookedit": ToolSchema(
-        "write", frozenset({"notebook_path"}),
-        body_keys=frozenset({"new_source", "cell_id", "cell_type", "edit_mode"}), require_path=True,
+        "write",
+        frozenset({"notebook_path"}),
+        body_keys=frozenset({"new_source", "cell_id", "cell_type", "edit_mode"}),
+        require_path=True,
     ),
     "glob": ToolSchema(
-        "search", frozenset({"path"}), glob_keys=frozenset({"pattern"}),
+        "search",
+        frozenset({"path"}),
+        glob_keys=frozenset({"pattern"}),
         body_keys=frozenset({"hidden", "limit"}),
     ),
     "grep": ToolSchema(
-        "search", frozenset({"path"}), glob_keys=frozenset({"glob", "include"}),
-        body_keys=frozenset({
-            "pattern", "type", "output_mode", "head_limit", "offset",
-            "multiline", "context", "-a", "-b", "-c", "-n", "-i",
-            "literal", "casesensitive", "limit",
-        }),
+        "search",
+        frozenset({"path"}),
+        glob_keys=frozenset({"glob", "include"}),
+        body_keys=frozenset(
+            {
+                "pattern",
+                "type",
+                "output_mode",
+                "head_limit",
+                "offset",
+                "multiline",
+                "context",
+                "-a",
+                "-b",
+                "-c",
+                "-n",
+                "-i",
+                "literal",
+                "casesensitive",
+                "limit",
+            }
+        ),
     ),
     "ls": ToolSchema(
-        "search", frozenset({"path"}), body_keys=frozenset({"ignore"}),
+        "search",
+        frozenset({"path"}),
+        body_keys=frozenset({"ignore"}),
     ),
     "view_image": ToolSchema(
-        "read", frozenset({"path"}), require_path=True,
+        "read",
+        frozenset({"path"}),
+        require_path=True,
     ),
     # Muse Code. It shares read_file, write_file and edit_file with Antigravity below.
     "search": ToolSchema(
-        "search", frozenset(), glob_keys=frozenset({"paths", "glob"}),
-        body_keys=frozenset({
-            "pattern", "mode", "case_sensitive", "smart_case", "word", "whole_line", "context_before",
-            "context_after", "max_matches", "hidden", "no_ignore", "follow_symlinks", "binary", "output_mode",
-        }),
+        "search",
+        frozenset(),
+        glob_keys=frozenset({"paths", "glob"}),
+        body_keys=frozenset(
+            {
+                "pattern",
+                "mode",
+                "case_sensitive",
+                "smart_case",
+                "word",
+                "whole_line",
+                "context_before",
+                "context_after",
+                "max_matches",
+                "hidden",
+                "no_ignore",
+                "follow_symlinks",
+                "binary",
+                "output_mode",
+            }
+        ),
     ),
     # Antigravity (ACP/CLI & IDE)
     "read_file": ToolSchema(
-        "read", frozenset({"path", "absolutepath"}),
-        body_keys=frozenset({"startline", "endline", "byteoffset", "offset", "limit"}), require_path=True,
+        "read",
+        frozenset({"path", "absolutepath"}),
+        body_keys=frozenset({"startline", "endline", "byteoffset", "offset", "limit"}),
+        require_path=True,
     ),
     "view_file": ToolSchema(
-        "read", frozenset({"absolutepath", "path"}),
-        body_keys=frozenset({"startline", "endline"}), require_path=True,
+        "read",
+        frozenset({"absolutepath", "path"}),
+        body_keys=frozenset({"startline", "endline"}),
+        require_path=True,
     ),
     "write_file": ToolSchema(
-        "write", frozenset({"path", "targetfile"}),
+        "write",
+        frozenset({"path", "targetfile"}),
         body_keys=frozenset({"content", "codecontent", "append", "overwrite", "artifactmetadata"}),
         require_path=True,
     ),
     "write_to_file": ToolSchema(
-        "write", frozenset({"targetfile", "path"}),
+        "write",
+        frozenset({"targetfile", "path"}),
         body_keys=frozenset({"codecontent", "content", "overwrite", "emptyfile", "description", "complexity"}),
         require_path=True,
     ),
     "edit_file": ToolSchema(
-        "write", frozenset({"path"}),
+        "write",
+        frozenset({"path"}),
         body_keys=frozenset({"target", "replacement", "edits", "artifactmetadata", "find", "replace"}),
         require_path=True,
     ),
     "replace_file_content": ToolSchema(
-        "write", frozenset({"targetfile"}),
-        body_keys=frozenset({
-            "targetcontent", "replacementcontent", "startline", "endline",
-            "allowmultiple", "instruction", "targetlines",
-        }),
+        "write",
+        frozenset({"targetfile"}),
+        body_keys=frozenset(
+            {
+                "targetcontent",
+                "replacementcontent",
+                "startline",
+                "endline",
+                "allowmultiple",
+                "instruction",
+                "targetlines",
+            }
+        ),
         require_path=True,
     ),
     "multi_replace_file_content": ToolSchema(
-        "write", frozenset({"targetfile"}),
+        "write",
+        frozenset({"targetfile"}),
         body_keys=frozenset({"replacementchunks", "instruction"}),
         require_path=True,
     ),
     "list_dir": ToolSchema(
-        "search", frozenset({"directorypath", "path"}), require_path=True,
+        "search",
+        frozenset({"directorypath", "path"}),
+        require_path=True,
     ),
     "grep_search": ToolSchema(
-        "search", frozenset({"searchpath"}), glob_keys=frozenset({"includes"}),
-        body_keys=frozenset({
-            "query", "matchperline", "caseinsensitive", "fixedstrings", "isregex", "allowgitignore",
-        }),
+        "search",
+        frozenset({"searchpath"}),
+        glob_keys=frozenset({"includes"}),
+        body_keys=frozenset(
+            {
+                "query",
+                "matchperline",
+                "caseinsensitive",
+                "fixedstrings",
+                "isregex",
+                "allowgitignore",
+            }
+        ),
     ),
     "find_by_name": ToolSchema(
-        "search", frozenset({"searchdirectory"}), glob_keys=frozenset({"pattern", "includes"}),
+        "search",
+        frozenset({"searchdirectory"}),
+        glob_keys=frozenset({"pattern", "includes"}),
         body_keys=frozenset({"excludes", "extensions", "type", "maxdepth", "fullpath"}),
     ),
 }
@@ -229,7 +325,7 @@ TOOL_SCHEMAS: dict[str, ToolSchema] = {
 
 @dataclass(frozen=True)
 class Operation:
-    kind: str     # shell, read, write or search
+    kind: str  # shell, read, write or search
     paths: tuple  # normalized absolute paths; for a shell, its working directory
     text: str = ""
     shell: str = ""
@@ -244,8 +340,14 @@ def plain_env(text):
 
 def normalize(text):
     text = plain_env(text.replace("\\", "/").casefold())
-    for token, path in (("%userprofile%", HOME), ("$env:userprofile", HOME), ("${home}", HOME), ("$home", HOME),
-                        ("%appdata%", HOME + "/appdata/roaming"), ("$env:appdata", HOME + "/appdata/roaming")):
+    for token, path in (
+        ("%userprofile%", HOME),
+        ("$env:userprofile", HOME),
+        ("${home}", HOME),
+        ("$home", HOME),
+        ("%appdata%", HOME + "/appdata/roaming"),
+        ("$env:appdata", HOME + "/appdata/roaming"),
+    ):
         text = text.replace(token, path)
     text = re.sub(r"(?<![\w~.-])~(?=/|$|\s)", HOME, text)
     return text
@@ -313,20 +415,30 @@ def _read_known_tool(schema: ToolSchema, args: dict, cwd: str) -> Operation:
 
 
 T3_TEXT = {
-    "send_to_user": {"message"}, "t3_thread_send": {"message"},
-    "tool_search": {"query"}, "t3_thread_search": {"query"},
+    "send_to_user": {"message"},
+    "t3_thread_send": {"message"},
+    "tool_search": {"query"},
+    "t3_thread_search": {"query"},
     "delegate_task": {"title", "task"},
-    "create_issue": {"title", "body"}, "comment_on_issue": {"body"},
-    "pull_request_create": {"title", "body"}, "pull_request_update": {"title", "body"},
-    "pull_request_respond": {"body"}, "pull_request_review": {"body"},
-    "html_preview": {"html", "title"}, "html_render": {"html", "title"},
+    "create_issue": {"title", "body"},
+    "comment_on_issue": {"body"},
+    "pull_request_create": {"title", "body"},
+    "pull_request_update": {"title", "body"},
+    "pull_request_respond": {"body"},
+    "pull_request_review": {"body"},
+    "html_preview": {"html", "title"},
+    "html_render": {"html", "title"},
 }
 
 
 def read_event(event):
     """One Operation for a supported agent's PreToolUse event. ValueError if unreadable."""
     call = event.get("toolCall") if isinstance(event, dict) else None
-    name, args = (call.get("name"), call.get("args")) if isinstance(call, dict) else (event.get("tool_name"), event.get("tool_input"))
+    name, args = (
+        (call.get("name"), call.get("args"))
+        if isinstance(call, dict)
+        else (event.get("tool_name"), event.get("tool_input"))
+    )
     if not isinstance(name, str) or not isinstance(args, dict):
         raise ValueError("unknown event")
     name = name.casefold()
@@ -344,14 +456,18 @@ def read_event(event):
         cwd = absolute(raw_workdir, cwd)
     muse_monitor = name == "monitor" and "model_provider" in event
     if name in SHELL or muse_monitor:
-        command =next((v for k, v in args.items() if k.casefold() in ("commandline", "command", "cmd")), None)
+        command = next((v for k, v in args.items() if k.casefold() in ("commandline", "command", "cmd")), None)
         if isinstance(command, list) and command and all(isinstance(part, str) for part in command):
             return Operation("shell", (cwd,), argv=tuple(command))
         if not isinstance(command, str) or not command.strip():
             raise ValueError("no command")
         # Claude names the interpreter. Codex uses Bash for a native shell too.
-        native = muse_monitor or bool(args.get("shell")) or name in {
-            "exec_command", "run_command", "shell", "local_shell"} or (name == "bash" and "turn_id" in event)
+        native = (
+            muse_monitor
+            or bool(args.get("shell"))
+            or name in {"exec_command", "run_command", "shell", "local_shell"}
+            or (name == "bash" and "turn_id" in event)
+        )
         shell = name
         if native:
             default_shell = ("powershell" if name == "run_command" else "pwsh") if os.name == "nt" else "bash"
@@ -363,7 +479,9 @@ def read_event(event):
             shell = "pwsh"
         return Operation("shell", (cwd,), command, shell)
     if name in {"apply_patch", "patch"}:
-        patch = next((args[k] for k in ("command", "patch", "input", "patchText") if isinstance(args.get(k), str)), None)
+        patch = next(
+            (args[k] for k in ("command", "patch", "input", "patchText") if isinstance(args.get(k), str)), None
+        )
         if patch is None:
             raise ValueError("no patch")
         edits = tuple((absolute(path, cwd), body) for path, body in syntax.patch_files(patch))
@@ -380,7 +498,7 @@ def read_event(event):
         name, args = f"mcp_{server}_{tool}".casefold(), params
     for prefix in ("mcp__t3-code__", "mcp__t3_code__", "mcp_t3-code_", "mcp_t3_code_"):
         if name.startswith(prefix):
-            t3_tool = name[len(prefix):]
+            t3_tool = name[len(prefix) :]
             if t3_tool == "tool_call":
                 inner_name = args.get("name")
                 inner_args = args.get("arguments")
@@ -409,33 +527,99 @@ def read_event(event):
 # --- 2. Shell command lines ------------------------------------------------------------------
 
 # Words that run the next word as a command, and options that take a command string.
-PREFIXES = {"&", ".", "call", "exec", "nohup", "time", "sudo", "start", "start-process",
-            "xargs", "uvx", "npx", "pnpx", "bunx", "command", "timeout", "nice", "ionice", "stdbuf",
-            "watch", "wsl", "corepack", "doas", "runas"}
+PREFIXES = {
+    "&",
+    ".",
+    "call",
+    "exec",
+    "nohup",
+    "time",
+    "sudo",
+    "start",
+    "start-process",
+    "xargs",
+    "uvx",
+    "npx",
+    "pnpx",
+    "bunx",
+    "command",
+    "timeout",
+    "nice",
+    "ionice",
+    "stdbuf",
+    "watch",
+    "wsl",
+    "corepack",
+    "doas",
+    "runas",
+}
 # Package managers whose subcommand runs the next word as a command.
-RUNNERS = {"npm": (("exec",), ("x",)), "pnpm": (("exec",), ("dlx",)), "yarn": (("exec",), ("dlx",)),
-           "bun": (("x",),), "pipx": (("run",),), "uv": (("tool", "run"),), "volta": (("run",),)}
+RUNNERS = {
+    "npm": (("exec",), ("x",)),
+    "pnpm": (("exec",), ("dlx",)),
+    "yarn": (("exec",), ("dlx",)),
+    "bun": (("x",),),
+    "pipx": (("run",),),
+    "uv": (("tool", "run"),),
+    "volta": (("run",),),
+}
 # Values such as "timeout 60" or "nice -n 10" that follow a launcher and are not commands.
 NUMBER = re.compile(r"\d+(?:\.\d+)?[smhd]?")
-UV_VALUES = {"--project", "--directory", "--with", "--python", "-p", "--package", "--env-file", "--extra",
-             "--group", "--index", "--with-requirements", "--from", "--config-file", "--cache-dir",
-             "--python-preference", "--python-fetch", "--color", "-w", "--with-editable", "-i",
-             "--index-url", "-f", "--find-links", "-P", "--upgrade-package", "-C", "--config-setting"}
+UV_VALUES = {
+    "--project",
+    "--directory",
+    "--with",
+    "--python",
+    "-p",
+    "--package",
+    "--env-file",
+    "--extra",
+    "--group",
+    "--index",
+    "--with-requirements",
+    "--from",
+    "--config-file",
+    "--cache-dir",
+    "--python-preference",
+    "--python-fetch",
+    "--color",
+    "-w",
+    "--with-editable",
+    "-i",
+    "--index-url",
+    "-f",
+    "--find-links",
+    "-P",
+    "--upgrade-package",
+    "-C",
+    "--config-setting",
+}
 PYTHON = re.compile(r"(?:python(?:3(?:\.\d+)?)?w?|py)")
-MODULES = {"spsheet_get": ("spsheet-read", ()), "spsheet_get.cli": ("spsheet-read", ()),
-           "spsheet_get.structure": ("spsheet-read", ("structure",)),
-           "spsheet_get.review_cells": ("spsheet-read", ("review-cells",)),
-           "spsheet_get.show": ("spsheet-read", ("show",)),
-           "spsheet_get.review_output": ("spsheet-read", ("review-output",)),
-           "spsheet_get.check": ("spsheet-read", ("check",)),
-           "spsheet_write": ("spsheet-write", ()), "spsheet_write.cli": ("spsheet-write", ()),
-           "spsheet_auto": ("spsheet-auto", ()), "spsheet_auto.cli": ("spsheet-auto", ()),
-           "spsheet_auto.inventory": ("spsheet-auto", ("inventory",)),
-           "spsheet_auto.inventory_results": ("spsheet-auto", ("inventory-results",))}
+MODULES = {
+    "spsheet_get": ("spsheet-read", ()),
+    "spsheet_get.cli": ("spsheet-read", ()),
+    "spsheet_get.structure": ("spsheet-read", ("structure",)),
+    "spsheet_get.review_cells": ("spsheet-read", ("review-cells",)),
+    "spsheet_get.show": ("spsheet-read", ("show",)),
+    "spsheet_get.review_output": ("spsheet-read", ("review-output",)),
+    "spsheet_get.check": ("spsheet-read", ("check",)),
+    "spsheet_write": ("spsheet-write", ()),
+    "spsheet_write.cli": ("spsheet-write", ()),
+    "spsheet_auto": ("spsheet-auto", ()),
+    "spsheet_auto.cli": ("spsheet-auto", ()),
+    "spsheet_auto.inventory": ("spsheet-auto", ("inventory",)),
+    "spsheet_auto.inventory_results": ("spsheet-auto", ("inventory-results",)),
+}
 # Commands that connect to Google directly or open a window a human must answer.
-HUMAN_ONLY = {"spsheet-read": {"structure", "review-cells"}, "spsheet-get": {"structure", "review-cells"},
-              "spsheet-write": {"review", "apply", "retry"}, "spsheet-auto": {"manage", "start", "inventory", "inventory-results"},
-              "clasp": set()}
+HUMAN_ONLY = {
+    "spsheet-read": {"structure", "review-cells"},
+    "spsheet-get": {"structure", "review-cells"},
+    "spsheet-write": {"review", "apply", "retry"},
+    "spsheet-auto": {"manage", "start", "inventory", "inventory-results"},
+    "clasp": set(),
+}
+
+
 def _chdir_target(args):
     """Target folder of a cd-like command, or None for its default (home)."""
     flat = [value for arg in args for value in (arg if isinstance(arg, tuple) else (arg,))]
@@ -461,17 +645,94 @@ def _chdir_target(args):
     return None
 
 
-READ_ONLY = {"cat", "type", "get-content", "gc", "head", "tail", "less", "more", "ls", "dir", "get-childitem", "gci",
-             "rg", "grep", "findstr", "select-string", "sls", "find", "wc", "measure-object", "stat", "get-item",
-             "test-path", "resolve-path", "tree", "file", "sort", "uniq", "diff", "fc", "echo", "write-output",
-             "printf", "get-filehash", "sha256sum", "pwd", "get-location", "where", "which", "get-command",
-             "select-object", "where-object", "foreach-object", "format-table", "format-list", "out-string"}
-GIT_READ_ONLY = {"status", "diff", "log", "show", "grep", "ls-files", "ls-tree", "check-ignore",
-                 "rev-list", "diff-tree", "shortlog", "blame", "rev-parse", "cat-file", "describe"}
+READ_ONLY = {
+    "cat",
+    "type",
+    "get-content",
+    "gc",
+    "head",
+    "tail",
+    "less",
+    "more",
+    "ls",
+    "dir",
+    "get-childitem",
+    "gci",
+    "rg",
+    "grep",
+    "findstr",
+    "select-string",
+    "sls",
+    "find",
+    "wc",
+    "measure-object",
+    "stat",
+    "get-item",
+    "test-path",
+    "resolve-path",
+    "tree",
+    "file",
+    "sort",
+    "uniq",
+    "diff",
+    "fc",
+    "echo",
+    "write-output",
+    "printf",
+    "get-filehash",
+    "sha256sum",
+    "pwd",
+    "get-location",
+    "where",
+    "which",
+    "get-command",
+    "select-object",
+    "where-object",
+    "foreach-object",
+    "format-table",
+    "format-list",
+    "out-string",
+}
+GIT_READ_ONLY = {
+    "status",
+    "diff",
+    "log",
+    "show",
+    "grep",
+    "ls-files",
+    "ls-tree",
+    "check-ignore",
+    "rev-list",
+    "diff-tree",
+    "shortlog",
+    "blame",
+    "rev-parse",
+    "cat-file",
+    "describe",
+}
 NETWORK = {"curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "http", "https"}
 # Certainly a program, not the value of a launcher option: the words after it are its own arguments.
-PROGRAMS = {*READ_ONLY, *NETWORK, *HUMAN_ONLY, *RUNNERS, "git", "gh", "node", "cp", "mv", "rm", "mkdir", "touch",
-            "tee", "sed", "awk", "make", "cargo", "go", "docker"}
+PROGRAMS = {
+    *READ_ONLY,
+    *NETWORK,
+    *HUMAN_ONLY,
+    *RUNNERS,
+    "git",
+    "gh",
+    "node",
+    "cp",
+    "mv",
+    "rm",
+    "mkdir",
+    "touch",
+    "tee",
+    "sed",
+    "awk",
+    "make",
+    "cargo",
+    "go",
+    "docker",
+}
 
 
 def program(word):
@@ -492,8 +753,8 @@ def module_command(words, start):
     name = words[start] if start < len(words) else ""
     mapped = MODULES.get(name)
     if mapped is not None:
-        return mapped[0], [*mapped[1], *words[start + 1:]]
-    return "python -m " + name, words[start + 1:]
+        return mapped[0], [*mapped[1], *words[start + 1 :]]
+    return "python -m " + name, words[start + 1 :]
 
 
 def _ps_flat_args(ps_args):
@@ -570,14 +831,15 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
                 if value == "--":
                     break
                 if word in {"pwsh", "powershell"} and (
-                        flag in {"-e", "-ec"} or (len(flag) >= 3 and "-encodedcommand".startswith(flag))):
+                    flag in {"-e", "-ec"} or (len(flag) >= 3 and "-encodedcommand".startswith(flag))
+                ):
                     yield ":encoded", []
                     return
                 if word in {"pwsh", "powershell"} and (flag == "-f" or (len(flag) >= 3 and "-file".startswith(flag))):
                     break
                 if word == "cmd" and flag in {"/c", "/k"}:
                     # Already separated argv only. Never parse cmd syntax as Bash.
-                    rest = args[j + 1:]
+                    rest = args[j + 1 :]
                     if not rest or " " in rest[0] or any(set(arg) & set("&|<>^()%!") for arg in rest):
                         raise ValueError("unsupported cmd syntax")
                     yield from commands(syntax.Command(tuple(rest)), depth + 1, cwd=cwd)
@@ -586,10 +848,12 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
                     if j + 1 >= len(args):
                         raise ValueError("no command")
                     children = syntax.bash(args[j + 1])
-                elif word in {"pwsh", "powershell"} and (flag == "-c" or (len(flag) >= 4 and "-command".startswith(flag))):
+                elif word in {"pwsh", "powershell"} and (
+                    flag == "-c" or (len(flag) >= 4 and "-command".startswith(flag))
+                ):
                     if j + 1 >= len(args):
                         raise ValueError("no command")
-                    children = syntax.powershell(" ".join(args[j + 1:]))
+                    children = syntax.powershell(" ".join(args[j + 1 :]))
                 elif word in {"sh", "zsh"} and SHELL_C_FLAG.fullmatch(value):
                     raise ValueError("unsupported shell")
                 else:
@@ -654,7 +918,7 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
             continue
         if i > 1 and NUMBER.fullmatch(raw):
             continue
-        if sub := next((sub for sub in RUNNERS.get(word, ()) if tuple(words[i:i + len(sub)]) == sub), None):
+        if sub := next((sub for sub in RUNNERS.get(word, ()) if tuple(words[i : i + len(sub)]) == sub), None):
             i += len(sub)
             launched, values = True, 0
             while i < len(words) and words[i].startswith("-") and words[i] != "--":
@@ -672,7 +936,7 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
             for k, arg in enumerate(args):
                 if arg in {"-exec", "-execdir", "-ok", "-okdir"}:
                     end = next((m for m in range(k + 1, len(args)) if args[m] in {";", "\\;", "+"}), len(args))
-                    yield from commands(syntax.Command(tuple(args[k + 1:end])), depth + 1, cwd=cwd)
+                    yield from commands(syntax.Command(tuple(args[k + 1 : end])), depth + 1, cwd=cwd)
         if word == "node" and any("@google/clasp" in arg.replace("\\", "/") for arg in args):
             yield "clasp", args
             return
@@ -744,7 +1008,7 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
 
 
 def asks_help(args):
-    options = args[:args.index("--")] if "--" in args else args
+    options = args[: args.index("--")] if "--" in args else args
     return bool({"-h", "--help"} & set(options))
 
 
@@ -761,16 +1025,51 @@ def human_command(name, args):
 # Option values are data unless the command gives them a filesystem role.
 GIT_VALUES = {"-c", "--config-env", "--namespace", "--super-prefix"}
 SEARCH = {"rg", "grep", "findstr"}
-PS_FILES = {"copy-item", "move-item", "new-item", "set-content", "add-content", "out-file",
-            "get-content", "get-childitem", "get-item", "test-path", "select-string"}
-PS_ALIASES = {"copy": "copy-item", "cpi": "copy-item", "move": "move-item", "mi": "move-item",
-              "ni": "new-item", "gc": "get-content", "type": "get-content", "gi": "get-item",
-              "gci": "get-childitem", "dir": "get-childitem", "sls": "select-string"}
-PS_WINDOWS_ALIASES = {"cp": "copy-item", "mv": "move-item", "ls": "get-childitem",
-                      "cat": "get-content", "ac": "add-content"}
-PS_COMMON = {"ea": "erroraction", "wa": "warningaction", "infa": "informationaction", "proga": "progressaction",
-             "ev": "errorvariable", "wv": "warningvariable", "iv": "informationvariable",
-             "ov": "outvariable", "ob": "outbuffer", "pv": "pipelinevariable"}
+PS_FILES = {
+    "copy-item",
+    "move-item",
+    "new-item",
+    "set-content",
+    "add-content",
+    "out-file",
+    "get-content",
+    "get-childitem",
+    "get-item",
+    "test-path",
+    "select-string",
+}
+PS_ALIASES = {
+    "copy": "copy-item",
+    "cpi": "copy-item",
+    "move": "move-item",
+    "mi": "move-item",
+    "ni": "new-item",
+    "gc": "get-content",
+    "type": "get-content",
+    "gi": "get-item",
+    "gci": "get-childitem",
+    "dir": "get-childitem",
+    "sls": "select-string",
+}
+PS_WINDOWS_ALIASES = {
+    "cp": "copy-item",
+    "mv": "move-item",
+    "ls": "get-childitem",
+    "cat": "get-content",
+    "ac": "add-content",
+}
+PS_COMMON = {
+    "ea": "erroraction",
+    "wa": "warningaction",
+    "infa": "informationaction",
+    "proga": "progressaction",
+    "ev": "errorvariable",
+    "wv": "warningvariable",
+    "iv": "informationvariable",
+    "ov": "outvariable",
+    "ob": "outbuffer",
+    "pv": "pipelinevariable",
+}
 PS_SWITCHES = {"vb": "verbose", "db": "debug"}
 
 
@@ -800,10 +1099,18 @@ def ps_operands(name, args):
     elif name == "test-path":
         parameters += " pathtype olderthan newerthan"
     parameters = [*parameters.split(), *PS_COMMON.values(), *PS_SWITCHES.values()]
-    aliases = {**PS_COMMON, **PS_SWITCHES,
-               "lp": "literalpath", "pspath": "literalpath", "type": "itemtype", "target": "value",
-               "first": "totalcount", "head": "totalcount", "last": "tail",
-               "path": "filepath" if name == "out-file" else "path"}
+    aliases = {
+        **PS_COMMON,
+        **PS_SWITCHES,
+        "lp": "literalpath",
+        "pspath": "literalpath",
+        "type": "itemtype",
+        "target": "value",
+        "first": "totalcount",
+        "head": "totalcount",
+        "last": "tail",
+        "path": "filepath" if name == "out-file" else "path",
+    }
     bound, positional = {}, []
     it = iter(args)
     for arg in it:
@@ -828,12 +1135,12 @@ def ps_operands(name, args):
             positional.append((arg,) if isinstance(arg, str) else arg)
     unbound = [k for k in slots if k not in bound]
     bound.update(zip(unbound, positional))
-    extra = [value for group in positional[len(unbound):] for value in group]
+    extra = [value for group in positional[len(unbound) :] for value in group]
     paths = bound.get("path", ())
     writes = name not in READ_ONLY and name != "copy-item"
     if name == "new-item":
         if "name" in bound:
-            leaf, = bound["name"]
+            (leaf,) = bound["name"]
             paths = [base.rstrip("/\\") + "/" + leaf for base in paths] or [leaf]
         if bound.get("itemtype", ("",))[0].casefold() in {"symboliclink", "hardlink", "junction"}:
             for value in bound.get("value", ()):
@@ -848,48 +1155,153 @@ def ps_operands(name, args):
 
 # Only syntax and file roles are needed here. Tests compare these signatures with
 # the real CLI parsers, which must never be imported by the hook.
-_STRUCTURE = {"spreadsheet_id": 1, "--project": 1, ("-o", "--output"): 1, "--header": 1,
-              "--follow-id": 1, "--chunk-rows": 1, "--include-setting-values": 0,
-              "--mask-ids": 0, "--reviewed-cells": 1, "--format-range": 1, "--no-formats": 0}
-_CELLS = {"--project": 1, "--id": 1, "--suggest": 1, "--purpose": 1, "--range-note": 2,
-          "--mask-group": 2, "--mask-if": 4, "--reason": 1, "--save-as": 1}
+_STRUCTURE = {
+    "spreadsheet_id": 1,
+    "--project": 1,
+    ("-o", "--output"): 1,
+    "--header": 1,
+    "--follow-id": 1,
+    "--chunk-rows": 1,
+    "--include-setting-values": 0,
+    "--mask-ids": 0,
+    "--reviewed-cells": 1,
+    "--format-range": 1,
+    "--no-formats": 0,
+}
+_CELLS = {
+    "--project": 1,
+    "--id": 1,
+    "--suggest": 1,
+    "--purpose": 1,
+    "--range-note": 2,
+    "--mask-group": 2,
+    "--mask-if": 4,
+    "--reason": 1,
+    "--save-as": 1,
+}
 _SEARCH_SUGGEST = {"--search-suggest": 4}
 CLI_ARGS = {
-    "read structure": _STRUCTURE, "read review-cells": {**_CELLS, **_SEARCH_SUGGEST},
-    "read request structure": {"spreadsheet_id": 1, "--project": 1, "--chunk-rows": 1,
-                               "--mask-ids": 0, "--reviewed-cells": 1, "--result-format": 1,
-                               "--format-range": 1, "--no-formats": 0, "--request-detail": 0,
-                               "--reason": 1},
+    "read structure": _STRUCTURE,
+    "read review-cells": {**_CELLS, **_SEARCH_SUGGEST},
+    "read request structure": {
+        "spreadsheet_id": 1,
+        "--project": 1,
+        "--chunk-rows": 1,
+        "--mask-ids": 0,
+        "--reviewed-cells": 1,
+        "--result-format": 1,
+        "--format-range": 1,
+        "--no-formats": 0,
+        "--request-detail": 0,
+        "--reason": 1,
+    },
     "read request header": {**_CELLS, "--verify": 1, "--result-format": 1},
     "read request cells": {**_CELLS, **_SEARCH_SUGGEST, "--verify": 1, "--result-format": 1},
-    "read request gas": {"--project": 1, "--id": 1, "--standalone": "?", "--verify": 0,
-                         "--reason": 1, "--result-format": 1},
-    "read project list": {}, "read project init": {"name": 1}, "read project note": {"name": 1},
-    "read show": {"path": 1, "--sheet": 1, "--json": 0, "--offset": 1, "--limit": 1,
-                  "--search": 1, "--cursor": 1, "--section": 1},
+    "read request gas": {
+        "--project": 1,
+        "--id": 1,
+        "--standalone": "?",
+        "--verify": 0,
+        "--reason": 1,
+        "--result-format": 1,
+    },
+    "read project list": {},
+    "read project init": {"name": 1},
+    "read project note": {"name": 1},
+    "read show": {
+        "path": 1,
+        "--sheet": 1,
+        "--json": 0,
+        "--offset": 1,
+        "--limit": 1,
+        "--search": 1,
+        "--cursor": 1,
+        "--section": 1,
+    },
     "read review-output": {"path": 1, "--limit": 1, "--all": 0},
     "read check": {"path": 1},
-    "read dependencies": {"--python-repo": 1, "--structure": 1, "--gas-manifest": 1,
-                          "--project": 1, ("-o", "--output"): 1},
-    "write plan": {"--project": 1, "--send": 0, "--send-for-review": 0, "--changes": 1, "--result-format": 1,
-                   "--request-undo": 1, ("-o", "--output"): 1},
-    "write review": {"file": 1}, "write apply": {"file": "?"},
+    "read dependencies": {
+        "--python-repo": 1,
+        "--structure": 1,
+        "--gas-manifest": 1,
+        "--project": 1,
+        ("-o", "--output"): 1,
+    },
+    "write plan": {
+        "--project": 1,
+        "--send": 0,
+        "--send-for-review": 0,
+        "--changes": 1,
+        "--result-format": 1,
+        "--request-undo": 1,
+        ("-o", "--output"): 1,
+    },
+    "write review": {"file": 1},
+    "write apply": {"file": "?"},
     "write retry": {"file": 1},
-    "auto manage": {}, "auto start": {}, "auto check": {}, "auto check-receiver": {},
-    "auto inventory": {"--script-id": 1, "--script-ids-file": 1, "--credentials": 1, "--token": 1,
-                       "--output": 1, "--without-executions": 0, "--relations": 0, "--form-id": 1,
-                       "--sheet-id": 1, "--gas-id": 1, "--all-forms": 0, "--all-sheets": 0,
-                       "--all-gas": 0, "--structure-json": 1, "--max-targets": 1,
-                       "--candidate-pages": 1},
-    "auto inventory-results": {"file": "?", "--latest": 0, "--search": 1, "--trace": 1,
-                               ("--depth", "--trace-depth"): 1, "--ai-brief": 0},
+    "auto manage": {},
+    "auto start": {},
+    "auto check": {},
+    "auto check-receiver": {},
+    "auto inventory": {
+        "--script-id": 1,
+        "--script-ids-file": 1,
+        "--credentials": 1,
+        "--token": 1,
+        "--output": 1,
+        "--without-executions": 0,
+        "--relations": 0,
+        "--form-id": 1,
+        "--sheet-id": 1,
+        "--gas-id": 1,
+        "--all-forms": 0,
+        "--all-sheets": 0,
+        "--all-gas": 0,
+        "--structure-json": 1,
+        "--max-targets": 1,
+        "--candidate-pages": 1,
+    },
+    "auto inventory-results": {
+        "file": "?",
+        "--latest": 0,
+        "--search": 1,
+        "--trace": 1,
+        ("--depth", "--trace-depth"): 1,
+        "--ai-brief": 0,
+    },
 }
-CLI_APPEND = {"--format-range", "--header", "--follow-id", "--suggest", "--search-suggest", "--range-note",
-              "--mask-group", "--mask-if", "--sheet", "--python-repo", "--structure", "--gas-manifest",
-              "--script-id", "--script-ids-file", "--form-id", "--sheet-id", "--gas-id",
-              "--structure-json"}
-CLI_INPUTS = {"path", "file", "changes", "reviewed_cells", "python_repo", "structure", "gas_manifest",
-              "script_ids_file", "credentials", "token"}
+CLI_APPEND = {
+    "--format-range",
+    "--header",
+    "--follow-id",
+    "--suggest",
+    "--search-suggest",
+    "--range-note",
+    "--mask-group",
+    "--mask-if",
+    "--sheet",
+    "--python-repo",
+    "--structure",
+    "--gas-manifest",
+    "--script-id",
+    "--script-ids-file",
+    "--form-id",
+    "--sheet-id",
+    "--gas-id",
+    "--structure-json",
+}
+CLI_INPUTS = {
+    "path",
+    "file",
+    "changes",
+    "reviewed_cells",
+    "python_repo",
+    "structure",
+    "gas_manifest",
+    "script_ids_file",
+    "credentials",
+    "token",
+}
 CLI_OUTPUTS = {"output", "save_as"}
 
 
@@ -917,8 +1329,7 @@ def cli_operands(name, args):
         return
     values = vars(cli_parser(signature).parse_args(args[depth:]))
     for key, value in values.items():
-        if not value or not (key in CLI_INPUTS or key in CLI_OUTPUTS
-                             or (key == "verify" and isinstance(value, str))):
+        if not value or not (key in CLI_INPUTS or key in CLI_OUTPUTS or (key == "verify" and isinstance(value, str))):
             continue
         for item in value if isinstance(value, list) else [value]:
             if item:
@@ -930,8 +1341,18 @@ def operands(name, args):
     reads, outputs, data = set(), set(), set()
     search = name in SEARCH
     write = name not in READ_ONLY and name != ":input"
-    if name in {"echo", "printf", "write-output", "write-host", "write-warning", "write-error",
-                "write-verbose", "write-debug", "write-information", "write-progress"}:
+    if name in {
+        "echo",
+        "printf",
+        "write-output",
+        "write-host",
+        "write-warning",
+        "write-error",
+        "write-verbose",
+        "write-debug",
+        "write-information",
+        "write-progress",
+    }:
         return
     flags = ""
     paths = True
@@ -967,7 +1388,7 @@ def operands(name, args):
                 i += 1
         if i >= len(args):
             return
-        sub, args = args[i], args[i + 1:]
+        sub, args = args[i], args[i + 1 :]
         search = sub == "grep"
         write = sub not in GIT_READ_ONLY | {"commit", "add"}
         if sub in {"add", "commit", "restore", "reset", "checkout", "rm"}:
@@ -975,12 +1396,26 @@ def operands(name, args):
         if sub == "commit":
             flags = "asvqnpeiobz"
             reads |= {"-F", "--file", "-t", "--template"}
-            data = {"-m", "--message", "--author", "--date", "--trailer", "-C", "-c",
-                    "--reuse-message", "--reedit-message", "--fixup", "--squash", "-U", "--unified", "--inter-hunk-context"}
+            data = {
+                "-m",
+                "--message",
+                "--author",
+                "--date",
+                "--trailer",
+                "-C",
+                "-c",
+                "--reuse-message",
+                "--reedit-message",
+                "--fixup",
+                "--squash",
+                "-U",
+                "--unified",
+                "--inter-hunk-context",
+            }
         elif sub in {"tag", "merge", "notes", "stash"}:
             action = ""
             if sub == "notes" and args and args[0].partition("=")[0] == "--ref":
-                args = args[1 if "=" in args[0] else 2:]
+                args = args[1 if "=" in args[0] else 2 :]
             if sub in {"notes", "stash"} and args and not args[0].startswith("-"):
                 action, args = args[0], args[1:]
             paths = sub == "stash" and action in {"", "push"}
@@ -988,7 +1423,12 @@ def operands(name, args):
                 reads.add("--pathspec-from-file")
                 data.update({"-U", "--unified", "--inter-hunk-context"})
             if sub in {"tag", "merge"} or (sub, action) in {
-                    ("notes", "add"), ("notes", "append"), ("stash", ""), ("stash", "push"), ("stash", "store")}:
+                ("notes", "add"),
+                ("notes", "append"),
+                ("stash", ""),
+                ("stash", "push"),
+                ("stash", "store"),
+            }:
                 data.update({"-m", "--message"})
             if sub in {"tag", "merge", "notes"}:
                 reads = {"-F", "--file"}
@@ -1002,13 +1442,21 @@ def operands(name, args):
         elif sub == "config":
             paths = False  # config keys and values are data
             if args[:1] in (["get"], ["list"]) or any(
-                    arg in {"--get", "--list", "-l", "--get-all", "--get-regexp"} for arg in args):
+                arg in {"--get", "--list", "-l", "--get-all", "--get-regexp"} for arg in args
+            ):
                 reads = {"-f", "--file"}
             else:
                 outputs = {"-f", "--file"}
-    elif name == "gh" and len(args) >= 2 and (
-            args[0] in {"pr", "issue"} and args[1] in {"create", "edit", "comment"}
-            or args[0] == "pr" and args[1] in {"review", "merge"}):
+    elif (
+        name == "gh"
+        and len(args) >= 2
+        and (
+            args[0] in {"pr", "issue"}
+            and args[1] in {"create", "edit", "comment"}
+            or args[0] == "pr"
+            and args[1] in {"review", "merge"}
+        )
+    ):
         action = args[1]
         flags = {"review": "acr", "merge": "dmrs"}.get(action, "")
         args = args[2:]
@@ -1046,19 +1494,60 @@ def operands(name, args):
             return  # arbitrary module arguments have no known file role
         write = False
     if name == "git" and search:
-        data = {"-e", "-A", "-B", "-C", "--after-context", "--before-context", "--context",
-                "--max-depth", "--threads", "-m", "--max-count"}
+        data = {
+            "-e",
+            "-A",
+            "-B",
+            "-C",
+            "--after-context",
+            "--before-context",
+            "--context",
+            "--max-depth",
+            "--threads",
+            "-m",
+            "--max-count",
+        }
         reads = {"-f"}
         flags = "ivwarEGFPnlLzocpWqI"
     elif name in {"rg", "grep"}:
         flags = "ivwaxrEGFPnlLzocqIhHs" if name == "grep" else "ivwaxFPlLncoqHsSuU"
-        data = {"-A", "-B", "-C", "--context", "--after-context", "--before-context",
-                "-e", "--regexp", "-m", "--max-count"}
+        data = {
+            "-A",
+            "-B",
+            "-C",
+            "--context",
+            "--after-context",
+            "--before-context",
+            "-e",
+            "--regexp",
+            "-m",
+            "--max-count",
+        }
         reads = {"-f", "--file"}
         if name == "rg":
-            data |= {"-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "--color", "-r", "--replace",
-                     "-d", "--max-depth", "-M", "--max-columns", "-j", "--threads", "-E", "--encoding",
-                     "--sort", "--sortr", "--max-filesize"}
+            data |= {
+                "-g",
+                "--glob",
+                "--iglob",
+                "-t",
+                "--type",
+                "-T",
+                "--type-not",
+                "--color",
+                "-r",
+                "--replace",
+                "-d",
+                "--max-depth",
+                "-M",
+                "--max-columns",
+                "-j",
+                "--threads",
+                "-E",
+                "--encoding",
+                "--sort",
+                "--sortr",
+                "--max-filesize",
+            }
             reads.add("--ignore-file")
         else:
             data |= {"--include", "--exclude", "--exclude-dir"}
@@ -1096,7 +1585,7 @@ def operands(name, args):
                     if letter in flags:
                         continue
                     if "-" + letter in reads | data | outputs:
-                        key, value = "-" + letter, arg[i + 1:]
+                        key, value = "-" + letter, arg[i + 1 :]
                         if name == "gh" and value.startswith("="):
                             value = value[1:]
                         sep = bool(value)
@@ -1139,11 +1628,41 @@ PROFILES = re.compile(r"(?:\.bashrc|\.bash_profile|\.zshrc|\.profile|profile\.ps
 SENSITIVE_DIRS = (HOME + "/.spsheet-auto", HOME + "/appdata/roaming/gspread", HOME + "/.config/gspread")
 CHDIR = {"cd", "chdir", "pushd", "set-location", "sl", "push-location"}
 SHELL_SEARCH = {"rg", "grep", "findstr", "select-string", "sls", "find", "tree", "get-childitem", "gci", "ls", "dir"}
-ENV_COMMANDS = {":variable", ":assignment", "unset", "export", "setx", "set", "remove-item",
-                "set-item", "get-item", "clear-item", "printenv", "env"}
-ENV_PATH_COMMANDS = {"get-content", "set-content", "get-childitem", "ri", "del", "erase", "rm", "si", "cli",
-                     "copy-item", "move-item", "new-item", "add-content", "out-file", "rename-item", "rni",
-                     "test-path", "select-string", "sls"}
+ENV_COMMANDS = {
+    ":variable",
+    ":assignment",
+    "unset",
+    "export",
+    "setx",
+    "set",
+    "remove-item",
+    "set-item",
+    "get-item",
+    "clear-item",
+    "printenv",
+    "env",
+}
+ENV_PATH_COMMANDS = {
+    "get-content",
+    "set-content",
+    "get-childitem",
+    "ri",
+    "del",
+    "erase",
+    "rm",
+    "si",
+    "cli",
+    "copy-item",
+    "move-item",
+    "new-item",
+    "add-content",
+    "out-file",
+    "rename-item",
+    "rni",
+    "test-path",
+    "select-string",
+    "sls",
+}
 ENV_READ_ONLY = {":variable", "get-item", "get-content", "get-childitem", "printenv"}
 
 
@@ -1171,10 +1690,16 @@ def probe():
 def restricted(name):
     root, _, rest = name.partition(".")
     child = rest.partition(".")[0]
-    return (root in {"gspread", "googleapiclient", "spsheet_write", "spsheet_auto"}
-            or root == "google" and child in {"oauth2", "auth"}
-            or root == "spsheet_core" and child in {"google", "access", "access_scopes", "permissions", "receiver"}
-            or root == "spsheet_get" and bool(child) and child not in PURE)
+    return (
+        root in {"gspread", "googleapiclient", "spsheet_write", "spsheet_auto"}
+        or root == "google"
+        and child in {"oauth2", "auth"}
+        or root == "spsheet_core"
+        and child in {"google", "access", "access_scopes", "permissions", "receiver"}
+        or root == "spsheet_get"
+        and bool(child)
+        and child not in PURE
+    )
 
 
 def google_url(value):
@@ -1298,8 +1823,7 @@ def decide(op, developing):
         for command in parsed:
             if command.words in {("echo", "spsheet-harness-probe"), ("spsheet-harness-probe",)}:
                 return probe()
-            reason, cwd = check_line(command, cwd, developing,
-                                     windows_ps=op.shell == "powershell")
+            reason, cwd = check_line(command, cwd, developing, windows_ps=op.shell == "powershell")
             if reason:
                 return reason
         return None
@@ -1321,7 +1845,8 @@ def decide(op, developing):
             # Extensionless targets are only judged when the body in this event
             # parses as Python; check_python ignores a non-Python fragment.
             if (leaf.endswith((".py", ".pyw")) or "." not in leaf) and (
-                    reason := check_python(body, path.rsplit("/", 1)[0], False, False)):
+                reason := check_python(body, path.rsplit("/", 1)[0], False, False)
+            ):
                 return reason
 
 
@@ -1334,12 +1859,16 @@ def inspect_event(event):
         return deny("undetermined", f"spsheet が操作の内容を判定できなかったため，実行を拒否しました（{exc}）．")
     except ValueError as exc:
         detail = UNDETERMINED.get(exc.args[0]) if exc.args else None
-        return deny("undetermined", f"spsheet が操作の内容を判定できなかったため，実行を拒否しました（{detail}）．" if detail else None)
+        return deny(
+            "undetermined",
+            f"spsheet が操作の内容を判定できなかったため，実行を拒否しました（{detail}）．" if detail else None,
+        )
     except Exception:  # fail closed, including on an event shape this module does not know
         return deny("undetermined")
 
 
 # --- 4. Answer -------------------------------------------------------------------------------
+
 
 def main():
     agy = "--agy" in sys.argv
@@ -1352,9 +1881,17 @@ def main():
     if agy:
         print(json.dumps({"decision": "deny", "reason": reason} if reason else {"decision": "allow"}))
     elif reason:
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason,
-        }}))
+        print(
+            json.dumps(
+                {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": reason,
+                    }
+                }
+            )
+        )
 
 
 if __name__ == "__main__":

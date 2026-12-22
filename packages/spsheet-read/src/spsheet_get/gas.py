@@ -5,17 +5,14 @@ The person places the files there; spsheet links the folder to its spreadsheet w
 Processing happens in memory, and only what the person confirmed is written to the project's
 sources/ folder, under the spreadsheet's project label. Nothing here contacts Google.
 """
+
 from __future__ import annotations
 
 import bisect
-from collections import Counter
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import ctypes
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import shutil
@@ -23,8 +20,13 @@ import sqlite3
 import subprocess
 import sys
 import unicodedata
+from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
 from spsheet_core import access, json_bytes, outcome, projects
+
 from . import gas_records, gas_redact, redact
 
 STANDALONE = "独立型スクリプト"
@@ -106,7 +108,11 @@ class Bundle:
             counts.update(result.counts)
         spreadsheet = None
         if self.spreadsheet_id:
-            spreadsheet = self.spreadsheet_id if self.spreadsheet_id in self.revealed else pseudonyms.spreadsheet(self.spreadsheet_id)
+            spreadsheet = (
+                self.spreadsheet_id
+                if self.spreadsheet_id in self.revealed
+                else pseudonyms.spreadsheet(self.spreadsheet_id)
+            )
         return {
             "format": "spsheet-gas-v1",
             "shared_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -119,10 +125,15 @@ class Bundle:
             "binding": "container" if self.spreadsheet_id else "standalone",
             "spreadsheet": spreadsheet,
             # Every shared file with its digest: a missing or altered file is evident to the reader.
-            "files": [{"name": r.name, "status": "shared",
-                       "sha256": hashlib.sha256(r.text.encode("utf-8")).hexdigest(),
-                       "hidden": {k: v for k, v in r.counts.items() if v}}
-                      for r in shared],
+            "files": [
+                {
+                    "name": r.name,
+                    "status": "shared",
+                    "sha256": hashlib.sha256(r.text.encode("utf-8")).hexdigest(),
+                    "hidden": {k: v for k, v in r.counts.items() if v},
+                }
+                for r in shared
+            ],
             # Names of files spsheet does not process stay with the person: they need not be code.
             "skipped_files": len(self.skipped) + len(self.results) - len(shared),
             "hidden": counts,
@@ -176,7 +187,7 @@ def _metadata(folder):
     try:
         data = json.loads(projects.direct(folder / "spreadsheet.json").read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return {}
 
 
@@ -203,15 +214,18 @@ def standalone_label(name=None):
     if name is None:
         return STANDALONE
     # Preserve existing labels, but refuse aliases such as ① → 1 and ß → ss.
-    width_folded = "".join(unicodedata.normalize("NFKC", c)
-                           if unicodedata.decomposition(c).startswith(("<wide>", "<narrow>")) else c
-                           for c in name)
+    width_folded = "".join(
+        unicodedata.normalize("NFKC", c) if unicodedata.decomposition(c).startswith(("<wide>", "<narrow>")) else c
+        for c in name
+    )
     normalized = unicodedata.normalize("NFKC", name)
     name = normalized.casefold()
     if unicodedata.normalize("NFC", width_folded) != normalized or len(name) != len(normalized):
         raise ValueError("独立型スクリプトの名前に丸数字などの互換文字や複数文字に展開される文字は使えません．")
     if not STANDALONE_NAME.fullmatch(name):
-        raise ValueError("独立型スクリプトの名前は，文字か数字で始まる40文字以内（文字，数字，_，-，・，ー）にしてください．")
+        raise ValueError(
+            "独立型スクリプトの名前は，文字か数字で始まる40文字以内（文字，数字，_，-，・，ー）にしてください．"
+        )
     return projects.component(f"{STANDALONE}-{name}")
 
 
@@ -221,7 +235,7 @@ def is_standalone(label):
     if not isinstance(label, str) or not label.startswith(STANDALONE + "-"):
         return False
     try:
-        return standalone_label(label[len(STANDALONE) + 1:]) == label
+        return standalone_label(label[len(STANDALONE) + 1 :]) == label
     except ValueError:
         return False
 
@@ -308,6 +322,7 @@ def read_sources(folder):
     gas = projects.direct(folder / "gas")
     if not gas.is_dir():
         return files, skipped, raw
+
     def candidates(directory, depth):
         for path in sorted(directory.iterdir()):
             if _is_link(path):
@@ -365,14 +380,12 @@ def validate_relative_names(names):
     normalized = []
     for name in sorted(set(names)):
         try:
-            parts = tuple(unicodedata.normalize("NFC", projects.component(part)).casefold()
-                          for part in name.split("/"))
+            parts = tuple(unicodedata.normalize("NFC", projects.component(part)).casefold() for part in name.split("/"))
         except ValueError:
             raise ValueError("GASの相対ファイル名を確認してください．") from None
         if any(not part for part in parts):
             raise ValueError("GASの相対ファイル名を確認してください．")
-        if any(parts == prior or parts[:len(prior)] == prior or prior[:len(parts)] == parts
-               for prior in normalized):
+        if any(parts == prior or parts[: len(prior)] == prior or prior[: len(parts)] == parts for prior in normalized):
             raise ValueError("GASの相対ファイル名が大小文字，Unicode正規化，または親子関係で衝突しています．")
         normalized.append(parts)
 
@@ -390,14 +403,25 @@ def prepare(project, spreadsheet_id, disclosure, pseudonyms, full_books=None, *,
     # The disclosure decision (full_books) and the revision recheck (the sink a
     # SelectedBooks may carry) meet only inside Context.reveals, the same
     # judgment candidate reproduction uses.
-    context = gas_redact.Context(pseudonyms, disclosure, spreadsheet_id, full_books,
-                                 revisions=getattr(full_books, "revisions", None))
+    context = gas_redact.Context(
+        pseudonyms, disclosure, spreadsheet_id, full_books, revisions=getattr(full_books, "revisions", None)
+    )
     results = gas_redact.process(files, context)
     label = redact.book_label_folder_name(pseudonyms.spreadsheet(spreadsheet_id)) if spreadsheet_id else standalone
     if spreadsheet_id and disclosure == "full":
         context.reveals(spreadsheet_id)  # the bound file's own ID in the manifest follows its limit too
-    return Bundle(spreadsheet_id, title, folder, disclosure, label, results, skipped,
-                  frozenset(context.revealed), digests(raw), frozenset(context.seen))
+    return Bundle(
+        spreadsheet_id,
+        title,
+        folder,
+        disclosure,
+        label,
+        results,
+        skipped,
+        frozenset(context.revealed),
+        digests(raw),
+        frozenset(context.seen),
+    )
 
 
 def _verify_tree(folder, digest):
@@ -449,17 +473,27 @@ def _win32_acl_api():
     advapi = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     get_security = advapi.GetNamedSecurityInfoW
-    get_security.argtypes = [wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD,
-                             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
-                             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
-                             ctypes.POINTER(ctypes.c_void_p)]
+    get_security.argtypes = [
+        wintypes.LPWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
     get_security.restype = wintypes.DWORD
     get_owner = advapi.GetSecurityDescriptorOwner
     get_owner.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
     get_owner.restype = wintypes.BOOL
     get_dacl = advapi.GetSecurityDescriptorDacl
-    get_dacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
-                         ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+    get_dacl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.BOOL),
+    ]
     get_dacl.restype = wintypes.BOOL
     get_acl_info = advapi.GetAclInformation
     get_acl_info.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_int]
@@ -474,8 +508,13 @@ def _win32_acl_api():
     open_token.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
     open_token.restype = wintypes.BOOL
     get_token_info = advapi.GetTokenInformation
-    get_token_info.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
-                               wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    get_token_info.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
     get_token_info.restype = wintypes.BOOL
     current_process = kernel.GetCurrentProcess
     current_process.argtypes = []
@@ -487,12 +526,10 @@ def _win32_acl_api():
     local_free.argtypes = [ctypes.c_void_p]
 
     class AclSizeInformation(ctypes.Structure):
-        _fields_ = [("AceCount", wintypes.DWORD), ("AclBytesInUse", wintypes.DWORD),
-                    ("AclBytesFree", wintypes.DWORD)]
+        _fields_ = [("AceCount", wintypes.DWORD), ("AclBytesInUse", wintypes.DWORD), ("AclBytesFree", wintypes.DWORD)]
 
     class AceHeader(ctypes.Structure):
-        _fields_ = [("AceType", ctypes.c_ubyte), ("AceFlags", ctypes.c_ubyte),
-                    ("AceSize", wintypes.WORD)]
+        _fields_ = [("AceType", ctypes.c_ubyte), ("AceFlags", ctypes.c_ubyte), ("AceSize", wintypes.WORD)]
 
     class SidAndAttributes(ctypes.Structure):
         _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
@@ -501,9 +538,21 @@ def _win32_acl_api():
         _fields_ = [("User", SidAndAttributes)]
 
     _WIN32_ACL_API = (
-        wintypes, get_security, get_owner, get_dacl, get_acl_info, get_ace,
-        sid_to_text, open_token, get_token_info, current_process, close_handle,
-        local_free, AclSizeInformation, AceHeader, TokenUser,
+        wintypes,
+        get_security,
+        get_owner,
+        get_dacl,
+        get_acl_info,
+        get_ace,
+        sid_to_text,
+        open_token,
+        get_token_info,
+        current_process,
+        close_handle,
+        local_free,
+        AclSizeInformation,
+        AceHeader,
+        TokenUser,
     )
     return _WIN32_ACL_API
 
@@ -527,9 +576,15 @@ def _windows_account_sid(name):
     advapi = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     lookup = advapi.LookupAccountNameW
-    lookup.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p,
-                       ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
-                       ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(ctypes.c_int)]
+    lookup.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(ctypes.c_int),
+    ]
     lookup.restype = wintypes.BOOL
     convert = advapi.ConvertSidToStringSidW
     convert.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
@@ -545,8 +600,15 @@ def _windows_account_sid(name):
         raise ValueError(_READER_MESSAGE)
     sid_buffer = ctypes.create_string_buffer(sid_size.value)
     domain_buffer = ctypes.create_string_buffer(max(domain_size.value, 1) * 2)
-    if not lookup(system, account, ctypes.cast(sid_buffer, ctypes.c_void_p), ctypes.byref(sid_size),
-                  ctypes.cast(domain_buffer, ctypes.c_void_p), ctypes.byref(domain_size), ctypes.byref(use)):
+    if not lookup(
+        system,
+        account,
+        ctypes.cast(sid_buffer, ctypes.c_void_p),
+        ctypes.byref(sid_size),
+        ctypes.cast(domain_buffer, ctypes.c_void_p),
+        ctypes.byref(domain_size),
+        ctypes.byref(use),
+    ):
         raise ValueError(_READER_MESSAGE)
     sid = wintypes.LPWSTR()
     if not convert(ctypes.cast(sid_buffer, ctypes.c_void_p), ctypes.byref(sid)):
@@ -632,7 +694,7 @@ def _gas_shared_keys(paths):
             if parts[index] == "sources" and parts[index + 2] == "releases":
                 keys.add(_path_key(path))
                 for end in (index, index + 1, index + 2):
-                    keys.add(_path_key(Path(*path.parts[:end + 1])))
+                    keys.add(_path_key(Path(*path.parts[: end + 1])))
                 break
         if len(parts) >= 3 and parts[-3] == "projects" and parts[-1] == "sources":
             keys.add(_path_key(path))
@@ -683,9 +745,23 @@ def verify_release_acl(paths, *, read_only_parents=(), before_grant=False, stage
                 return False
         return True
     try:
-        (wintypes, get_security, get_owner, get_dacl, get_acl_info, get_ace,
-         sid_to_text, open_token, get_token_info, current_process, close_handle,
-         local_free, AclSizeInformation, AceHeader, TokenUser) = _win32_acl_api()
+        (
+            wintypes,
+            get_security,
+            get_owner,
+            get_dacl,
+            get_acl_info,
+            get_ace,
+            sid_to_text,
+            open_token,
+            get_token_info,
+            current_process,
+            close_handle,
+            local_free,
+            AclSizeInformation,
+            AceHeader,
+            TokenUser,
+        ) = _win32_acl_api()
 
         def require(result):
             if not result:
@@ -723,16 +799,23 @@ def verify_release_acl(paths, *, read_only_parents=(), before_grant=False, stage
             if not path.exists() or path.is_symlink():
                 return False
             owner_out, dacl_out, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
-            status = get_security(str(path), 1, 0x00000005, ctypes.byref(owner_out), None,
-                                  ctypes.byref(dacl_out), None, ctypes.byref(descriptor))
+            status = get_security(
+                str(path),
+                1,
+                0x00000005,
+                ctypes.byref(owner_out),
+                None,
+                ctypes.byref(dacl_out),
+                None,
+                ctypes.byref(descriptor),
+            )
             if status:
                 return False
             try:
                 owner, owner_defaulted = ctypes.c_void_p(), wintypes.BOOL()
                 require(get_owner(descriptor, ctypes.byref(owner), ctypes.byref(owner_defaulted)))
                 present, dacl, dacl_defaulted = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
-                require(get_dacl(descriptor, ctypes.byref(present), ctypes.byref(dacl),
-                                 ctypes.byref(dacl_defaulted)))
+                require(get_dacl(descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(dacl_defaulted)))
                 if sid_string(owner) != current_sid or not present.value or not dacl.value:
                     return False
                 # root の他者許可は見ない（AI側も書くため）．内容の改ざんは _verify_tree と共有記録の照合で検出する．
@@ -773,7 +856,7 @@ def verify_release_acl(paths, *, read_only_parents=(), before_grant=False, stage
             finally:
                 local_free(descriptor)
         return True
-    except (AttributeError, OSError, TypeError, ValueError):
+    except AttributeError, OSError, TypeError, ValueError:
         return False
 
 
@@ -800,11 +883,11 @@ def _settle_gas_history_intent(db, project_name, identity, locator, digest, *, p
     """
     if db.in_transaction:
         return None
-    state, effect, receipt = (("PUBLISHED", "published", "CONFIRMED") if published
-                              else ("ABORTED_PRE_SEND", "none", "ABORTED"))
+    state, effect, receipt = (
+        ("PUBLISHED", "published", "CONFIRMED") if published else ("ABORTED_PRE_SEND", "none", "ABORTED")
+    )
     try:
-        outcome.validate_public_artifact_ref(
-            dict(project=project_name, scope="gas", locator=locator, sha256=digest))
+        outcome.validate_public_artifact_ref(dict(project=project_name, scope="gas", locator=locator, sha256=digest))
     except ValueError:
         return False
     try:
@@ -813,24 +896,33 @@ def _settle_gas_history_intent(db, project_name, identity, locator, digest, *, p
             rows = db.execute(
                 "SELECT attempt_id,digest,state FROM publication_intents "
                 "WHERE project_id=? AND scope='gas' AND locator=?",
-                (identity, locator)).fetchall()
+                (identity, locator),
+            ).fetchall()
             if len(rows) != 1 or rows[0][1:] != (digest, "PENDING"):
                 return False
             attempt_id = rows[0][0]
-            current = db.execute(
-                "SELECT state,effect FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+            current = db.execute("SELECT state,effect FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
             if not (published and current == ("HISTORY_PENDING", "published")) and not (
-                    current is not None and current[0] == "VISIBLE_UNCONFIRMED"):
+                current is not None and current[0] == "VISIBLE_UNCONFIRMED"
+            ):
                 return False
-            if db.execute(
+            if (
+                db.execute(
                     "UPDATE attempts SET state=?,effect=? "
                     "WHERE attempt_id=? AND state IN ('VISIBLE_UNCONFIRMED','HISTORY_PENDING')",
-                    (state, effect, attempt_id)).rowcount != 1:
+                    (state, effect, attempt_id),
+                ).rowcount
+                != 1
+            ):
                 raise sqlite3.OperationalError("stale publication attempt")
-            if db.execute(
+            if (
+                db.execute(
                     "UPDATE publication_intents SET state=? WHERE attempt_id=? "
                     "AND project_id=? AND scope='gas' AND locator=? AND digest=? AND state='PENDING'",
-                    (receipt, attempt_id, identity, locator, digest)).rowcount != 1:
+                    (receipt, attempt_id, identity, locator, digest),
+                ).rowcount
+                != 1
+            ):
                 raise sqlite3.OperationalError("missing publication intent")
     except sqlite3.Error:
         return None
@@ -846,8 +938,7 @@ def _settle_gas_history(store, project, label, release_id, digest, *, published=
         identity = gas_records.gas_project_id(project, create=False)
     except ValueError:
         return False
-    locator = (Path("sources") / projects.component(label) / "releases"
-               / projects.component(release_id)).as_posix()
+    locator = (Path("sources") / projects.component(label) / "releases" / projects.component(release_id)).as_posix()
     return _settle_gas_history_intent(db, project.name, identity, locator, digest, published=published)
 
 
@@ -876,9 +967,14 @@ def verified_contents(project, sid, pseudonyms, *, store=None, standalone=STANDA
     identity = gas_records.gas_project_id(project, create=False)
 
     def receipts(db):
-        return [(row_digest, state) for _attempt, row_digest, state in db.execute(
-            "SELECT attempt_id,digest,state FROM publication_intents "
-            "WHERE project_id=? AND scope='gas' AND locator=?", (identity, locator)).fetchall()]
+        return [
+            (row_digest, state)
+            for _attempt, row_digest, state in db.execute(
+                "SELECT attempt_id,digest,state FROM publication_intents "
+                "WHERE project_id=? AND scope='gas' AND locator=?",
+                (identity, locator),
+            ).fetchall()
+        ]
 
     try:
         with access.read_history(store) as db:
@@ -892,8 +988,9 @@ def verified_contents(project, sid, pseudonyms, *, store=None, standalone=STANDA
     except sqlite3.Error:
         raise VerifyFailed("GASの共有履歴を照合できません．", "history_db") from None
     if confirmed != [(digest, "CONFIRMED")]:
-        raise VerifyFailed("GASの共有履歴が確定していません．再共有せず管理者に照合を依頼してください．",
-                           "gas_history_unconfirmed")
+        raise VerifyFailed(
+            "GASの共有履歴が確定していません．再共有せず管理者に照合を依頼してください．", "gas_history_unconfirmed"
+        )
     return folder, raw, files
 
 
@@ -927,8 +1024,10 @@ def _reconcile_unresolved_generations(project, label, parent, releases, archive,
     for release_id, _path, digest, state in gas_records.unresolved_gas_generations(project, label):
         final = projects.direct(releases / projects.component(release_id))
         if not os.path.lexists(final):
-            if state == "READY" and _settle_gas_history(
-                    store, project, label, release_id, digest, published=False) is None:
+            if (
+                state == "READY"
+                and _settle_gas_history(store, project, label, release_id, digest, published=False) is None
+            ):
                 continue  # The ledger is busy: keep the row so the next share can settle both.
             gas_records.discard_unpublished_gas_generation(project, label, release_id, state)
             continue
@@ -941,23 +1040,31 @@ def _reconcile_unresolved_generations(project, label, parent, releases, archive,
         except Exception:
             raise PublicationRejected(
                 f"前回の共有の結果が不明な版（{release_id}）があります．共有フォルダは削除していません．"
-                "内容を管理者が照合してください．", "gas_release_mismatch") from None
+                "内容を管理者が照合してください．",
+                "gas_release_mismatch",
+            ) from None
         if not verify_release_acl((parent, releases, final, *final.rglob("*"))):
             raise PublicationRejected(
                 f"前回の共有の結果が不明な版（{release_id}）があります．共有フォルダは削除していません．"
-                "アクセス制限を管理者が照合してください．", "gas_release_acl")
+                "アクセス制限を管理者が照合してください．",
+                "gas_release_acl",
+            )
         try:
             if not gas_records.ensure_gas_receipt(final, digest):
                 raise ValueError("receipt mismatch")
             if state == "READY":
-                gas_records.gas_release(project, label, release_id, final, digest,
-                                        "VISIBLE_UNCONFIRMED", expected="READY")
-            gas_records.gas_release(project, label, release_id, final, digest,
-                                    "PUBLISHED", expected="VISIBLE_UNCONFIRMED", activate=True)
-        except (ValueError, sqlite3.Error):
+                gas_records.gas_release(
+                    project, label, release_id, final, digest, "VISIBLE_UNCONFIRMED", expected="READY"
+                )
+            gas_records.gas_release(
+                project, label, release_id, final, digest, "PUBLISHED", expected="VISIBLE_UNCONFIRMED", activate=True
+            )
+        except ValueError, sqlite3.Error:
             raise PublicationRejected(
                 f"前回の共有の結果が不明な版（{release_id}）があります．共有フォルダは削除していません．"
-                "共有記録を管理者が照合してください．", "gas_receipt_missing") from None
+                "共有記録を管理者が照合してください．",
+                "gas_receipt_missing",
+            ) from None
         # The generation is confirmed in the registry; complete the history
         # intent the same share recorded, when a writable store was given.
         _settle_gas_history(store, project, label, release_id, digest)
@@ -972,17 +1079,22 @@ def _reconcile_unresolved_generations(project, label, parent, releases, archive,
             active = gas_records.active_gas_release(project, label)
             if active is not None:
                 folder, active_digest = active
-                expected = (projects.project(project.name).absolute() / "sources"
-                            / projects.component(label) / "releases")
+                expected = (
+                    projects.project(project.name).absolute() / "sources" / projects.component(label) / "releases"
+                )
                 if folder.absolute().parent == expected and folder.is_dir():
                     receipt = gas_records.gas_receipt(folder)
-                    if (receipt and receipt == active_digest
-                            and verify_release_acl((expected.parent.parent, expected.parent,
-                                                    expected, folder, *folder.rglob("*")))):
+                    if (
+                        receipt
+                        and receipt == active_digest
+                        and verify_release_acl(
+                            (expected.parent.parent, expected.parent, expected, folder, *folder.rglob("*"))
+                        )
+                    ):
                         raw, _files = _verify_tree(folder, active_digest)
                         if json.loads(raw).get("release_id") == folder.name:
                             _settle_gas_history(store, project, label, folder.name, active_digest)
-        except (AttributeError, KeyError, OSError, TypeError, ValueError, sqlite3.Error):
+        except AttributeError, KeyError, OSError, TypeError, ValueError, sqlite3.Error:
             pass
 
 
@@ -1004,7 +1116,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
             raise PublicationRejected(_READER_MESSAGE, "gas_release_acl")
         try:
             _grant_gas_reader((base, parent, releases), reader)
-        except (OSError, ValueError):
+        except OSError, ValueError:
             raise PublicationRejected(_READER_MESSAGE, "gas_release_acl") from None
     private = projects.direct(private_root(project) / "release-staging")
     private.mkdir(mode=0o700, exist_ok=True)
@@ -1020,8 +1132,9 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
     archive.mkdir(mode=0o700, exist_ok=True)
     if not verify_release_acl((archive,)):
         raise PublicationRejected("共有前のGASを保管する非公開フォルダを確認してください．", "gas_release_acl")
-    _reconcile_unresolved_generations(project, bundle.label, parent, releases, archive,
-                                      store=getattr(publisher, "store", None))
+    _reconcile_unresolved_generations(
+        project, bundle.label, parent, releases, archive, store=getattr(publisher, "store", None)
+    )
     may_be_visible = False
     # Only directories this attempt itself created may be cleaned up on failure;
     # a failed mkdir (e.g. a collision) must never delete a pre-existing folder.
@@ -1038,8 +1151,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
         write_private(staging, "manifest.json", raw)
         digest = hashlib.sha256(raw).hexdigest()
         _verify_tree(staging, digest)
-        if not verify_release_acl((parent, releases, private, staging,
-                                   *staging.rglob("*"))):
+        if not verify_release_acl((parent, releases, private, staging, *staging.rglob("*"))):
             raise PublicationRejected("共有前のGASのアクセス権を確認できません．", "gas_release_acl")
         # An independent copy survives replacement or loss of the public directory.
         retained = projects.direct(archive / release_id)
@@ -1057,7 +1169,7 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
                 _grant_gas_reader(staged, reader, staged_tree=True)
                 if not verify_release_acl(staged, staged_tree=True):
                     raise PublicationRejected(_READER_MESSAGE, "gas_release_acl")
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 raise PublicationRejected(_READER_MESSAGE, "gas_release_acl") from None
         gas_records.gas_release(project, bundle.label, release_id, final, digest, "READY")
         # Record the receipt before exposure: after a crash, the generation,
@@ -1074,13 +1186,17 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
         publisher(final, digest, expose)
         # The rename took effect: record visibility before any later check
         # can fail, so the generation state stays truthful.
-        gas_records.gas_release(project, bundle.label, release_id, final, digest,
-                                "VISIBLE_UNCONFIRMED", expected="READY")
+        gas_records.gas_release(
+            project, bundle.label, release_id, final, digest, "VISIBLE_UNCONFIRMED", expected="READY"
+        )
         if not verify_release_acl((parent, releases, final, *final.rglob("*"))):
-            raise PublicationUncertain("GASの共有先から見える可能性があります．アクセス制限を管理者が確認してください．")
+            raise PublicationUncertain(
+                "GASの共有先から見える可能性があります．アクセス制限を管理者が確認してください．"
+            )
         _verify_tree(final, digest)
-        gas_records.gas_release(project, bundle.label, release_id, final, digest,
-                                "PUBLISHED", expected="VISIBLE_UNCONFIRMED", activate=True)
+        gas_records.gas_release(
+            project, bundle.label, release_id, final, digest, "PUBLISHED", expected="VISIBLE_UNCONFIRMED", activate=True
+        )
     except BaseException as exc:
         # expose() marks may_be_visible before the rename, because the rename may
         # take effect even when it raises. Once exposure has begun the outcome is
@@ -1090,7 +1206,9 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
         # certainly left nothing visible, and only the directories this attempt
         # itself created are removed then.
         if may_be_visible:
-            raise PublicationUncertain("GASの共有先から見える可能性がありますが，共有した版の切り替えは確定していません．") from None
+            raise PublicationUncertain(
+                "GASの共有先から見える可能性がありますが，共有した版の切り替えは確定していません．"
+            ) from None
         if staging_created:
             shutil.rmtree(staging, ignore_errors=True)
         if retained_created:
@@ -1099,8 +1217,10 @@ def publish(project, bundle, pseudonyms, *, publisher) -> Path:
             raise
         # A fence that stopped publication (a policy change) already knows why.
         reason = getattr(exc, "reason", None)
-        raise PublicationRejected("共有するGASの版を確定できませんでした．共有内容は切り替えていません．",
-                                  reason if reason in outcome.REASONS else outcome.reason_for(exc)) from None
+        raise PublicationRejected(
+            "共有するGASの版を確定できませんでした．共有内容は切り替えていません．",
+            reason if reason in outcome.REASONS else outcome.reason_for(exc),
+        ) from None
     return final
 
 
@@ -1115,7 +1235,10 @@ _PREVIEW_PATTERNS = (
     ("secret", re.compile(r"〈秘密〉")),
     ("warn", re.compile(r"〈(?:未解決[^〉]*|不明)〉")),
     ("pseudonym", re.compile(r"<spreadsheet-[0-9a-f]+>|(?<!未解決)(?:シート|名前付き範囲)_[0-9a-f]+")),
-    ("redacted", re.compile(r"〈(?:文字列|テキスト|正規表現|ファイルID|スクリプトID|コメント|パス|クエリ|伏せ字)[^〉]*〉")),
+    (
+        "redacted",
+        re.compile(r"〈(?:文字列|テキスト|正規表現|ファイルID|スクリプトID|コメント|パス|クエリ|伏せ字)[^〉]*〉"),
+    ),
 )
 
 
@@ -1134,9 +1257,16 @@ def _syntax_token_map():
     global _syntax_tokens
     if _syntax_tokens is None:
         from pygments.token import Comment, Keyword, Name, Number, String
-        _syntax_tokens = ((Comment.Preproc, "syn_tag"), (Comment, "syn_comment"), (String, "syn_string"),
-                          (Keyword, "syn_keyword"), (Number, "syn_number"), (Name.Attribute, "syn_name"),
-                          (Name.Tag, "syn_tag"))
+
+        _syntax_tokens = (
+            (Comment.Preproc, "syn_tag"),
+            (Comment, "syn_comment"),
+            (String, "syn_string"),
+            (Keyword, "syn_keyword"),
+            (Number, "syn_number"),
+            (Name.Attribute, "syn_name"),
+            (Name.Tag, "syn_tag"),
+        )
     return _syntax_tokens
 
 
@@ -1146,6 +1276,7 @@ def syntax_spans(name, text):
     if alias is None:
         return []
     from pygments.lexers import get_lexer_by_name
+
     spans = []
     # get_tokens_unprocessed keeps offsets into the original text (get_tokens would normalise newlines and tabs).
     for start, token, value in get_lexer_by_name(alias).get_tokens_unprocessed(text):
@@ -1155,10 +1286,18 @@ def syntax_spans(name, text):
     return spans
 
 
-def gas_share_unsaved_items(*, bundle_present, choice, initial_choice="limited",
-                            excluded=(), shared_names=(),
-                            selected_books=(), initial_books=(),
-                            feedback_texts=(), feedback_sent=False):
+def gas_share_unsaved_items(
+    *,
+    bundle_present,
+    choice,
+    initial_choice="limited",
+    excluded=(),
+    shared_names=(),
+    selected_books=(),
+    initial_books=(),
+    feedback_texts=(),
+    feedback_sent=False,
+):
     """Items that closing the GAS share review without sharing would lose."""
     from spsheet_core import task_shell
 
@@ -1290,10 +1429,21 @@ REJECT_EFFECT = "このファイルのGAS共有を，管理画面で解除する
 class GasReview:
     """The person checks what will be shared and confirms it. Closing the window shares nothing."""
 
-    def __init__(self, root, project, spreadsheet_id, pseudonyms, full_books=None, *,
-                 standalone=STANDALONE, shell=None, reason=None):
+    def __init__(
+        self,
+        root,
+        project,
+        spreadsheet_id,
+        pseudonyms,
+        full_books=None,
+        *,
+        standalone=STANDALONE,
+        shell=None,
+        reason=None,
+    ):
         import tkinter as tk
         from tkinter import ttk
+
         from spsheet_core import review_style as ui
 
         self.root, self.project, self.spreadsheet_id = root, project, spreadsheet_id
@@ -1344,9 +1494,13 @@ class GasReview:
 
         # A standalone script has no file to keep the rejection against.
         self.share_button = review_frame.decisions(
-            layout, on_decline=self.cancel, on_reject=self.reject if spreadsheet_id else None,
-            on_execute=self.share, execute_label="共有する",
-            reject_effect=REJECT_EFFECT)["execute"]
+            layout,
+            on_decline=self.cancel,
+            on_reject=self.reject if spreadsheet_id else None,
+            on_execute=self.share,
+            execute_label="共有する",
+            reject_effect=REJECT_EFFECT,
+        )["execute"]
         ui.tooltip(self.share_button, "確認後に，選んだファイルで新しい版をAIに共有します．")
 
         # Collapsible auxiliary controls (folder path/import actions, legend, AI message)
@@ -1366,11 +1520,16 @@ class GasReview:
             "再読み込み": "配置フォルダの変更を読み直します（F5）．",
             "パスをコピー": "配置フォルダのフルパスをコピーします．",
         }
-        for idx, (text, command) in enumerate((
-            ("コードを貼り付け", self.paste_source), ("ファイルを追加", self.add_files),
-            ("フォルダを追加", self.add_folder), ("再読み込み", self.reload),
-            ("フォルダを開く", self.open), ("パスをコピー", self.copy_folder_path),
-        )):
+        for idx, (text, command) in enumerate(
+            (
+                ("コードを貼り付け", self.paste_source),
+                ("ファイルを追加", self.add_files),
+                ("フォルダを追加", self.add_folder),
+                ("再読み込み", self.reload),
+                ("フォルダを開く", self.open),
+                ("パスをコピー", self.copy_folder_path),
+            )
+        ):
             btn = ttk.Button(folder_grid, text=text, style="Compact.TButton", command=command)
             btn.grid(row=idx // 3, column=idx % 3, sticky="w", padx=(0, 6), pady=(0, 4 if idx < 3 else 0))
             if text in folder_tips:
@@ -1384,7 +1543,9 @@ class GasReview:
             ("シート名の仮名（構造と同じ名前）", ui.TINT, ui.BLUE),
             ("参照先を特定できませんでした", ui.WARN_BG, ui.WARN_FG),
         ):
-            tk.Label(self._legend_panel, text=f" {text} ", bg=bg, fg=fg, font=legend_font).pack(side="left", padx=(4, 0))
+            tk.Label(self._legend_panel, text=f" {text} ", bg=bg, fg=fg, font=legend_font).pack(
+                side="left", padx=(4, 0)
+            )
 
         self._folder_toggle = ttk.Button(toggle_row, command=self._toggle_folder_panel)
         self._folder_toggle.pack(side="left")
@@ -1401,7 +1562,10 @@ class GasReview:
         # AI request reason directly under the target card (only when provided)
         if self._reason_text:
             reason_box, _reason_widget, _reason_toggle = review_frame.reason_block(
-                frame, self._reason_text, collapsed_lines=2, max_lines=6,
+                frame,
+                self._reason_text,
+                collapsed_lines=2,
+                max_lines=6,
             )
             reason_box.pack(fill="x", pady=(0, 4))
 
@@ -1411,15 +1575,27 @@ class GasReview:
         levels = ttk.LabelFrame(frame, text="今回共有する内容（認証情報は常に伏せます）", padding=(8, 2))
         levels.pack(fill="x", pady=(0, 4))
         for value, heading, detail, pad in (
-            ("limited", "シート名や文字を伏せる（今回のみ）",
-             "文字列・コメント・正規表現・HTML本文・タブ名・参照先IDを伏せます．URLはホスト名だけ残ります．", 0),
-            ("full", "シート名や文字も共有する（今回のみ）",
-             "認証情報以外の文字列・コメント・対象ブックのタブ名とIDを含めます．人名などが含まれることがあります．", 1),
+            (
+                "limited",
+                "シート名や文字を伏せる（今回のみ）",
+                "文字列・コメント・正規表現・HTML本文・タブ名・参照先IDを伏せます．URLはホスト名だけ残ります．",
+                0,
+            ),
+            (
+                "full",
+                "シート名や文字も共有する（今回のみ）",
+                "認証情報以外の文字列・コメント・対象ブックのタブ名とIDを含めます．人名などが含まれることがあります．",
+                1,
+            ),
         ):
             row = ttk.Frame(levels)
             row.pack(fill="x", pady=(pad, 0))
             radio = ttk.Radiobutton(
-                row, text=heading, variable=self.choice, value=value, command=self._on_level_change,
+                row,
+                text=heading,
+                variable=self.choice,
+                value=value,
+                command=self._on_level_change,
             )
             radio.pack(side="left")
             ui.tooltip(radio, detail)
@@ -1449,26 +1625,36 @@ class GasReview:
         self.find_text = tk.StringVar(root)
         self.find_entry = ttk.Entry(find_row, textvariable=self.find_text, width=18)
         self.find_entry.pack(side="left", padx=(4, 6))
-        ui.tooltip(self.find_entry,
-                   "大文字・小文字を区別せず文字列を検索します（Ctrl+F）．Enter で次へ進み，Esc で検索語を消します．強調は先頭1,000件までです．")
+        ui.tooltip(
+            self.find_entry,
+            "大文字・小文字を区別せず文字列を検索します（Ctrl+F）．Enter で次へ進み，Esc で検索語を消します．強調は先頭1,000件までです．",
+        )
         self.find_entry.bind("<Return>", lambda _e: (self.find(advance=True), "break")[1])
         # Escape in the search field clears the filter only; it must not reach
         # the window-level Escape binding that closes the whole review.
         self.find_entry.bind("<Escape>", lambda _e: (self.find_text.set(""), "break")[1])
-        self.find_text.trace_add("write", lambda *_: (setattr(self, "_find_at", -1), self._find_state.reset(), self.find()))
+        self.find_text.trace_add(
+            "write", lambda *_: (setattr(self, "_find_at", -1), self._find_state.reset(), self.find())
+        )
         self.find_status = ttk.Label(find_row, style="Hint.TLabel")
         self.find_status.pack(side="left")
         self._find_at = -1
         self._find_state = _PreviewFindState()
         self._disclosed = False
         from tkinter import font
+
         self._gutter_font = font.nametofont("TkFixedFont", root=root)
-        self.gutter = tk.Canvas(preview_frame, width=self._gutter_font.measure("000") + 12,
-                                background=ui.SUBTLE, highlightthickness=0, takefocus=0)
+        self.gutter = tk.Canvas(
+            preview_frame,
+            width=self._gutter_font.measure("000") + 12,
+            background=ui.SUBTLE,
+            highlightthickness=0,
+            takefocus=0,
+        )
         self.gutter.pack(side="left", fill="y")
-        self.preview = ui.text_box(preview_frame, readonly=True, mono=True, wrap="none",
-                                   scroll="yx", padx=10, pady=8)
+        self.preview = ui.text_box(preview_frame, readonly=True, mono=True, wrap="none", scroll="yx", padx=10, pady=8)
         bar = self.preview.cget("yscrollcommand")
+
         def scroll_preview(first, last):
             self.preview.tk.call(bar, first, last)
             self._draw_line_numbers()
@@ -1494,7 +1680,9 @@ class GasReview:
         from spsheet_core.task_shell import modal_child_open
 
         root.bind("<Escape>", lambda _e: self._escape())
-        root.bind("<Control-f>", lambda _e: (self.find_entry.focus_set(), self.find_entry.select_range(0, "end"), "break")[2])
+        root.bind(
+            "<Control-f>", lambda _e: (self.find_entry.focus_set(), self.find_entry.select_range(0, "end"), "break")[2]
+        )
         root.bind("<F5>", lambda _e: None if modal_child_open(root) else self.reload())
         root.bind("<FocusIn>", self._check_folder_changes, add="+")
         outer.bind("<Configure>", self._sync_compact_header, add="+")
@@ -1533,10 +1721,7 @@ class GasReview:
         """Walk root without following symlinks or Windows directory junctions."""
         for current, dirnames, filenames in os.walk(root, followlinks=False):
             current_path = Path(current)
-            dirnames[:] = sorted(
-                d for d in dirnames
-                if not _is_link(current_path / d)
-            )
+            dirnames[:] = sorted(d for d in dirnames if not _is_link(current_path / d))
             for name in sorted(filenames):
                 candidate = current_path / name
                 if candidate.is_file() and not _is_link(candidate):
@@ -1601,10 +1786,8 @@ class GasReview:
         self._sync_aux_toggles()
 
     def _sync_aux_toggles(self):
-        self._folder_toggle.configure(
-            text=("− " if self._folder_panel.winfo_manager() else "＋ ") + "配置先・取込操作")
-        self._legend_toggle.configure(
-            text=("− " if self._legend_panel.winfo_manager() else "＋ ") + "凡例")
+        self._folder_toggle.configure(text=("− " if self._folder_panel.winfo_manager() else "＋ ") + "配置先・取込操作")
+        self._legend_toggle.configure(text=("− " if self._legend_panel.winfo_manager() else "＋ ") + "凡例")
 
     def _show_references(self, bundle):
         """One checkbox per detected other spreadsheet, by pseudonym only.
@@ -1614,7 +1797,9 @@ class GasReview:
         """
         import tkinter as tk
         from tkinter import ttk
+
         from spsheet_core import review_style as ui
+
         for child in self.reference_box.winfo_children():
             child.destroy()
         self.reference_vars = {}
@@ -1633,7 +1818,8 @@ class GasReview:
             var = tk.BooleanVar(self.root, value=book in self.books.books)
             self.reference_vars[book] = var
             check = ttk.Checkbutton(
-                self.reference_box, variable=var,
+                self.reference_box,
+                variable=var,
                 text=f"{self.pseudonyms.spreadsheet(book)}",
                 command=lambda book=book: self._toggle_reference(book),
                 state="normal" if self.choice.get() == "full" else "disabled",
@@ -1647,19 +1833,31 @@ class GasReview:
         self.share_button.configure(state="disabled")
         self.files.delete(0, "end")
         self.show()
-        self.summary.configure(text="GASソースを処理できませんでした．ファイルを確認して「再読み込み」を押してください．")
+        self.summary.configure(
+            text="GASソースを処理できませんでした．ファイルを確認して「再読み込み」を押してください．"
+        )
 
     def reload(self):
         previous_name = None
         selected = self.files.curselection()
         if selected and selected[0] < len(self.entries):
             previous_name = self.entries[selected[0]].name
-        self.bundle = prepare(self.project, self.spreadsheet_id, self.choice.get(), self.pseudonyms, self.full_books,
-                              standalone=self.standalone)
+        self.bundle = prepare(
+            self.project,
+            self.spreadsheet_id,
+            self.choice.get(),
+            self.pseudonyms,
+            self.full_books,
+            standalone=self.standalone,
+        )
         self._last_signature = self._folder_signature()
         bundle = self.bundle
         self._show_references(bundle)
-        what = f"対象　{bundle.title or 'スプレッドシート'}（{self.spreadsheet_id}）" if self.spreadsheet_id else f"対象　{self.standalone}"
+        what = (
+            f"対象　{bundle.title or 'スプレッドシート'}（{self.spreadsheet_id}）"
+            if self.spreadsheet_id
+            else f"対象　{self.standalone}"
+        )
         self.target.configure(text=f"案件　{self.project.name}　｜　{what}")
         folder = bundle.folder / "gas"
         try:  # Shown to the person only; 「パスをコピー」 still gives the full path.
@@ -1677,16 +1875,23 @@ class GasReview:
             counts.update(result.counts)
             count = sum(result.counts.values())
             suffix = f"  [伏せ字 {count}]" if count else ""
-            mark = ("共有" if result.name in self.included else "除外") if result.text is not None else (
-                "対象外" if idx >= len(bundle.results) else "非開示")
+            mark = (
+                ("共有" if result.name in self.included else "除外")
+                if result.text is not None
+                else ("対象外" if idx >= len(bundle.results) else "非開示")
+            )
             if result.name == previous_name and idx < len(bundle.results):
                 restore_idx = idx
             self.files.insert("end", f"{mark}　{result.name}{suffix}")
         hidden, secrets_found = sum(counts.values()), counts["secret"]
         withheld = len(self.entries) - len(bundle.shared)
-        self.summary.configure(text=(
-            f"共有 {len(self.included)} 件／非共有 {withheld + len(current_names - self.included)} 件・伏せ字 {hidden}（認証情報 {secrets_found}）・関数名等は原本のまま"
-            if bundle.results or bundle.skipped else "ファイルがありません．「配置先・取込操作」から追加してください．"))
+        self.summary.configure(
+            text=(
+                f"共有 {len(self.included)} 件／非共有 {withheld + len(current_names - self.included)} 件・伏せ字 {hidden}（認証情報 {secrets_found}）・関数名等は原本のまま"
+                if bundle.results or bundle.skipped
+                else "ファイルがありません．「配置先・取込操作」から追加してください．"
+            )
+        )
         if not self._folder_user_toggled:
             self._set_folder_panel_visible(not (bundle.results or bundle.skipped))
         self.share_button.configure(state="normal" if self.included else "disabled")
@@ -1707,18 +1912,22 @@ class GasReview:
             self.selected_file_label.configure(text=f"{result.name}（{mark}）")
             self.toggle_file.configure(
                 text="このファイルを共有しない" if result.name in self.included else "このファイルを共有する",
-                state="normal" if result.text is not None else "disabled")
+                state="normal" if result.text is not None else "disabled",
+            )
             text, self._disclosed = preview_body(result, self.included)
             self.preview.insert("1.0", text)
             if self._disclosed:
                 # Only the shared body reaches here; withheld and excluded files are never lexed or coloured.
                 spans = syntax_spans(result.name, text)
-                spans += ((tag, m.start(), m.end()) for tag, pattern in _PREVIEW_PATTERNS for m in pattern.finditer(text))
+                spans += (
+                    (tag, m.start(), m.end()) for tag, pattern in _PREVIEW_PATTERNS for m in pattern.finditer(text)
+                )
                 starts = [0, *(m.end() for m in re.finditer("\n", text))]
 
                 def index(offset):  # line.column: "1.0+Nc" makes Tk walk from the top for every tag on a large file
                     line = bisect.bisect_right(starts, offset)
                     return f"{line}.{offset - starts[line - 1]}"
+
                 ranges = {}
                 for tag, start, end in spans:
                     if end > start:
@@ -1748,8 +1957,7 @@ class GasReview:
             info = self.preview.dlineinfo(f"{line}.0")
             if info is None:
                 break
-            self.gutter.create_text(right, info[1], text=str(line), anchor="ne",
-                                    font=self._gutter_font, fill=ui.MUTED)
+            self.gutter.create_text(right, info[1], text=str(line), anchor="ne", font=self._gutter_font, fill=ui.MUTED)
             line += 1
 
     def find(self, advance=False):
@@ -1827,37 +2035,48 @@ class GasReview:
 
     def add_files(self):
         from tkinter import filedialog
-        paths = filedialog.askopenfilenames(parent=self.root, title="GASソースを選択",
-                                            filetypes=[("GASソース", "*.gs *.js *.html *.htm appsscript.json"),
-                                                       ("すべてのファイル", "*")])
+
+        paths = filedialog.askopenfilenames(
+            parent=self.root,
+            title="GASソースを選択",
+            filetypes=[("GASソース", "*.gs *.js *.html *.htm appsscript.json"), ("すべてのファイル", "*")],
+        )
         if not paths:
             return
         self._copy_sources(paths)
 
     def add_folder(self):
         from tkinter import filedialog, messagebox
+
         folder = filedialog.askdirectory(parent=self.root, title="GASソースのフォルダを選択")
         if not folder:
             return
         root = Path(folder)
-        paths = [p for p in self._iter_safe_files(root)
-                 if (p.suffix.lower() in SOURCE_SUFFIXES or p.name == MANIFEST)
-                 and len(p.relative_to(root).parts) <= MAX_DEPTH]
+        paths = [
+            p
+            for p in self._iter_safe_files(root)
+            if (p.suffix.lower() in SOURCE_SUFFIXES or p.name == MANIFEST)
+            and len(p.relative_to(root).parts) <= MAX_DEPTH
+        ]
         if not paths:
             messagebox.showinfo("対象ファイルなし", ".gs，.js，.html，.htm のファイルがありません．", parent=self.root)
             return
         if len(paths) > MAX_FILES:
-            messagebox.showerror("追加できません", f"一度に追加できるのは{MAX_FILES}ファイルまでです．", parent=self.root)
+            messagebox.showerror(
+                "追加できません", f"一度に追加できるのは{MAX_FILES}ファイルまでです．", parent=self.root
+            )
             return
         self._copy_sources(paths, root)
 
     def _copy_sources(self, paths, source_root=None):
         from tkinter import messagebox
+
         copied = []
         try:
             destination = _drop_gas_folder(self.project, self.bundle.folder)
-            names = [Path(path).relative_to(source_root).as_posix() if source_root else Path(path).name
-                     for path in paths]
+            names = [
+                Path(path).relative_to(source_root).as_posix() if source_root else Path(path).name for path in paths
+            ]
             validate_relative_names(names)
             targets = [_drop_target(destination, name) for name in names]
             if any(target.exists() for target in targets):
@@ -1870,17 +2089,21 @@ class GasReview:
                 with Path(path).open("rb") as source, private_open(target) as output:
                     copied.append(target)
                     shutil.copyfileobj(source, output)
-        except (OSError, ValueError):
+        except OSError, ValueError:
             for target in copied:  # All or nothing: a half-imported set would be shared as if complete.
                 target.unlink(missing_ok=True)
-            messagebox.showerror("追加できません", "同名ファイルがあるか，ファイルを読み込めません．既存ファイルは上書きしていません．",
-                                 parent=self.root)
+            messagebox.showerror(
+                "追加できません",
+                "同名ファイルがあるか，ファイルを読み込めません．既存ファイルは上書きしていません．",
+                parent=self.root,
+            )
             return
         self.reload()
 
     def paste_source(self):
         import tkinter as tk
         from tkinter import messagebox, ttk
+
         from spsheet_core import review_style as ui
 
         dialog = ui.modal_dialog(self.root, title="GASソースを貼り付け")
@@ -1892,22 +2115,24 @@ class GasReview:
         def save():
             filename = name.get().strip()
             if Path(filename).name != filename or Path(filename).suffix.lower() not in SOURCE_SUFFIXES:
-                messagebox.showerror("ファイル名を確認", ".gs，.js，.html，.htm のファイル名を入力してください．",
-                                     parent=dialog)
+                messagebox.showerror(
+                    "ファイル名を確認", ".gs，.js，.html，.htm のファイル名を入力してください．", parent=dialog
+                )
                 return
             try:
                 path = _drop_target(_drop_gas_folder(self.project, self.bundle.folder), filename)
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 messagebox.showerror("追加できません", "配置先がリンクか，フォルダを確認できません．", parent=dialog)
                 return
             if path.exists():
-                messagebox.showerror("追加できません", "同名ファイルがあります．既存ファイルは上書きしていません．",
-                                     parent=dialog)
+                messagebox.showerror(
+                    "追加できません", "同名ファイルがあります．既存ファイルは上書きしていません．", parent=dialog
+                )
                 return
             try:
                 with private_open(path) as output:
                     output.write(editor.get("1.0", "end-1c").encode("utf-8"))
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 messagebox.showerror("追加できません", "ソースを保存できませんでした．", parent=dialog)
                 return
             dialog.destroy()
@@ -1930,17 +2155,29 @@ class GasReview:
                     extras=("ファイル名の変更",) if edited_name and edited_name != "Code.gs" else (),
                 )
                 if not task_shell.confirm_discard(
-                        dialog, items, title="入力を破棄",
-                        consequence="貼り付けた内容は保存されません．"):
+                    dialog, items, title="入力を破棄", consequence="貼り付けた内容は保存されません．"
+                ):
                     return
                 dialog.destroy()
             finally:
                 closing_dialog[0] = False
 
-        ui.button_row(outer, (
-            {"text": "キャンセル", "command": discard_dialog, "pack": {"side": "left"}},
-            {"key": "add", "text": "追加する", "style": "Primary.TButton", "command": save, "pack": {"side": "right"}},
-        ), side="bottom", fill="x", pady=(8, 0))
+        ui.button_row(
+            outer,
+            (
+                {"text": "キャンセル", "command": discard_dialog, "pack": {"side": "left"}},
+                {
+                    "key": "add",
+                    "text": "追加する",
+                    "style": "Primary.TButton",
+                    "command": save,
+                    "pack": {"side": "right"},
+                },
+            ),
+            side="bottom",
+            fill="x",
+            pady=(8, 0),
+        )
         ui.divider(outer, side="bottom", pady=(8, 0))
         ttk.Label(outer, text="ファイル名", style="Strong.TLabel").pack(anchor="w", pady=(0, 2))
         ttk.Entry(outer, textvariable=name).pack(fill="x", pady=(0, 8))
@@ -1952,9 +2189,11 @@ class GasReview:
         ui.activate_modal(dialog, on_escape=lambda _e: discard_dialog(), guard_modal_child=True, focus=editor)
 
     def _confirm_close(self, *, feedback_sent=False):
-        if (getattr(self, "_committed", False)
-                or getattr(self, "result", None) is not None
-                or (self.shell is not None and getattr(self.shell, "committed", False))):
+        if (
+            getattr(self, "_committed", False)
+            or getattr(self, "result", None) is not None
+            or (self.shell is not None and getattr(self.shell, "committed", False))
+        ):
             return True
         from spsheet_core import task_shell
 
@@ -1973,8 +2212,11 @@ class GasReview:
         )
         consequence = ""
         if feedback_sent:
-            consequence = ("今回は共有せずに終了します．入力したAIへのメッセージは送信されます．"
-                           if feedback_texts else "今回は共有せずに終了します．")
+            consequence = (
+                "今回は共有せずに終了します．入力したAIへのメッセージは送信されます．"
+                if feedback_texts
+                else "今回は共有せずに終了します．"
+            )
         return task_shell.confirm_discard(self.root, items, title="入力を破棄", consequence=consequence)
 
     def cancel(self):
@@ -2009,6 +2251,7 @@ class GasReview:
             child_open = self.shell._modal_child_open()
         else:
             from spsheet_core.task_shell import modal_child_open
+
             child_open = modal_child_open(self.root)
         if not child_open:
             self.close()
@@ -2028,17 +2271,22 @@ class GasReview:
 
     def share(self):
         from tkinter import messagebox
+
         bundle = self.bundle
         included = frozenset(self.included)
         if not bundle or not included:
             return
         level = "シート名や文字も共有する" if bundle.disclosure == "full" else "シート名や文字を伏せる"
-        shown = {book for r in bundle.results if r.name in included and r.text is not None
-                 for book in r.revealed}
+        shown = {book for r in bundle.results if r.name in included and r.text is not None for book in r.revealed}
         others = len(shown - {self.spreadsheet_id})
         detail = f"選んだ参照先 {others} 件も含めます．" if others else ""
-        if messagebox.askyesno("AIに共有", f"{self.target.cget('text')}\n{len(included)} ファイルを{level}形でAIに共有します．{detail}"
-                               "新しい版を共有します．以前に共有した版も残ります．", parent=self.root, default="no"):
+        if messagebox.askyesno(
+            "AIに共有",
+            f"{self.target.cget('text')}\n{len(included)} ファイルを{level}形でAIに共有します．{detail}"
+            "新しい版を共有します．以前に共有した版も残ります．",
+            parent=self.root,
+            default="no",
+        ):
             if bundle is not self.bundle or included != self.included:
                 return  # A reload during the dialog invalidates this confirmation.
             if not self.feedback.commit():
@@ -2060,8 +2308,9 @@ def review(project, spreadsheet_id, pseudonyms, full_books=None, *, standalone=S
     shell = TaskReviewShell()
     root = shell.root
     try:
-        app = GasReview(root, project, spreadsheet_id, pseudonyms, full_books,
-                        standalone=standalone, shell=shell, reason=reason)
+        app = GasReview(
+            root, project, spreadsheet_id, pseudonyms, full_books, standalone=standalone, shell=shell, reason=reason
+        )
         root.wait_window(root)
         if app.result is REJECTED:
             return REJECTED

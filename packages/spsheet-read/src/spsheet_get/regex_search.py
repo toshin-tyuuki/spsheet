@@ -1,4 +1,5 @@
 """Run Python regular-expression matching outside the Tk interpreter."""
+
 import json
 import subprocess
 import sys
@@ -21,8 +22,10 @@ def match_indices(pattern, values):
         result = subprocess.run(
             [sys.executable, "-I", "-S", "-c", _MATCH],
             input=json.dumps([pattern, values]).encode("ascii"),
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=5, check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         return json.loads(result.stdout)

@@ -1,12 +1,14 @@
 """Synthetic final diff, independent of publication or a source directory."""
+
+import unittest
 from contextlib import chdir
 from dataclasses import FrozenInstanceError
-import unittest
 from unittest.mock import Mock
 
 from offline import OfflineProject
 from spsheet_core import projects
-from spsheet_get import gas as share, gas_records
+from spsheet_get import gas as share
+from spsheet_get import gas_records
 from spsheet_write import gas
 
 
@@ -42,6 +44,7 @@ class CandidateViewTest(OfflineProject):
     def test_pending_publication_blocks_followup_and_digest_swap(self):
         project = self.project
         base = project / "sources" / "script" / "releases"
+
         def issue(key, digest="a", state="READY", **kw):
             gas_records.gas_release(project, "script", key, base / key, digest, state, **kw)
 
@@ -81,6 +84,7 @@ class CandidateViewTest(OfflineProject):
         # only on CR/LF, so neither change can disappear from the diff the person reviews.
         self.assertEqual(gas._source_lines("return\u20281;\r\n"), ["return\u20281;"])
         self.assertEqual(gas._source_lines("return\f1;\n"), ["return\f1;"])
+
 
 if __name__ == "__main__":
     unittest.main()

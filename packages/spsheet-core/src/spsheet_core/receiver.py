@@ -1,12 +1,13 @@
 """Optional local transport. Only JSON data crosses the process boundary."""
+
 import hmac
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import socket
 import sys
+from pathlib import Path
 
 from . import column_number, feedback, json_bytes, outcome, projects, protection
 
@@ -51,8 +52,7 @@ def _authenticate(sock, stream, key):
     challenge = secrets.token_bytes(32)
     sock.sendall(challenge)
     nonce = stream.read(32)
-    if len(nonce) != 32 or not hmac.compare_digest(
-            stream.read(32), mac(key, b"server" + challenge + nonce)):
+    if len(nonce) != 32 or not hmac.compare_digest(stream.read(32), mac(key, b"server" + challenge + nonce)):
         raise ValueError
     return nonce
 
@@ -78,16 +78,21 @@ def check_receiver():
         return 1
     try:
         port, key = _session()
-    except (OSError, ValueError, TypeError, RecursionError):
-        print("受信側の接続設定を読めません．受信プロセスの起動状態と共有フォルダの権限を確認してください．", file=sys.stderr)
+    except OSError, ValueError, TypeError, RecursionError:
+        print(
+            "受信側の接続設定を読めません．受信プロセスの起動状態と共有フォルダの権限を確認してください．",
+            file=sys.stderr,
+        )
         return 1
 
     try:
         if _probe(port, key, {"health": True}) != (0, "受信側は応答しています．"):
             raise ValueError
-    except (OSError, ValueError, TypeError, RecursionError):
-        print("受信側から正しい応答を確認できません．受信プロセスの起動状態，両者の作業フォルダ，通信フォルダの権限を確認してください．",
-              file=sys.stderr)
+    except OSError, ValueError, TypeError, RecursionError:
+        print(
+            "受信側から正しい応答を確認できません．受信プロセスの起動状態，両者の作業フォルダ，通信フォルダの権限を確認してください．",
+            file=sys.stderr,
+        )
         return 1
     print("受信側に接続できました．Googleの鍵，共有権限，実シートへの接続は検査していません．")
     return 0
@@ -111,14 +116,12 @@ def _validate_cell_positions(proposals, positions):
         area = proposals[index - 1]
 
         def contains(item):
-            return (item.first_row <= row <= item.last_row
-                    and item.first_col <= col <= item.last_col)
+            return item.first_row <= row <= item.last_row and item.first_col <= col <= item.last_col
 
         if not contains(area):
             raise ValueError
         target = area.sheet or area.sheet_id
-        if any((item.sheet or item.sheet_id) == target and contains(item)
-               for item in proposals[:index - 1]):
+        if any((item.sheet or item.sheet_id) == target and contains(item) for item in proposals[: index - 1]):
             raise ValueError
 
 
@@ -137,8 +140,12 @@ def submit(request, *, proposals=()):
     try:
         # Every business request travels in this version's envelope; text display only changes
         # what comes back. A local reference ties the receiver's history to this request.
-        envelope = {"schema": outcome.SCHEMA, "request_ref": ref or "R-" + secrets.token_hex(16),
-                    "payload": request, **({} if ref else {"text": True})}
+        envelope = {
+            "schema": outcome.SCHEMA,
+            "request_ref": ref or "R-" + secrets.token_hex(16),
+            "payload": request,
+            **({} if ref else {"text": True}),
+        }
         raw = encode(envelope)
         if len(raw) + 1 > LIMIT:
             if not ref:
@@ -148,8 +155,10 @@ def submit(request, *, proposals=()):
         # A receiver from another version must refuse before the request is disclosed.
         if _probe(port, key, {"capabilities": True}) != (0, outcome.SCHEMA):
             if not ref:
-                print("受信側の版が異なります．依頼は送っていません．送信側と受信側を同じ版で起動し直してください．",
-                      file=sys.stderr)
+                print(
+                    "受信側の版が異なります．依頼は送っていません．送信側と受信側を同じ版で起動し直してください．",
+                    file=sys.stderr,
+                )
             return fail("unsupported")
         with socket.create_connection((HOST, port), timeout=5) as sock, sock.makefile("rb") as stream:
             nonce = _authenticate(sock, stream, key)
@@ -157,54 +166,64 @@ def submit(request, *, proposals=()):
             code, message = _exchange(sock, stream, key, nonce, raw, 3600)
             if ref:
                 result = json.loads(message)
-                if (not isinstance(result, dict) or result.get("status") not in outcome.RESULTS
-                        or result.get("schema") != outcome.SCHEMA):
+                if (
+                    not isinstance(result, dict)
+                    or result.get("status") not in outcome.RESULTS
+                    or result.get("schema") != outcome.SCHEMA
+                ):
                     raise ValueError
                 write = request.get("write", {})
                 # An undo request carries no proposal: its operation count
                 # is known only on the receiver side, so feedback targets
                 # cannot be bounded here.
-                operation_count = None if "undo_ref" in request else len(
-                    write.get("changes", write.get("edits", [])))
-                message_targets = operation_count if "write" in request or "undo_ref" in request \
-                    else len(proposals)
+                operation_count = None if "undo_ref" in request else len(write.get("changes", write.get("edits", [])))
+                message_targets = operation_count if "write" in request or "undo_ref" in request else len(proposals)
                 feedback_items = result.get("feedback")
                 if "feedback" in result:
                     try:
                         feedback.validate(feedback_items)
                         if message_targets is not None and any(
-                                item["target"] > message_targets for item in feedback_items):
+                            item["target"] > message_targets for item in feedback_items
+                        ):
                             raise ValueError
                     except (ValueError, TypeError) as exc:
                         from . import access
+
                         access.record_error(exc, stage="reconcile")
                         result = {key: value for key, value in result.items() if key != "feedback"}
                         feedback_items = None
-                value = outcome.Outcome(result["status"], selected_count=result.get("selected_count"),
-                                        unselected_count=result.get("unselected_count"),
-                                        grant_result=result.get("grant_result"), release_handle=result.get("release_handle"),
-                                        public_artifact_ref=result.get("public_artifact_ref"),
-                                        reason=result.get("reason"), stage=result.get("stage"),
-                                        proposed_count=result.get("proposed_count"),
-                                        denied_cells=result.get("denied_cells"),
-                                        feedback=feedback_items, denied_ops=result.get("denied_ops"),
-                                        skipped_cells=result.get("skipped_cells"), applied_ops=result.get("applied_ops"))
-                if (result.get("safe_next") == "correct_arguments"
-                        or (operation_count is not None
-                            and (value.applied_ops or value.denied_ops)
-                            and value.proposed_count != operation_count)):
+                value = outcome.Outcome(
+                    result["status"],
+                    selected_count=result.get("selected_count"),
+                    unselected_count=result.get("unselected_count"),
+                    grant_result=result.get("grant_result"),
+                    release_handle=result.get("release_handle"),
+                    public_artifact_ref=result.get("public_artifact_ref"),
+                    reason=result.get("reason"),
+                    stage=result.get("stage"),
+                    proposed_count=result.get("proposed_count"),
+                    denied_cells=result.get("denied_cells"),
+                    feedback=feedback_items,
+                    denied_ops=result.get("denied_ops"),
+                    skipped_cells=result.get("skipped_cells"),
+                    applied_ops=result.get("applied_ops"),
+                )
+                if result.get("safe_next") == "correct_arguments" or (
+                    operation_count is not None
+                    and (value.applied_ops or value.denied_ops)
+                    and value.proposed_count != operation_count
+                ):
                     raise ValueError
                 if value.denied_cells or value.skipped_cells:
                     if request.get("read") not in ("cells", "header"):
                         raise ValueError
-                    _validate_cell_positions(
-                        proposals, (value.denied_cells or []) + (value.skipped_cells or []))
+                    _validate_cell_positions(proposals, (value.denied_cells or []) + (value.skipped_cells or []))
                 if value.code != code or value.project("read" if "read" in request else "write", ref) != result:
                     raise ValueError
                 return value
             print(message, file=sys.stdout if code == 0 else sys.stderr)
             return code
-    except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
+    except OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt:
         if sent:
             print("受信側の結果を確認できません．再送せず，履歴と対象を確認してください．", file=sys.stderr)
             return fail("unknown", stage="reconcile")

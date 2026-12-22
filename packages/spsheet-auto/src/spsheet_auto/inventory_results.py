@@ -6,9 +6,10 @@
 自身が止める（--helpを除く）．
 結果の中身は，人が指定した範囲だけを端末に表示する．
 """
+
+import json
 from collections import Counter
 from pathlib import Path
-import json
 
 from spsheet_core import require_person
 
@@ -21,8 +22,7 @@ def result_candidates(folder=None):
     if not folder.is_dir():
         return []
     names = {"credentials.json", "token.json"}
-    files = [path for path in folder.glob("*.json")
-             if path.is_file() and path.name.casefold() not in names]
+    files = [path for path in folder.glob("*.json") if path.is_file() and path.name.casefold() not in names]
     return sorted(files, key=lambda path: path.name, reverse=True)
 
 
@@ -34,19 +34,20 @@ def load_result(path):
         inventory._check_private(path)
     except ValueError:
         raise inventory.InventoryError(
-            f"結果ファイルは非公開フォルダに配置してください: {inventory.default_inventory_dir()}") from None
+            f"結果ファイルは非公開フォルダに配置してください: {inventory.default_inventory_dir()}"
+        ) from None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        raise inventory.InventoryError("結果ファイルが見つかりません．一覧を表示して名前を確認してください．") from None
+    except OSError, UnicodeDecodeError, ValueError:
         raise inventory.InventoryError(
-            "結果ファイルが見つかりません．一覧を表示して名前を確認してください．") from None
-    except (OSError, UnicodeDecodeError, ValueError):
-        raise inventory.InventoryError(
-            "結果ファイルを読み取れません．ファイルが途中まで書き込まれた可能性があります．"
-            "棚卸しを再実行してください．") from None
+            "結果ファイルを読み取れません．ファイルが途中まで書き込まれた可能性があります．棚卸しを再実行してください．"
+        ) from None
     if not isinstance(data, dict) or data.get("format_version") != inventory.FORMAT_VERSION:
         raise inventory.InventoryError(
-            "結果ファイルの形式が現在の版と異なります．現在のコマンドで棚卸しを再実行してください．")
+            "結果ファイルの形式が現在の版と異なります．現在のコマンドで棚卸しを再実行してください．"
+        )
     return data
 
 
@@ -75,27 +76,43 @@ def _failure_text(project):
 # （データは参照先から参照元へ流れる）として扱い，入出力として確定扱いしない．
 # readCandidate は実行されれば対象→GAS，writeCandidate はその逆向きの候補であり，
 # 実績や転送は確定しない．
-_KIND_LABELS = {"spreadsheet": "スプレッドシート", "form": "フォーム", "script": "スクリプト",
-                "unknown": "不明"}
-_KIND_ALIASES = {"spreadsheets": "spreadsheet", "forms": "form",
-                 "scripts": "script", "gas": "script"}
-_RELATION_LABELS = {"boundTo": "結び付き", "responsesTo": "回答先", "IMPORTRANGE": "参照",
-                    "readCandidate": "読み込み候補", "writeCandidate": "書き込み候補"}
+_KIND_LABELS = {"spreadsheet": "スプレッドシート", "form": "フォーム", "script": "スクリプト", "unknown": "不明"}
+_KIND_ALIASES = {"spreadsheets": "spreadsheet", "forms": "form", "scripts": "script", "gas": "script"}
+_RELATION_LABELS = {
+    "boundTo": "結び付き",
+    "responsesTo": "回答先",
+    "IMPORTRANGE": "参照",
+    "readCandidate": "読み込み候補",
+    "writeCandidate": "書き込み候補",
+}
 # AI引き渡し用ブリーフで出せる関係はこの許可リストに限る．それ以外は "other" に落とす．
 # 許可リストは生産側が固定で出す関係名だけを写し，任意文字列は受け付けない．
-_BRIEF_RELATIONS = {"boundto": "boundTo", "responsesto": "responsesTo",
-                    "importrange": "IMPORTRANGE", "importxml": "IMPORTXML",
-                    "importhtml": "IMPORTHTML", "importdata": "IMPORTDATA",
-                    "importfeed": "IMPORTFEED",
-                    "readcandidate": "readCandidate", "writecandidate": "writeCandidate",
-                    "openbyid": "openById", "openbyurl": "openByUrl",
-                    "getactivespreadsheet": "getActiveSpreadsheet",
-                    "getactivesheet": "getActiveSheet", "getactiverange": "getActiveRange",
-                    "getactive": "getActive", "getactiveform": "getActiveForm",
-                    "event.source": "event.source", "event.range": "event.range",
-                    "library": "library", "reference": "reference",
-                    "named-range": "named-range", "pivot": "pivot",
-                    "dynamic": "dynamic", "unresolved": "unresolved"}
+_BRIEF_RELATIONS = {
+    "boundto": "boundTo",
+    "responsesto": "responsesTo",
+    "importrange": "IMPORTRANGE",
+    "importxml": "IMPORTXML",
+    "importhtml": "IMPORTHTML",
+    "importdata": "IMPORTDATA",
+    "importfeed": "IMPORTFEED",
+    "readcandidate": "readCandidate",
+    "writecandidate": "writeCandidate",
+    "openbyid": "openById",
+    "openbyurl": "openByUrl",
+    "getactivespreadsheet": "getActiveSpreadsheet",
+    "getactivesheet": "getActiveSheet",
+    "getactiverange": "getActiveRange",
+    "getactive": "getActive",
+    "getactiveform": "getActiveForm",
+    "event.source": "event.source",
+    "event.range": "event.range",
+    "library": "library",
+    "reference": "reference",
+    "named-range": "named-range",
+    "pivot": "pivot",
+    "dynamic": "dynamic",
+    "unresolved": "unresolved",
+}
 # GASの静的参照など，入出力として確定扱いしない関係（候補辺は _flow_note で先に扱う）．
 _STATIC_RELATIONS = frozenset(_BRIEF_RELATIONS.values()) - {"boundTo", "responsesTo", "IMPORTRANGE"}
 _BRIEF_KINDS = {"script", "form", "spreadsheet"}
@@ -127,8 +144,7 @@ def _relations(data):
 
 
 def _edge_nodes(entry):
-    return (_node(entry.get("fromKind"), entry.get("fromId")),
-            _node(entry.get("toKind"), entry.get("toId")))
+    return (_node(entry.get("fromKind"), entry.get("fromId")), _node(entry.get("toKind"), entry.get("toId")))
 
 
 def _is_resolved(entry):
@@ -148,8 +164,7 @@ def _is_same_book_tab_reference(entry):
         return False
     location = entry.get("location") if isinstance(entry.get("location"), dict) else {}
     sheet_id, target_sheet_id = location.get("sheetId"), location.get("targetSheetId")
-    if type(sheet_id) is int and type(target_sheet_id) is int \
-            and sheet_id == target_sheet_id:
+    if type(sheet_id) is int and type(target_sheet_id) is int and sheet_id == target_sheet_id:
         return False
     return True
 
@@ -173,8 +188,13 @@ def _relation_checks(data):
         kind = entry.get("kind") or entry.get("toKind") or entry.get("targetKind")
         ident = entry.get("id") or entry.get("toId") or entry.get("targetId")
         status = entry.get("status")
-        checks.append({"kind": _kind(kind), "id": ident if isinstance(ident, str) and ident else None,
-                       "status": status if isinstance(status, str) and status else None})
+        checks.append(
+            {
+                "kind": _kind(kind),
+                "id": ident if isinstance(ident, str) and ident else None,
+                "status": status if isinstance(status, str) and status else None,
+            }
+        )
     return checks
 
 
@@ -197,12 +217,18 @@ def _script_candidates(data):
             continue
         name = entry.get("name")
         count = entry.get("count")
-        candidates.append({
-            "name": name if isinstance(name, str) and name else "（名前なし）",
-            "count": count if isinstance(count, int) and not isinstance(count, bool) else None})
+        candidates.append(
+            {
+                "name": name if isinstance(name, str) and name else "（名前なし）",
+                "count": count if isinstance(count, int) and not isinstance(count, bool) else None,
+            }
+        )
     status = value.get("status")
-    return {"status": status if status in ("ok", "partial", "failed") else None,
-            "truncated": value.get("truncated") is True, "candidates": candidates}
+    return {
+        "status": status if status in ("ok", "partial", "failed") else None,
+        "truncated": value.get("truncated") is True,
+        "candidates": candidates,
+    }
 
 
 def _candidate_summary_lines(data):
@@ -210,9 +236,10 @@ def _candidate_summary_lines(data):
     if parsed is None:
         return []
     note = "，一覧は打ち切られています" if parsed["truncated"] else ""
-    lines = [f"実行履歴の未確認GAS候補　{len(parsed['candidates'])}件"
-             f"（status {parsed['status'] or '不明'}{note}）",
-             "未確認のGAS候補:"]
+    lines = [
+        f"実行履歴の未確認GAS候補　{len(parsed['candidates'])}件（status {parsed['status'] or '不明'}{note}）",
+        "未確認のGAS候補:",
+    ]
     for candidate in parsed["candidates"]:
         count = f"{candidate['count']}件" if candidate["count"] is not None else "件数不明"
         lines.append(f"- {candidate['name']}（{count}）")
@@ -240,32 +267,35 @@ def _flow_note(relation, direction):
 
 def _relation_summary_lines(data):
     """フォーム・関係・確認記録の件数と未解決・未処理を要約行にする．旧形式では未収録と明示する．"""
-    if not (_has_list(data, "forms") or _has_list(data, "relations")
-            or _has_list(data, "relationChecks")):
+    if not (_has_list(data, "forms") or _has_list(data, "relations") or _has_list(data, "relationChecks")):
         return ["フォーム・関係（未収録）　旧形式の結果には含まれません．"]
     lines = []
     relations = _relations(data)
     unresolved = _unresolved_relations(data)
     if _has_list(data, "relations"):
-        lines.append(f"関係　{len(relations)}件（解決済み {len(relations) - len(unresolved)}件，"
-                     f"未解決 {len(unresolved)}件）")
+        lines.append(
+            f"関係　{len(relations)}件（解決済み {len(relations) - len(unresolved)}件，未解決 {len(unresolved)}件）"
+        )
     if unresolved:
         lines.append("未解決の関係:")
         lines.extend(f"- {_relation_text(entry)}" for entry in unresolved)
     if _has_list(data, "relationChecks"):
         checks = _relation_checks(data)
         not_ok = [check for check in checks if not _check_is_ok(check)]
-        lines.append(f"関係の確認　{len(checks)}件（ok {len(checks) - len(not_ok)}件，"
-                     f"okでない {len(not_ok)}件）")
+        lines.append(f"関係の確認　{len(checks)}件（ok {len(checks) - len(not_ok)}件，okでない {len(not_ok)}件）")
         if not_ok:
             lines.append("未処理・失敗の確認:")
             for check in not_ok:
-                lines.append(f"- {_node_text((check['kind'], check['id']))}"
-                             f"（{check['status'] or '状態不明'}）")
+                lines.append(f"- {_node_text((check['kind'], check['id']))}（{check['status'] or '状態不明'}）")
         checked = {(check["kind"], check["id"]) for check in checks if check["id"]}
-        missing = sorted({_edge_nodes(entry)[1] for entry in relations
-                          if _edge_nodes(entry)[1][1] and _edge_nodes(entry)[1] not in checked},
-                         key=lambda node: (node[0] or "", node[1]))
+        missing = sorted(
+            {
+                _edge_nodes(entry)[1]
+                for entry in relations
+                if _edge_nodes(entry)[1][1] and _edge_nodes(entry)[1] not in checked
+            },
+            key=lambda node: (node[0] or "", node[1]),
+        )
         if missing:
             lines.append("確認記録のない関係先:")
             lines.extend(f"- {_node_text(node)}（確認記録なし）" for node in missing)
@@ -287,8 +317,9 @@ def summarize_result(data, *, path=None):
     if source.get("incompleteSearch") is True:
         lines.append("警告　Driveの検索が未完了のため，一覧は部分的な可能性があります．")
     drives = Counter(entry.get("driveId") or "（共有ドライブなし）" for entry in spreadsheets)
-    drive_text = "，".join(f"{name} {count}件" for name, count in
-                            sorted(drives.items(), key=lambda item: (-item[1], item[0])))
+    drive_text = "，".join(
+        f"{name} {count}件" for name, count in sorted(drives.items(), key=lambda item: (-item[1], item[0]))
+    )
     lines.append(f"スプレッドシート　{len(spreadsheets)}件（{drive_text or 'なし'}）")
     lines.append(f"スクリプトファイル　{len(script_files)}件")
     forms = _entries(data, "forms")
@@ -299,7 +330,8 @@ def summarize_result(data, *, path=None):
     lines.append(
         f"scriptIdの照合　{len(projects)}件（成功 {len(fetched)}件，失敗 {len(projects) - len(fetched)}件，"
         f"結び付き {kinds.get('bound', 0)}件，独立型 {kinds.get('standalone', 0)}件，"
-        f"不明 {kinds.get('unknown', 0)}件）")
+        f"不明 {kinds.get('unknown', 0)}件）"
+    )
     lines.extend(_relation_summary_lines(data))
     failed_executions = [project for project in projects if _failure_text(project)]
     if failed_executions:
@@ -317,7 +349,9 @@ def summarize_result(data, *, path=None):
     if dated:
         lines.append("更新が古い順（最大5件）:")
         for entry in sorted(dated, key=lambda item: item["modifiedTime"])[:5]:
-            lines.append(f"- {entry.get('name') or '（名前なし）'}（更新 {entry['modifiedTime']}，ID {entry.get('id')}）")
+            lines.append(
+                f"- {entry.get('name') or '（名前なし）'}（更新 {entry['modifiedTime']}，ID {entry.get('id')}）"
+            )
     return "\n".join(lines)
 
 
@@ -326,49 +360,58 @@ def search_result(data, query):
     folded = str(query).casefold()
 
     def hit(*values):
-        return any(folded in str(value).casefold()
-                   for value in values if isinstance(value, str) and value)
+        return any(folded in str(value).casefold() for value in values if isinstance(value, str) and value)
 
     def relation_hit(entry):
         source, target = _edge_nodes(entry)
         return hit(source[1], target[1], source[0], target[0], entry.get("relation"))
 
     return {
-        "spreadsheets": [entry for entry in _entries(data, "spreadsheets")
-                         if hit(entry.get("name"), entry.get("id"))],
-        "scriptFiles": [entry for entry in _entries(data, "scriptFiles")
-                        if hit(entry.get("name"), entry.get("id"))],
-        "scriptProjects": [entry for entry in _entries(data, "scriptProjects")
-                           if hit(entry.get("title"), entry.get("scriptId"), entry.get("parentId"))],
-        "forms": [entry for entry in _entries(data, "forms")
-                  if hit(entry.get("name"), entry.get("id"))],
+        "spreadsheets": [entry for entry in _entries(data, "spreadsheets") if hit(entry.get("name"), entry.get("id"))],
+        "scriptFiles": [entry for entry in _entries(data, "scriptFiles") if hit(entry.get("name"), entry.get("id"))],
+        "scriptProjects": [
+            entry
+            for entry in _entries(data, "scriptProjects")
+            if hit(entry.get("title"), entry.get("scriptId"), entry.get("parentId"))
+        ],
+        "forms": [entry for entry in _entries(data, "forms") if hit(entry.get("name"), entry.get("id"))],
         "relations": [entry for entry in _relations(data) if relation_hit(entry)],
-        "scriptCandidates": [candidate
-                             for candidate in (_script_candidates(data) or {}).get("candidates", [])
-                             if hit(candidate["name"])],
+        "scriptCandidates": [
+            candidate for candidate in (_script_candidates(data) or {}).get("candidates", []) if hit(candidate["name"])
+        ],
     }
 
 
 def format_search(data, query):
     found = search_result(data, query)
-    lines = [f"検索「{query}」: スプレッドシート {len(found['spreadsheets'])}件，"
-             f"スクリプトファイル {len(found['scriptFiles'])}件，"
-             f"scriptIdの照合 {len(found['scriptProjects'])}件，"
-             f"フォーム {len(found['forms'])}件，関係 {len(found['relations'])}件"]
+    lines = [
+        f"検索「{query}」: スプレッドシート {len(found['spreadsheets'])}件，"
+        f"スクリプトファイル {len(found['scriptFiles'])}件，"
+        f"scriptIdの照合 {len(found['scriptProjects'])}件，"
+        f"フォーム {len(found['forms'])}件，関係 {len(found['relations'])}件"
+    ]
     if isinstance(data, dict) and isinstance(data.get("scriptCandidates"), dict):
         lines[0] += f"，GAS候補 {len(found['scriptCandidates'])}件"
     for entry in found["spreadsheets"]:
-        lines.append(f"- スプレッドシート {entry.get('name') or '（名前なし）'}"
-                     f"（ID {entry.get('id')}，更新 {entry.get('modifiedTime') or '不明'}）")
+        lines.append(
+            f"- スプレッドシート {entry.get('name') or '（名前なし）'}"
+            f"（ID {entry.get('id')}，更新 {entry.get('modifiedTime') or '不明'}）"
+        )
     for entry in found["scriptFiles"]:
-        lines.append(f"- スクリプトファイル {entry.get('name') or '（名前なし）'}"
-                     f"（ID {entry.get('id')}，更新 {entry.get('modifiedTime') or '不明'}）")
+        lines.append(
+            f"- スクリプトファイル {entry.get('name') or '（名前なし）'}"
+            f"（ID {entry.get('id')}，更新 {entry.get('modifiedTime') or '不明'}）"
+        )
     for entry in found["scriptProjects"]:
-        lines.append(f"- GAS {entry.get('title') or '（タイトルなし）'}"
-                     f"（scriptId {entry.get('scriptId')}，{entry.get('parentKind') or '不明'}）")
+        lines.append(
+            f"- GAS {entry.get('title') or '（タイトルなし）'}"
+            f"（scriptId {entry.get('scriptId')}，{entry.get('parentKind') or '不明'}）"
+        )
     for entry in found["forms"]:
-        lines.append(f"- フォーム {entry.get('name') or '（名前なし）'}"
-                     f"（ID {entry.get('id')}，更新 {entry.get('modifiedTime') or '不明'}）")
+        lines.append(
+            f"- フォーム {entry.get('name') or '（名前なし）'}"
+            f"（ID {entry.get('id')}，更新 {entry.get('modifiedTime') or '不明'}）"
+        )
     for entry in found["relations"]:
         lines.append(f"- 関係 {_relation_text(entry)}")
     for candidate in found["scriptCandidates"]:
@@ -380,16 +423,14 @@ def format_search(data, query):
 def _known_nodes(data):
     """IDから種別を引くための既知ノード一覧（追跡対象が関係外でも見つけるため）．"""
     known = {}
-    for key, kind in (("spreadsheets", "spreadsheet"), ("scriptFiles", "script"),
-                      ("forms", "form")):
+    for key, kind in (("spreadsheets", "spreadsheet"), ("scriptFiles", "script"), ("forms", "form")):
         for entry in _entries(data, key):
             if isinstance(entry.get("id"), str) and entry["id"]:
                 known.setdefault(entry["id"], (kind, entry["id"]))
     for entry in _entries(data, "scriptProjects"):
         for field in ("scriptId", "parentId"):
             if isinstance(entry.get(field), str) and entry[field]:
-                known.setdefault(entry[field], ("script" if field == "scriptId" else None,
-                                                entry[field]))
+                known.setdefault(entry[field], ("script" if field == "scriptId" else None, entry[field]))
     for entry in _relations(data):
         for node in _edge_nodes(entry):
             if node[1]:
@@ -515,10 +556,9 @@ def trace_result(data, target_id, *, max_depth=None):
     while frontier:
         if max_depth is not None and depth >= max_depth:
             truncated = any(
-                node in unresolved_sources
-                or any(index not in recorded
-                       for index, *_ in adjacency.get(node, []))
-                for node in frontier)
+                node in unresolved_sources or any(index not in recorded for index, *_ in adjacency.get(node, []))
+                for node in frontier
+            )
             break
         depth += 1
         following = []
@@ -528,11 +568,18 @@ def trace_result(data, target_id, *, max_depth=None):
                     continue
                 recorded.add(index)
                 repeated = other in visited
-                hops.append({"direction": direction, "depth": depth, "edge": entry,
-                             "fromNode": _edge_nodes(entry)[0],
-                             "toNode": _edge_nodes(entry)[1],
-                             "node": other, "repeated": repeated,
-                             "cycle": repeated and has_directed_return(entry)})
+                hops.append(
+                    {
+                        "direction": direction,
+                        "depth": depth,
+                        "edge": entry,
+                        "fromNode": _edge_nodes(entry)[0],
+                        "toNode": _edge_nodes(entry)[1],
+                        "node": other,
+                        "repeated": repeated,
+                        "cycle": repeated and has_directed_return(entry),
+                    }
+                )
                 if other not in visited:
                     visited.add(other)
                     depth_of[other] = depth
@@ -540,17 +587,19 @@ def trace_result(data, target_id, *, max_depth=None):
         frontier = following
 
     if max_depth is not None and any(
-            dest in visited and depth_of.get(dest, 0) + 1 > max_depth
-            for _entry, dest in unknown_from):
+        dest in visited and depth_of.get(dest, 0) + 1 > max_depth for _entry, dest in unknown_from
+    ):
         truncated = True
     unresolved = []
     for entry in relations:
         source, dest = _edge_nodes(entry)
         if source[1] is None:
-            if (dest[1] is not None and not _is_resolved(entry)
-                    and dest in visited
-                    and (max_depth is None
-                         or depth_of.get(dest, 0) + 1 <= max_depth)):
+            if (
+                dest[1] is not None
+                and not _is_resolved(entry)
+                and dest in visited
+                and (max_depth is None or depth_of.get(dest, 0) + 1 <= max_depth)
+            ):
                 unresolved.append(entry)
             continue
         if dest[1] is not None or source not in visited:
@@ -558,10 +607,18 @@ def trace_result(data, target_id, *, max_depth=None):
         if max_depth is not None and depth_of.get(source, 0) + 1 > max_depth:
             continue
         unresolved.append(entry)
-    return {"target": target, "found": bool(roots) or target in known, "known": known,
-            "roots": roots, "hops": hops, "unresolved": unresolved,
-            "truncated": truncated, "visited": visited, "depth_of": depth_of,
-            "max_depth": max_depth}
+    return {
+        "target": target,
+        "found": bool(roots) or target in known,
+        "known": known,
+        "roots": roots,
+        "hops": hops,
+        "unresolved": unresolved,
+        "truncated": truncated,
+        "visited": visited,
+        "depth_of": depth_of,
+        "max_depth": max_depth,
+    }
 
 
 def format_trace(data, target_id, *, max_depth=None):
@@ -573,9 +630,11 @@ def format_trace(data, target_id, *, max_depth=None):
         head = "，".join(_node_text(node) for node in result["roots"])
     else:
         head = _node_text(result["known"].get(result["target"], (None, result["target"])))
-    lines = [f"追跡「{target_id}」: {head}",
-             "注記　辺は参照・結び付きの方向です．IMPORTRANGEのデータは参照先から参照元へ流れ，"
-             "boundToは入出力ではありません．"]
+    lines = [
+        f"追跡「{target_id}」: {head}",
+        "注記　辺は参照・結び付きの方向です．IMPORTRANGEのデータは参照先から参照元へ流れ，"
+        "boundToは入出力ではありません．",
+    ]
     root_set = set(result["roots"])
     root_checks, seen_checks = [], set()
     for check in _relation_checks(data):
@@ -585,8 +644,9 @@ def format_trace(data, target_id, *, max_depth=None):
             root_checks.append(check)
     if root_checks:
         lines.append("起点の確認:")
-        lines.extend(f"- {_node_text((check['kind'], check['id']))}"
-                     f"（{check['status'] or '状態不明'}）" for check in root_checks)
+        lines.extend(
+            f"- {_node_text((check['kind'], check['id']))}（{check['status'] or '状態不明'}）" for check in root_checks
+        )
     if max_depth == 0:
         lines.append("段数0のため辿りませんでした．")
         return "\n".join(lines)
@@ -597,13 +657,14 @@ def format_trace(data, target_id, *, max_depth=None):
         text = "  " * hop["depth"] + f"- {_relation_text(entry)}"
         repeat_note = ""
         if hop["repeated"]:
-            repeat_note = ("循環のため展開しません" if hop.get("cycle")
-                           else "到達済みのため展開しません")
+            repeat_note = "循環のため展開しません" if hop.get("cycle") else "到達済みのため展開しません"
         extras = [part for part in (_flow_note(relation, direction), repeat_note) if part]
         return text + (f"（{'，'.join(extras)}）" if extras else "")
 
-    for direction, title in (("upstream", "上流（このIDを指す辺の元）:"),
-                             ("downstream", "下流（このIDが指す辺の先）:")):
+    for direction, title in (
+        ("upstream", "上流（このIDを指す辺の元）:"),
+        ("downstream", "下流（このIDが指す辺の先）:"),
+    ):
         selected = [hop for hop in result["hops"] if hop["direction"] == direction]
         lines.append(title)
         if not selected:
@@ -617,8 +678,7 @@ def format_trace(data, target_id, *, max_depth=None):
             if source[1] is None and dest[1] is not None:
                 relation = entry.get("relation") if isinstance(entry.get("relation"), str) else ""
                 label = _RELATION_LABELS.get(relation, relation or "関係不明")
-                return (f"参照元不明・未解決 --{label}({relation or '?'})--> "
-                        f"{_node_text(dest)}（未解決）")
+                return f"参照元不明・未解決 --{label}({relation or '?'})--> {_node_text(dest)}（未解決）"
             return _relation_text(entry)
 
         lines.extend(f"- {unresolved_text(entry)}" for entry in result["unresolved"])
@@ -639,9 +699,13 @@ def _brief_relation(value):
 
 def _brief_data_flow(relation):
     # readCandidate は辺（GAS→対象）と逆向きに，writeCandidate は同じ向きに流れる候補．
-    return {"IMPORTRANGE": "reverse", "responsesTo": "forward",
-            "boundTo": "none", "readCandidate": "reverse",
-            "writeCandidate": "forward"}.get(relation, "unknown")
+    return {
+        "IMPORTRANGE": "reverse",
+        "responsesTo": "forward",
+        "boundTo": "none",
+        "readCandidate": "reverse",
+        "writeCandidate": "forward",
+    }.get(relation, "unknown")
 
 
 def build_ai_brief(data, target_id, *, max_depth=None):
@@ -674,9 +738,17 @@ def build_ai_brief(data, target_id, *, max_depth=None):
         if key in seen:
             return
         seen.add(key)
-        edges.append({"from": ref_for(source), "to": ref_for(dest), "relation": relation,
-                      "traversal": traversal, "depth": depth,
-                      "resolved": _is_resolved(entry), "dataFlow": _brief_data_flow(relation)})
+        edges.append(
+            {
+                "from": ref_for(source),
+                "to": ref_for(dest),
+                "relation": relation,
+                "traversal": traversal,
+                "depth": depth,
+                "resolved": _is_resolved(entry),
+                "dataFlow": _brief_data_flow(relation),
+            }
+        )
 
     for hop in result["hops"]:
         add_edge(hop["edge"], hop["depth"], hop["direction"])
@@ -686,12 +758,14 @@ def build_ai_brief(data, target_id, *, max_depth=None):
         # 架空のノードは作らない（ref_for はIDが無いノードへ仮名を割り当てない）．
         base = dest if source[1] is None and dest[1] is not None else source
         add_edge(entry, result["depth_of"].get(base, 0) + 1, "unresolved")
-    counts = {"nodes": len(nodes), "edges": len(edges),
-              "unresolvedEdges": sum(1 for edge in edges if not edge["resolved"])}
+    counts = {
+        "nodes": len(nodes),
+        "edges": len(edges),
+        "unresolvedEdges": sum(1 for edge in edges if not edge["resolved"]),
+    }
     if _has_list(data, "relationChecks"):
         visited = result["visited"]
-        scoped = [check for check in _relation_checks(data)
-                  if (check["kind"], check["id"]) in visited]
+        scoped = [check for check in _relation_checks(data) if (check["kind"], check["id"]) in visited]
         checked = {(check["kind"], check["id"]) for check in scoped}
         counts["checks"] = len(scoped)
         counts["checksOk"] = sum(1 for check in scoped if _check_is_ok(check))
@@ -710,15 +784,21 @@ def build_ai_brief(data, target_id, *, max_depth=None):
         notes.append("writecandidate-gas-to-target-if-run")
     if counts["unresolvedEdges"]:
         notes.append("unresolved-edges-present")
-    return {"format": "spsheet-inventory-ai-brief-v1", "found": result["found"],
-            "depthLimit": max_depth, "truncated": result["truncated"],
-            "nodes": nodes, "edges": edges, "counts": counts, "notes": notes}
+    return {
+        "format": "spsheet-inventory-ai-brief-v1",
+        "found": result["found"],
+        "depthLimit": max_depth,
+        "truncated": result["truncated"],
+        "nodes": nodes,
+        "edges": edges,
+        "counts": counts,
+        "notes": notes,
+    }
 
 
 def format_ai_brief(data, target_id, *, max_depth=None):
     """AIへ引き渡す匿名JSONだけを文字列にする．他形式の表示は混ぜない．"""
-    return json.dumps(build_ai_brief(data, target_id, max_depth=max_depth),
-                      ensure_ascii=True, indent=2)
+    return json.dumps(build_ai_brief(data, target_id, max_depth=max_depth), ensure_ascii=True, indent=2)
 
 
 def _latest_result():
@@ -730,34 +810,44 @@ def _latest_result():
 
 def add_arguments(parser):
     """結果閲覧のオプションをparserへ加える．"""
-    parser.add_argument("file", nargs="?", default=None,
-                        help="結果ファイル（非公開フォルダ内）．省略時は一覧を表示します．")
+    parser.add_argument(
+        "file", nargs="?", default=None, help="結果ファイル（非公開フォルダ内）．省略時は一覧を表示します．"
+    )
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--latest", action="store_true",
-                       help="最新の結果の要約を表示します．")
-    parser.add_argument("--search", default=None, metavar="文字列",
-                        help="名前やIDで検索します（対象は --latest 省略時は最新の結果）．")
-    group.add_argument("--trace", default=None, metavar="ID",
-                       help="IDを起点に上流・下流の関係を辿ります．")
-    parser.add_argument("--depth", "--trace-depth", dest="depth", type=int, default=None,
-                        metavar="段数",
-                        help="追跡する段数．省略時は循環しない範囲で辿ります．")
-    parser.add_argument("--ai-brief", action="store_true",
-                        help="追跡結果だけを匿名の構造化JSONで表示します（--traceと併用）．"
-                             "人が確認し，必要な部分だけをAIへ渡せます．")
+    group.add_argument("--latest", action="store_true", help="最新の結果の要約を表示します．")
+    parser.add_argument(
+        "--search", default=None, metavar="文字列", help="名前やIDで検索します（対象は --latest 省略時は最新の結果）．"
+    )
+    group.add_argument("--trace", default=None, metavar="ID", help="IDを起点に上流・下流の関係を辿ります．")
+    parser.add_argument(
+        "--depth",
+        "--trace-depth",
+        dest="depth",
+        type=int,
+        default=None,
+        metavar="段数",
+        help="追跡する段数．省略時は循環しない範囲で辿ります．",
+    )
+    parser.add_argument(
+        "--ai-brief",
+        action="store_true",
+        help="追跡結果だけを匿名の構造化JSONで表示します（--traceと併用）．人が確認し，必要な部分だけをAIへ渡せます．",
+    )
     return parser
 
 
 def build_parser(prog=None):
     import argparse
+
     parser = argparse.ArgumentParser(
-        prog=prog,
-        description="保存した棚卸し結果を一覧・要約・検索・追跡します．人だけが実行します．")
+        prog=prog, description="保存した棚卸し結果を一覧・要約・検索・追跡します．人だけが実行します．"
+    )
     return add_arguments(parser)
 
 
 def run(args):
     import sys
+
     require_person()
     if args.search is not None and not args.search.strip():
         print("検索する文字列を入力してください．", file=sys.stderr)
@@ -786,8 +876,7 @@ def run(args):
         elif args.latest or args.search is not None or trace_id is not None:
             path, data = _latest_result()
             if data is None:
-                print("結果はまだありません．先に spsheet-auto inventory で棚卸しを実行してください．",
-                      file=sys.stderr)
+                print("結果はまだありません．先に spsheet-auto inventory で棚卸しを実行してください．", file=sys.stderr)
                 return 1
         else:
             candidates = result_candidates()
@@ -804,12 +893,13 @@ def run(args):
                 if _has_list(data, "forms"):
                     extra += f"，フォーム {len(_entries(data, 'forms'))}件"
                 if _has_list(data, "relations"):
-                    extra += (f"，関係 {len(_relations(data))}件"
-                              f"（未解決 {len(_unresolved_relations(data))}件）")
-                print(f"{candidate.name}　{data.get('generated_at') or '不明'}　"
-                      f"スプレッドシート {len(_entries(data, 'spreadsheets'))}件，"
-                      f"スクリプトファイル {len(_entries(data, 'scriptFiles'))}件，"
-                      f"照合 {len(_entries(data, 'scriptProjects'))}件{extra}")
+                    extra += f"，関係 {len(_relations(data))}件（未解決 {len(_unresolved_relations(data))}件）"
+                print(
+                    f"{candidate.name}　{data.get('generated_at') or '不明'}　"
+                    f"スプレッドシート {len(_entries(data, 'spreadsheets'))}件，"
+                    f"スクリプトファイル {len(_entries(data, 'scriptFiles'))}件，"
+                    f"照合 {len(_entries(data, 'scriptProjects'))}件{extra}"
+                )
             return 0
     except inventory.InventoryError as exc:
         # ブリーフ時はパス等を含む例外文を出さず，固定文だけにする．

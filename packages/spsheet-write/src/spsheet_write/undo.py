@@ -14,6 +14,7 @@ the same shape and the two cannot be told apart afterwards. If any
 targeted cell cannot be recorded, the whole attempt is ineligible and no
 partial payload is returned.
 """
+
 import hashlib
 import json
 import math
@@ -22,6 +23,7 @@ from dataclasses import dataclass
 
 from spsheet_core import cell, column_number
 from spsheet_core.access import UNDO_MAX_BYTES, UNDO_MAX_CELLS
+
 from .changes import ChangePlan, ReviewError, canonical, entered
 
 __all__ = [
@@ -149,8 +151,7 @@ def _build(plan, reviewed, excluded):
     tabs = getattr(plan, "tabs", None)
     changes = getattr(plan, "changes", None)
     previous = _previous_of(reviewed)
-    if not isinstance(tabs, dict) or not isinstance(changes, list) or not changes \
-            or previous is None:
+    if not isinstance(tabs, dict) or not isinstance(changes, list) or not changes or previous is None:
         return UndoBuild(None, None, 0, tuple(excluded), "invalid_input")
     targets = {}
     for item in changes:
@@ -181,8 +182,9 @@ def _build(plan, reviewed, excluded):
                     cell["value"] = entered(value)
         elif op == "note":
             text = item.get("text")
-            if text is not None and not (isinstance(text, str) and len(text) <= 50000
-                                         and all(c.isprintable() or c in "\n\t" for c in text)):
+            if text is not None and not (
+                isinstance(text, str) and len(text) <= 50000 and all(c.isprintable() or c in "\n\t" for c in text)
+            ):
                 return UndoBuild(None, None, 0, tuple(excluded), "unsupported_trial")
             for row in range(top, bottom + 1):
                 for col in range(left, right + 1):
@@ -252,8 +254,9 @@ def _build(plan, reviewed, excluded):
     if len(cells) > UNDO_MAX_CELLS:
         return UndoBuild(None, None, 0, tuple(excluded), "too_many_cells")
     digest = _digest(applied)
-    payload = json.dumps({"v": 1, "cells": cells, "applied_digest": digest},
-                         ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    payload = json.dumps(
+        {"v": 1, "cells": cells, "applied_digest": digest}, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    )
     if len(payload.encode("utf-8")) > UNDO_MAX_BYTES:
         return UndoBuild(None, None, 0, tuple(excluded), "too_large")
     parse_undo_payload(payload)
@@ -268,10 +271,14 @@ def parse_undo_payload(payload):
     """
     try:
         data = json.loads(payload) if isinstance(payload, (str, bytes)) else payload
-        if not isinstance(data, dict) or set(data) != {"v", "cells", "applied_digest"} \
-                or type(data["v"]) is not int or data["v"] != 1 \
-                or not isinstance(data["applied_digest"], str) \
-                or not _DIGEST.fullmatch(data["applied_digest"]):
+        if (
+            not isinstance(data, dict)
+            or set(data) != {"v", "cells", "applied_digest"}
+            or type(data["v"]) is not int
+            or data["v"] != 1
+            or not isinstance(data["applied_digest"], str)
+            or not _DIGEST.fullmatch(data["applied_digest"])
+        ):
             raise ValueError
         cells = data["cells"]
         if not isinstance(cells, list) or not cells or len(cells) > UNDO_MAX_CELLS:
@@ -281,14 +288,16 @@ def parse_undo_payload(payload):
             if not isinstance(item, list) or len(item) != 4:
                 raise ValueError
             gid, row, col, observed = item
-            if any(type(part) is not int or part < 0 for part in (gid, row, col)) \
-                    or (gid, row, col) in seen or not isinstance(observed, dict) \
-                    or not set(observed) <= set(_VALUE_KEYS) | {"note"}:
+            if (
+                any(type(part) is not int or part < 0 for part in (gid, row, col))
+                or (gid, row, col) in seen
+                or not isinstance(observed, dict)
+                or not set(observed) <= set(_VALUE_KEYS) | {"note"}
+            ):
                 raise ValueError
             seen.add((gid, row, col))
             value = {key: observed[key] for key in _VALUE_KEYS if key in observed}
-            if len(value) > 1 or not _value_ok(value) \
-                    or ("note" in observed and not isinstance(observed["note"], str)):
+            if len(value) > 1 or not _value_ok(value) or ("note" in observed and not isinstance(observed["note"], str)):
                 raise ValueError
             parsed.append((gid, row, col, dict(observed)))
         return ParsedUndo(tuple(parsed), data["applied_digest"])
@@ -322,8 +331,7 @@ def _rectangles(items):
                 span = [row, row]
                 spans.append((gid, key, row, first, final, span))
                 open_spans[(gid, key, first, final)] = span
-    return sorted((gid, key, first_row, span[1], first, final)
-                  for gid, key, first_row, first, final, span in spans)
+    return sorted((gid, key, first_row, span[1], first, final) for gid, key, first_row, first, final, span in spans)
 
 
 def _range_text(top, left, bottom, right):
@@ -372,19 +380,38 @@ def build_undo_plan(payload, *, spreadsheet_id, tabs, purpose="適用した変�
                 notes[(gid, row, col)] = observed["note"] or None
         ops = []
         for gid, _, top, bottom, left, right in _rectangles({key: None for key in values}):
-            ops.append((gid, top, left, 0, {
-                "op": "write", "sheet": names[gid],
-                "range": _range_text(top, left, bottom, right),
-                "values": [[values[(gid, row, col)] for col in range(left, right + 1)]
-                           for row in range(top, bottom + 1)],
-            }))
-        for gid, grouped, top, bottom, left, right in _rectangles(
-                {key: text or "" for key, text in notes.items()}):
-            ops.append((gid, top, left, 1, {
-                "op": "note", "sheet": names[gid],
-                "range": _range_text(top, left, bottom, right),
-                "text": grouped or None,
-            }))
+            ops.append(
+                (
+                    gid,
+                    top,
+                    left,
+                    0,
+                    {
+                        "op": "write",
+                        "sheet": names[gid],
+                        "range": _range_text(top, left, bottom, right),
+                        "values": [
+                            [values[(gid, row, col)] for col in range(left, right + 1)]
+                            for row in range(top, bottom + 1)
+                        ],
+                    },
+                )
+            )
+        for gid, grouped, top, bottom, left, right in _rectangles({key: text or "" for key, text in notes.items()}):
+            ops.append(
+                (
+                    gid,
+                    top,
+                    left,
+                    1,
+                    {
+                        "op": "note",
+                        "sheet": names[gid],
+                        "range": _range_text(top, left, bottom, right),
+                        "text": grouped or None,
+                    },
+                )
+            )
         ops.sort(key=lambda entry: entry[:4])
         if not ops or len(ops) > _MAX_PLAN_CHANGES:
             raise ValueError
@@ -451,8 +478,7 @@ def check_undo_conflicts(payload, reviewed):
     """
     parsed = parse_undo_payload(payload)
     if _current_digest(parsed, _previous_of(reviewed)) != parsed.applied_digest:
-        raise ReviewError("適用後に状態が変わっています．戻す変更を中止してください．",
-                          reason="observation_changed")
+        raise ReviewError("適用後に状態が変わっています．戻す変更を中止してください．", reason="observation_changed")
 
 
 def matches_applied_state(payload, reviewed):

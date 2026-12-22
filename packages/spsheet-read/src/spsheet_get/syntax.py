@@ -1,11 +1,11 @@
 """Sheets syntax and lexical scopes. Positions are Python string offsets."""
+
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.resources import files
-import re
 
 from lark import Lark, Token, Tree, UnexpectedInput
-
 from spsheet_core import quote_sheet, unquote_sheet
 
 
@@ -35,18 +35,23 @@ class Analysis:
             return "parsed"
         if any(item.startswith("ambiguous") for item in self.warnings):
             return "ambiguous"
-        if any(item.startswith("unsupported") or item in {"invalid_chip", "invalid_invocation"}
-               for item in self.warnings):
+        if any(
+            item.startswith("unsupported") or item in {"invalid_chip", "invalid_invocation"} for item in self.warnings
+        ):
             return "unsupported"
         return "invalid"
 
     def signature(self):
         """What two readings of one source must share to mean the same: token kinds and
         extents, call arities and omitted arguments, scopes, tables and attributes."""
-        return ([(t.type, t.start_pos, t.end_pos) for t in self.tokens],
-                [(t.start_pos, [a.data for a in args]) for t, args in self.calls],
-                self.bindings, self.tables, self.attributes,
-                [(t.start_pos, t.end_pos) for t in self.range_name_endpoints])
+        return (
+            [(t.type, t.start_pos, t.end_pos) for t in self.tokens],
+            [(t.start_pos, [a.data for a in args]) for t, args in self.calls],
+            self.bindings,
+            self.tables,
+            self.attributes,
+            [(t.start_pos, t.end_pos) for t in self.range_name_endpoints],
+        )
 
 
 SHEET_PREFIX = re.compile(r"(?:'(?:[^']|''){1,100}'|[\w.]{1,100})!")
@@ -101,8 +106,12 @@ def _inspect(root):
                 bindings[token.start_pos] = scope[token.casefold()][-1]
         elif kind == "columns":
             for child in children:
-                if (isinstance(child, Token) and child.type in {"COL_START", "COL"}
-                        and not child.startswith("$") and scope.get(child.casefold())):
+                if (
+                    isinstance(child, Token)
+                    and child.type in {"COL_START", "COL"}
+                    and not child.startswith("$")
+                    and scope.get(child.casefold())
+                ):
                     bindings[child.start_pos] = scope[child.casefold()][-1]
         elif kind == "unknown_error":
             warnings.add("unsupported_error_token")
@@ -110,13 +119,18 @@ def _inspect(root):
             left, right = children
             endpoints = right.children if isinstance(right, Tree) else (right,)
             if getattr(left, "data", None) == "cell":
-                range_name_endpoints.extend(endpoint for endpoint in endpoints
-                                            if isinstance(endpoint, Token) and endpoint.type == "COL")
+                range_name_endpoints.extend(
+                    endpoint for endpoint in endpoints if isinstance(endpoint, Token) and endpoint.type == "COL"
+                )
             for end in children:
                 if isinstance(end, Tree) and end.data not in {"cell", "invoke", "name", "table", "grouped"}:
                     warnings.add("invalid_range")
-                elif (isinstance(end, Token) and end.type == "COL"
-                      and not end.startswith("$") and scope.get(end.casefold())):
+                elif (
+                    isinstance(end, Token)
+                    and end.type == "COL"
+                    and not end.startswith("$")
+                    and scope.get(end.casefold())
+                ):
                     bindings[end.start_pos] = scope[end.casefold()][-1]
             # Only a cell may open a range bounded by a bare row (B2:2).
             if isinstance(children[-1], Token) and children[-1].type == "ROW" and children[0].data != "cell":
@@ -126,8 +140,11 @@ def _inspect(root):
         elif kind == "chip":
             base = children[0]
             attributes.append(children[1].start_pos)
-            simple_column = (base.data == "table" and children[1].type == "LABEL"
-                             and getattr(base.children[1], "data", None) == "column")
+            simple_column = (
+                base.data == "table"
+                and children[1].type == "LABEL"
+                and getattr(base.children[1], "data", None) == "column"
+            )
             if base.data not in {"cell", "interval", "columns"} and not simple_column:
                 warnings.add("invalid_chip")
         elif kind == "invoke":
@@ -137,8 +154,12 @@ def _inspect(root):
                 warnings.add("invalid_call")
             elif callee.data == "invoke":
                 function, parameters = callee.children
-                if (function.data == "name" and function.children[0].upper() == "LAMBDA"
-                        and not scope.get("lambda") and len(args) != len(parameters.children) - 1):
+                if (
+                    function.data == "name"
+                    and function.children[0].upper() == "LAMBDA"
+                    and not scope.get("lambda")
+                    and len(args) != len(parameters.children) - 1
+                ):
                     warnings.add("invalid_invocation")
             elif callee.data == "name":
                 token = callee.children[0]
@@ -147,9 +168,12 @@ def _inspect(root):
                 if name in {"LET", "LAMBDA"} and not scope.get(token.casefold()):
                     step = 2 if name == "LET" else 1
                     declarations = args[:-1:step]
-                    if (len(args) <= step or (len(args)-1) % step
-                            or any(n.data != "name" or n.children[0].upper() in {"TRUE", "FALSE"} for n in declarations)
-                            or any(n.data == "omitted" for n in args)):
+                    if (
+                        len(args) <= step
+                        or (len(args) - 1) % step
+                        or any(n.data != "name" or n.children[0].upper() in {"TRUE", "FALSE"} for n in declarations)
+                        or any(n.data == "omitted" for n in args)
+                    ):
                         warnings.add("invalid_binding")
                     else:
                         # LET values see earlier bindings, never their own declaration.
@@ -157,23 +181,29 @@ def _inspect(root):
                         for i, decl in enumerate(declarations):
                             events.append(decl.children[0])
                             if step == 2:
-                                events.append(args[2*i+1])
+                                events.append(args[2 * i + 1])
                             events.append(("bind", decl.children[0]))
                         events.append(args[-1])
                         events.extend(("leave", d.children[0]) for d in reversed(declarations))
                         stack.extend(reversed(events))
                         continue
         stack.extend(reversed(children))
-    return Analysis(tokens=tuple(tokens), bindings=tuple(bindings.items()), calls=tuple(calls),
-                    tables=frozenset(tables), attributes=frozenset(attributes),
-                    range_name_endpoints=tuple(range_name_endpoints), warnings=tuple(sorted(warnings)))
+    return Analysis(
+        tokens=tuple(tokens),
+        bindings=tuple(bindings.items()),
+        calls=tuple(calls),
+        tables=frozenset(tables),
+        attributes=frozenset(attributes),
+        range_name_endpoints=tuple(range_name_endpoints),
+        warnings=tuple(sorted(warnings)),
+    )
 
 
 def _try(source, decimal_comma):
     try:
         return _inspect(parser(decimal_comma).parse(source, start="start")), False
     except UnexpectedInput as error:
-        return None, source[error.pos_in_stream:error.pos_in_stream+1] == '"'
+        return None, source[error.pos_in_stream : error.pos_in_stream + 1] == '"'
 
 
 def _parse(source, decimal_comma):
@@ -192,8 +222,12 @@ def _parse(source, decimal_comma):
         other, _ = _try(source, True)
         if analysis is None or (analysis.warnings and other is not None):
             analysis = other
-        elif other is not None and not other.warnings and not analysis.warnings and \
-                other.signature() != analysis.signature():
+        elif (
+            other is not None
+            and not other.warnings
+            and not analysis.warnings
+            and other.signature() != analysis.signature()
+        ):
             return Analysis(warnings=("ambiguous_locale",))
     if analysis is None:
         return Analysis(warnings=("unbalanced_double_quote" if unterminated else "invalid_syntax",))

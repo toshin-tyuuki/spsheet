@@ -20,8 +20,7 @@ GASの配置フォルダ（原本の置き場所・候補・保管用複製を�
 未解決の旧追記試行や競合など変換できない記録があれば，元のDBを変えずに止まる．
 再実行しても安全である（移行済みのDBでは何も変えない）．
 """
-from contextlib import closing
-from pathlib import Path
+
 import json
 import os
 import re
@@ -30,12 +29,21 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+from contextlib import closing
+from pathlib import Path
 
 from spsheet_core import access, projects, require_person
 
-POST_V5_TABLES = frozenset({"write_vetoes", "write_veto_members", "write_veto_labels",
-                            "write_attempt_pre_values", "attempt_proposals",
-                            "write_attempt_undo_snapshots"})
+POST_V5_TABLES = frozenset(
+    {
+        "write_vetoes",
+        "write_veto_members",
+        "write_veto_labels",
+        "write_attempt_pre_values",
+        "attempt_proposals",
+        "write_attempt_undo_snapshots",
+    }
+)
 MIGRATED_MARKER = access.MIGRATED_MARKER
 PROJECT_ID_FILE = ".spsheet-project-id"
 _READ_LABELS = frozenset(access.Store.READ_VETOES.values())
@@ -48,14 +56,15 @@ class PartialMigrationError(RuntimeError):
 
 
 def check(db):
-    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or db.execute(
-        "PRAGMA foreign_key_check"
-    ).fetchone():
+    if (
+        db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+        or db.execute("PRAGMA foreign_key_check").fetchone()
+    ):
         raise ValueError("履歴DBの整合性を確認できません．")
 
 
 def tables(db):
-    return {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    return {name for (name,) in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
 
 
 def _columns(db, name):
@@ -70,10 +79,13 @@ def validate_v5(old, template):
     expected = v5_shared | {"legacy_job_aliases"}
     actual = tables(old)
     # The dropped legacy ceiling table may still be present; migration discards it.
-    if actual - {"disclosures"} not in (expected, expected - {"retry_attempts"}) or old.execute("""
+    if (
+        actual - {"disclosures"} not in (expected, expected - {"retry_attempts"})
+        or old.execute("""
         SELECT 1 FROM sqlite_schema WHERE type='view'
             OR (type='trigger' AND name NOT GLOB 'guard_v4_*')
-    """).fetchone():
+    """).fetchone()
+    ):
         raise ValueError("v0.5.1の履歴DBとテーブル構成が異なります．")
     for name in v5_shared & actual:
         if _columns(old, name) != _columns(template, name):
@@ -84,11 +96,26 @@ def validate_v5(old, template):
 
 
 _REQUIRED_TABLES = {
-    "rules", "managed", "jobs", "reservations", "headers", "appends", "settings",
-    "books", "disclosure_prefs", "policy_rev", "policy_global",
-    "attempts", "reservation_owners", "append_reservations", "gas_candidate_intents",
-    "append_attempts", "new_append_authorizations", "publication_intents",
-    "attempt_reasons", "attempt_stages",
+    "rules",
+    "managed",
+    "jobs",
+    "reservations",
+    "headers",
+    "appends",
+    "settings",
+    "books",
+    "disclosure_prefs",
+    "policy_rev",
+    "policy_global",
+    "attempts",
+    "reservation_owners",
+    "append_reservations",
+    "gas_candidate_intents",
+    "append_attempts",
+    "new_append_authorizations",
+    "publication_intents",
+    "attempt_reasons",
+    "attempt_stages",
 }
 
 
@@ -137,7 +164,9 @@ def validate_semantics(db, version):
         """).fetchone():
             raise ValueError(f"{table} に未知形式の追記キーがあります．旧環境で照合してください．")
     if _unresolved_v2_attempts(db):
-        raise ValueError("旧形式の追記（append:v2）の未解決の試行があります．履歴と各タブの末尾を照合してから移行してください．")
+        raise ValueError(
+            "旧形式の追記（append:v2）の未解決の試行があります．履歴と各タブの末尾を照合してから移行してください．"
+        )
     # Converted v2 keys must not collide with an existing v3 key.
     if db.execute("""
         SELECT 1 FROM append_reservations r JOIN append_reservations v
@@ -217,31 +246,34 @@ def _legacy_append_classification(db):
         entry["single"] = entry["single"] or single
 
     for key, attempt_id, book in db.execute(
-            "SELECT semantic_key,attempt_id,book FROM append_attempts WHERE semantic_key GLOB 'append:v2:*'"):
+        "SELECT semantic_key,attempt_id,book FROM append_attempts WHERE semantic_key GLOB 'append:v2:*'"
+    ):
         note(key, (attempt_id,), book)
     for key, owner, book, selected in db.execute(
-            "SELECT semantic_key,owner_attempt,book,selected_op_ids FROM append_reservations "
-            "WHERE semantic_key GLOB 'append:v2:*'"):
+        "SELECT semantic_key,owner_attempt,book,selected_op_ids FROM append_reservations "
+        "WHERE semantic_key GLOB 'append:v2:*'"
+    ):
         try:
             single = len(json.loads(selected)) == 1
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             single = False
         note(key, (owner,), book, single)
     for key, prior, consumed, book in db.execute(
-            "SELECT semantic_key,prior_attempt_id,consumed_attempt_id,book "
-            "FROM new_append_authorizations WHERE semantic_key GLOB 'append:v2:*'"):
+        "SELECT semantic_key,prior_attempt_id,consumed_attempt_id,book "
+        "FROM new_append_authorizations WHERE semantic_key GLOB 'append:v2:*'"
+    ):
         note(key, (prior, consumed), book)
     attempts = {}
     if linked:
         ids = sorted({attempt_id for entry in linked.values() for attempt_id in entry["attempts"]})
         slots = ",".join("?" for _ in ids)
         for attempt_id, selected_count, state, effect, book in db.execute(
-                f"SELECT attempt_id,selected_count,state,effect,book FROM attempts WHERE attempt_id IN ({slots})", ids):
+            f"SELECT attempt_id,selected_count,state,effect,book FROM attempts WHERE attempt_id IN ({slots})", ids
+        ):
             attempts[attempt_id] = (selected_count, state, effect, book)
     provable, review_books = set(), set()
     for key, entry in linked.items():
-        if entry["single"] or any(attempts.get(attempt_id, (None,))[0] == 1
-                                  for attempt_id in entry["attempts"]):
+        if entry["single"] or any(attempts.get(attempt_id, (None,))[0] == 1 for attempt_id in entry["attempts"]):
             provable.add(key)
             continue
         for attempt_id in entry["attempts"]:
@@ -255,11 +287,15 @@ def _disclosure_state(db):
     """Legacy (ceiling, preference, independence) values as stored."""
     present = tables(db)
     ceilings = dict(db.execute("SELECT book,level FROM disclosures")) if "disclosures" in present else {}
-    prefs = dict(db.execute("SELECT book,auto_level FROM disclosure_prefs")) \
-        if "disclosure_prefs" in present else {}
-    independent = {name[len(_AUTO_INDEPENDENT_PREFIX):]
-                   for name, in db.execute("SELECT name FROM settings WHERE name GLOB 'auto_full_independent:*'")} \
-        if "settings" in present else set()
+    prefs = dict(db.execute("SELECT book,auto_level FROM disclosure_prefs")) if "disclosure_prefs" in present else {}
+    independent = (
+        {
+            name[len(_AUTO_INDEPENDENT_PREFIX) :]
+            for (name,) in db.execute("SELECT name FROM settings WHERE name GLOB 'auto_full_independent:*'")
+        }
+        if "settings" in present
+        else set()
+    )
     return ceilings, prefs, independent
 
 
@@ -269,8 +305,11 @@ def _apply_semantics(db, state=None):
         state = _disclosure_state(db)
     ceilings, prefs, independent = state
     for book in set(ceilings) | set(prefs):
-        effective = "full" if prefs.get(book) == "full" and (
-            ceilings.get(book, "limited") == "full" or book in independent) else "limited"
+        effective = (
+            "full"
+            if prefs.get(book) == "full" and (ceilings.get(book, "limited") == "full" or book in independent)
+            else "limited"
+        )
         db.execute("INSERT OR REPLACE INTO disclosure_prefs VALUES(?,?)", (book, effective))
         if effective != prefs.get(book):
             # The stored permission-relevant value actually changed (the
@@ -284,8 +323,10 @@ def _apply_semantics(db, state=None):
     db.execute("DELETE FROM settings WHERE name GLOB 'header_tab_names:*'")
     _provable, review_books = _legacy_append_classification(db)
     for table in ("append_reservations", "append_attempts", "new_append_authorizations"):
-        db.execute(f"UPDATE {table} SET semantic_key='append:v3:' || substr(semantic_key, 11) "
-                   "WHERE semantic_key GLOB 'append:v2:*'")
+        db.execute(
+            f"UPDATE {table} SET semantic_key='append:v3:' || substr(semantic_key, 11) "
+            "WHERE semantic_key GLOB 'append:v2:*'"
+        )
     # Keys that cannot be proved canonical may miss a regenerated identical
     # append, so books with an applied one keep the digest for history but lose
     # automatic appends: the append rule is tightened to manual confirmation
@@ -315,8 +356,11 @@ def _ensure_pre_send_table(db):
 
 
 def _migrated(db):
-    return bool(db.execute("SELECT 1 FROM settings WHERE name=? AND value=1", (MIGRATED_MARKER,)).fetchone()) \
-        if "settings" in tables(db) else False
+    return (
+        bool(db.execute("SELECT 1 FROM settings WHERE name=? AND value=1", (MIGRATED_MARKER,)).fetchone())
+        if "settings" in tables(db)
+        else False
+    )
 
 
 def rebuild(db, backup, template):
@@ -324,7 +368,7 @@ def rebuild(db, backup, template):
     original = tables(backup)
     for name in original:
         db.execute(f'DROP TABLE "{name}"')
-    for sql, in template.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid"):
+    for (sql,) in template.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid"):
         db.execute(sql)
     for name in tables(template) & original:
         rows = backup.execute(f'SELECT * FROM "{name}" ORDER BY rowid')
@@ -338,14 +382,17 @@ def rebuild(db, backup, template):
 def _valid_gas_record(text):
     try:
         record = json.loads(text)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return False
-    return (isinstance(record, dict) and set(record) == {"files", "revealed_books"}
-            and isinstance(record["files"], dict)
-            and all(isinstance(k, str) and isinstance(v, str) for k, v in record["files"].items())
-            and isinstance(record["revealed_books"], list)
-            and all(isinstance(b, str) and b for b in record["revealed_books"])
-            and len(set(record["revealed_books"])) == len(record["revealed_books"]))
+    return (
+        isinstance(record, dict)
+        and set(record) == {"files", "revealed_books"}
+        and isinstance(record["files"], dict)
+        and all(isinstance(k, str) and isinstance(v, str) for k, v in record["files"].items())
+        and isinstance(record["revealed_books"], list)
+        and all(isinstance(b, str) and b for b in record["revealed_books"])
+        and len(set(record["revealed_books"])) == len(record["revealed_books"])
+    )
 
 
 def _marker_identity(root):
@@ -391,7 +438,7 @@ def _validate_drop_tree(root):
             continue
         try:
             sid = json.loads(record.read_text(encoding="utf-8")).get("spreadsheet_id")
-        except (OSError, ValueError, AttributeError):
+        except OSError, ValueError, AttributeError:
             continue
         if isinstance(sid, str) and sid:
             if sid in claimed:
@@ -406,8 +453,10 @@ def _plan_cells(db, present, plan, identity_for):
     or two rows that would land on the same new key with different contents,
     stop the migration before anything is written.
     """
-    shapes = (("releases", ["path", "book", "digest"], ["project", "path", "book", "digest"]),
-              ("pending_cells", ["path"], ["project", "path"]))
+    shapes = (
+        ("releases", ["path", "book", "digest"], ["project", "path", "book", "digest"]),
+        ("pending_cells", ["path"], ["project", "path"]),
+    )
 
     def locator_for(path_text):
         path = Path(path_text or "")
@@ -447,25 +496,38 @@ def _plan_cells(db, present, plan, identity_for):
 def _plan_releases(db, sources_dir=None):
     """Validate releases.sqlite and return the conversion plan (no writes yet)."""
     present = tables(db)
-    for name, columns in (("gas_originals", ("path", "files")),
-                          ("project_keys", ("project", "key")),
-                          ("name_index", ("project", "slot", "entries")),
-                          ("gas_projects", ("path", "id")),
-                          ("gas_sources", ("project", "book", "path", "id")),
-                          ("gas_releases", ("path", "digest")),
-                          ("gas_release_generations",
-                           ("project", "label", "release_id", "path", "digest", "state")),
-                          ("gas_active_releases", ("project", "label", "release_id"))):
+    for name, columns in (
+        ("gas_originals", ("path", "files")),
+        ("project_keys", ("project", "key")),
+        ("name_index", ("project", "slot", "entries")),
+        ("gas_projects", ("path", "id")),
+        ("gas_sources", ("project", "book", "path", "id")),
+        ("gas_releases", ("path", "digest")),
+        ("gas_release_generations", ("project", "label", "release_id", "path", "digest", "state")),
+        ("gas_active_releases", ("project", "label", "release_id")),
+    ):
         if name in present and [row[1] for row in _columns(db, name)] != list(columns):
             raise ValueError(f"{name} の列定義が未知の形式です．")
     check(db)
-    plan = {"drop_gas": [], "markers": [], "key_moves": [], "drop_keys": [],
-            "index_merges": {}, "has_index": "name_index" in present,
-            "gas_map": {}, "gas_moves": [], "gas_source_paths": [],
-            "gas_generation_paths": [], "gas_receipt_keys": [],
-            "cell_release_moves": [], "cell_pending_moves": [],
-            "rebuild_releases": False, "rebuild_pending": False,
-            "drop_gas_projects": False, "known_gas_ids": set()}
+    plan = {
+        "drop_gas": [],
+        "markers": [],
+        "key_moves": [],
+        "drop_keys": [],
+        "index_merges": {},
+        "has_index": "name_index" in present,
+        "gas_map": {},
+        "gas_moves": [],
+        "gas_source_paths": [],
+        "gas_generation_paths": [],
+        "gas_receipt_keys": [],
+        "cell_release_moves": [],
+        "cell_pending_moves": [],
+        "rebuild_releases": False,
+        "rebuild_pending": False,
+        "drop_gas_projects": False,
+        "known_gas_ids": set(),
+    }
     identities = {}
 
     def identity_for(root):
@@ -515,7 +577,8 @@ def _plan_releases(db, sources_dir=None):
                     "旧絶対パスの仮名鍵と案件IDの仮名鍵が衝突します．"
                     "すべての処理を停止し，releases.sqlite を保全したうえで，残したい鍵の project_keys 行だけを残し，"
                     "もう一方の project_keys 行とその name_index 行を削除してから，再実行してください．"
-                    "削除した鍵で共有した文書は再共有が必要です．移行を止めます．")
+                    "削除した鍵で共有した文書は再共有が必要です．移行を止めます．"
+                )
             plan["drop_keys"].append(legacy)
         else:
             plan["key_moves"].append((legacy, identity))
@@ -539,9 +602,11 @@ def _plan_releases(db, sources_dir=None):
 
 def _plan_gas(db, present, plan, identity_for, sources_dir):
     """Plan the GAS drop-folder move and record re-keying (still no writes)."""
-    sources = {name: db.execute(f"SELECT * FROM {name}").fetchall()
-               for name in ("gas_sources", "gas_release_generations", "gas_active_releases")
-               if name in present}
+    sources = {
+        name: db.execute(f"SELECT * FROM {name}").fetchall()
+        for name in ("gas_sources", "gas_release_generations", "gas_active_releases")
+        if name in present
+    }
     if "gas_projects" in present:
         plan["drop_gas_projects"] = True
         if sources_dir is not None and (_is_link_path(sources_dir) or sources_dir.is_file()):
@@ -560,8 +625,9 @@ def _plan_gas(db, present, plan, identity_for, sources_dir):
             plan["gas_map"][old_id] = identity
     known = set(plan["gas_map"].values())
     if "project_keys" in present:
-        known.update(row[0] for row in db.execute("SELECT project FROM project_keys")
-                     if _PROJECT_ID.fullmatch(row[0] or ""))
+        known.update(
+            row[0] for row in db.execute("SELECT project FROM project_keys") if _PROJECT_ID.fullmatch(row[0] or "")
+        )
     known.update(plan["known_gas_ids"])
     plan["known_gas_ids"] = known | set(plan["gas_map"])
     if "gas_projects" in present:
@@ -599,7 +665,7 @@ def _plan_gas(db, present, plan, identity_for, sources_dir):
         new_base = os.path.normcase(str(new_root.absolute()))
         folded = os.path.normcase(str(path))
         if folded == old_base or folded.startswith(old_base + os.sep):
-            new_path = str(new_root.absolute()) + str(path)[len(old_base):]
+            new_path = str(new_root.absolute()) + str(path)[len(old_base) :]
         elif folded == new_base or folded.startswith(new_base + os.sep):
             new_path = str(path)
         else:
@@ -608,13 +674,13 @@ def _plan_gas(db, present, plan, identity_for, sources_dir):
         if os.path.lexists(existing_root):
             # Strip the separator: joining a rooted remainder on Windows
             # would discard existing_root and miss the bound folder.
-            tail = str(path)[len(old_base):].lstrip("\\/")
+            tail = str(path)[len(old_base) :].lstrip("\\/")
             record = Path(new_path) if folded.startswith(new_base) else existing_root / tail
             meta = record / "spreadsheet.json"
             if meta.is_file() and not _is_link_path(meta):
                 try:
                     sid = json.loads(meta.read_text(encoding="utf-8")).get("spreadsheet_id")
-                except (OSError, ValueError, AttributeError):
+                except OSError, ValueError, AttributeError:
                     sid = None
                 if isinstance(sid, str) and sid and book and book != sid:
                     raise ValueError("GAS原本の登録と配置フォルダの記録が一致しません．移行を止めます．")
@@ -622,10 +688,13 @@ def _plan_gas(db, present, plan, identity_for, sources_dir):
             plan["gas_source_paths"].append((str(path), new_path))
     for project, label, release_id, path, _digest, _state in sources.get("gas_release_generations", ()):
         parts = Path(path).parts
-        if len(parts) < 4 or parts[-4].casefold() != "sources" \
-                or parts[-3].casefold() != str(label).casefold() \
-                or parts[-2].casefold() != "releases" \
-                or parts[-1].casefold() != str(release_id).casefold():
+        if (
+            len(parts) < 4
+            or parts[-4].casefold() != "sources"
+            or parts[-3].casefold() != str(label).casefold()
+            or parts[-2].casefold() != "releases"
+            or parts[-1].casefold() != str(release_id).casefold()
+        ):
             raise ValueError("共有した版の記録パスを確認できません．移行を止めます．")
         relative = "/".join(("sources", str(label), "releases", str(release_id)))
         if str(path) != relative:
@@ -688,8 +757,10 @@ def _apply_releases(db, plan):
             marks = ",".join("?" for _ in keys)
             db.execute(f"DELETE FROM name_index WHERE project IN ({marks})", keys)
             for slot, entries in merged.items():
-                db.execute("INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
-                           (identity, slot, json.dumps(entries, ensure_ascii=False)))
+                db.execute(
+                    "INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
+                    (identity, slot, json.dumps(entries, ensure_ascii=False)),
+                )
     for old_path, new_path in plan.get("gas_source_paths", []):
         db.execute("UPDATE gas_sources SET path=? WHERE path=?", (new_path, old_path))
     for name, old_path, new_key in plan.get("gas_receipt_keys", []):
@@ -727,12 +798,15 @@ def migrate(folder):
         raise ValueError("移行元の history.sqlite が見つかりません．")
     releases_path = _private_db(folder, "releases.sqlite")
     uri = path.absolute().as_uri()
-    with access.exclusive(folder), closing(access.Store(":memory:").db) as template, closing(
-        sqlite3.connect(uri + "?mode=rw", uri=True, timeout=0)
-    ) as db, db:
+    with (
+        access.exclusive(folder),
+        closing(access.Store(":memory:").db) as template,
+        closing(sqlite3.connect(uri + "?mode=rw", uri=True, timeout=0)) as db,
+        db,
+    ):
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN IMMEDIATE")
-        version, = db.execute("PRAGMA user_version").fetchone()
+        (version,) = db.execute("PRAGMA user_version").fetchone()
         if version not in (5, 6, 7, 8) or access.HISTORY_VERSION != 8:
             raise ValueError("対応していない履歴DBの版です．v5・v6・v7・v8以外は移行できません．")
         if version == 5:
@@ -755,9 +829,10 @@ def migrate(folder):
         backups_started = False
         try:
             # A second connection reads the committed snapshot while writers are excluded.
-            with closing(sqlite3.connect(uri + "?mode=ro", uri=True)) as source, closing(
-                sqlite3.connect(directory / "incomplete-history.sqlite")
-            ) as backup:
+            with (
+                closing(sqlite3.connect(uri + "?mode=ro", uri=True)) as source,
+                closing(sqlite3.connect(directory / "incomplete-history.sqlite")) as backup,
+            ):
                 source.backup(backup)
                 if version == 5:
                     validate_v5(backup, template)
@@ -780,14 +855,14 @@ def migrate(folder):
                 releases_db = sqlite3.connect(ruri + "?mode=rw", uri=True, timeout=0)
                 releases_db.execute("PRAGMA trusted_schema=OFF")
                 releases_db.execute("BEGIN IMMEDIATE")
-                with closing(sqlite3.connect(ruri + "?mode=ro", uri=True)) as source, closing(
-                    sqlite3.connect(directory / "incomplete-releases.sqlite")
-                ) as backup:
+                with (
+                    closing(sqlite3.connect(ruri + "?mode=ro", uri=True)) as source,
+                    closing(sqlite3.connect(directory / "incomplete-releases.sqlite")) as backup,
+                ):
                     source.backup(backup)
                     backup.execute("PRAGMA query_only=ON")
                     plan = _plan_releases(backup, folder / "sources")
-                saved.append((directory / "incomplete-releases.sqlite",
-                              directory / releases_path.name))
+                saved.append((directory / "incomplete-releases.sqlite", directory / releases_path.name))
             if not already:
                 _apply_semantics(db, disclosure_state)
             else:
@@ -802,15 +877,15 @@ def migrate(folder):
                 # correspondence in the registry cannot be re-keyed safely.
                 if plan.get("drop_gas_projects") and "publication_intents" in tables(db):
                     known = plan.get("known_gas_ids", set())
-                    unknown = {row[0] for row in db.execute(
-                        "SELECT DISTINCT project_id FROM publication_intents")} - known
+                    unknown = {
+                        row[0] for row in db.execute("SELECT DISTINCT project_id FROM publication_intents")
+                    } - known
                     if unknown:
                         raise ValueError("対応する案件を特定できない共有履歴があります．移行を止めます．")
                 _apply_releases(releases_db, plan)
                 if plan.get("gas_map") and "publication_intents" in tables(db):
                     for old_id, identity in plan["gas_map"].items():
-                        db.execute("UPDATE publication_intents SET project_id=? WHERE project_id=?",
-                                   (identity, old_id))
+                        db.execute("UPDATE publication_intents SET project_id=? WHERE project_id=?", (identity, old_id))
             # v5 was rebuilt from the current template and v6 was bumped
             # above; v7 (and a v8 missing the table) only gains the new table.
             _ensure_pre_send_table(db)
@@ -829,7 +904,7 @@ def migrate(folder):
             # folder rename is then already done and the plan resumes it).
             moved = []
             try:
-                for old_root, new_root in (plan.get("gas_moves", []) if plan else []):
+                for old_root, new_root in plan.get("gas_moves", []) if plan else []:
                     old_root.rename(new_root)
                     moved.append((old_root, new_root))
             except BaseException:
@@ -853,7 +928,8 @@ def migrate(folder):
                     raise PartialMigrationError(
                         "履歴DBは移行済みですが，releases.sqlite の確定に失敗しました．"
                         "処理を停止したまま scripts/migrate_history.py を再実行してください．"
-                        "移行は完了していません．") from exc
+                        "移行は完了していません．"
+                    ) from exc
         except BaseException:
             if releases_db is not None:
                 releases_db.rollback()
@@ -864,7 +940,7 @@ def migrate(folder):
                     try:
                         if marker.read_text(encoding="ascii").strip() == identity:
                             marker.unlink()
-                    except (OSError, ValueError):
+                    except OSError, ValueError:
                         pass
             if not history_committed and not backups_started:
                 shutil.rmtree(directory, ignore_errors=True)
@@ -879,8 +955,13 @@ if __name__ == "__main__":
     require_person()
     if len(sys.argv) != 1 or not sys.stdin.isatty():
         sys.exit("引数を付けずに対話端末から実行してください．")
-    if input("管理画面を閉じ，受信プロセスとすべての依頼が停止していることを確認してください．"
-             "履歴DBとGAS登録記録とGAS配置フォルダを現行形式へ移行するには yes と入力してください． ") != "yes":
+    if (
+        input(
+            "管理画面を閉じ，受信プロセスとすべての依頼が停止していることを確認してください．"
+            "履歴DBとGAS登録記録とGAS配置フォルダを現行形式へ移行するには yes と入力してください． "
+        )
+        != "yes"
+    ):
         sys.exit("移行を中止しました．")
     try:
         saved, saved_releases = migrate(access.home())

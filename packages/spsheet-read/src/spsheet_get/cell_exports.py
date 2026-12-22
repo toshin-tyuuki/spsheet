@@ -1,6 +1,7 @@
 """Keep personal saves outside the workspace and attest each deliberate release."""
-import hashlib
+
 import base64
+import hashlib
 import json
 import os
 import secrets
@@ -9,8 +10,14 @@ import sqlite3
 from spsheet_core import access, json_bytes, projects
 
 from .gas_records import (
-    LEGACY_PSEUDONYM_MESSAGE, _has_table, _home, _legacy_pseudonym_keys,
-    _readonly_row, _registry, _registry_readonly, gas_project_id,
+    LEGACY_PSEUDONYM_MESSAGE,
+    _has_table,
+    _home,
+    _legacy_pseudonym_keys,
+    _readonly_row,
+    _registry,
+    _registry_readonly,
+    gas_project_id,
 )
 
 
@@ -35,13 +42,17 @@ def shared_path(project, name):
 
 
 def _name_index(db, identity):
-    return {slot: json.loads(entries) for slot, entries in db.execute(
-        "SELECT slot, entries FROM name_index WHERE project=?", (identity,))}
+    return {
+        slot: json.loads(entries)
+        for slot, entries in db.execute("SELECT slot, entries FROM name_index WHERE project=?", (identity,))
+    }
 
 
 def _create_key_tables(db):
     db.execute("CREATE TABLE IF NOT EXISTS project_keys (project TEXT PRIMARY KEY, key BLOB NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS name_index (project TEXT, slot TEXT, entries TEXT, PRIMARY KEY(project, slot))")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS name_index (project TEXT, slot TEXT, entries TEXT, PRIMARY KEY(project, slot))"
+    )
 
 
 # Cell releases are keyed by the marker project ID and the project-relative
@@ -72,7 +83,7 @@ def _legacy_cell_registration():
     try:
         with _registry_readonly() as db:
             return _legacy_cell_tables(db)
-    except (OSError, ValueError, sqlite3.Error):
+    except OSError, ValueError, sqlite3.Error:
         return False
 
 
@@ -114,8 +125,7 @@ def _pseudonym_identity_readonly(project):
 
     A project whose registry rows are still keyed by absolute path has no
     marker identity here; scripts/migrate_history.py moves those rows."""
-    return projects.project_id(project, create=False,
-                               missing_message="仮名生成情報がありません．")
+    return projects.project_id(project, create=False, missing_message="仮名生成情報がありません．")
 
 
 def project_pseudonyms(project, *, create=True):
@@ -151,7 +161,7 @@ def project_pseudonyms(project, *, create=True):
         with db:
             _create_key_tables(db)
             db.execute("INSERT OR IGNORE INTO project_keys VALUES (?,?)", (identity, secrets.token_bytes(32)))
-        key, = db.execute("SELECT key FROM project_keys WHERE project=?", (identity,)).fetchone()
+        (key,) = db.execute("SELECT key FROM project_keys WHERE project=?", (identity,)).fetchone()
         names = Pseudonyms(key)
         names.index = _name_index(db, identity)
     return names
@@ -160,8 +170,10 @@ def project_pseudonyms(project, *, create=True):
 def save_index(project, names):
     with _registry() as db, db:
         identity = _pseudonym_identity(db, project)
-        db.executemany("INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
-                       ((identity, slot, json.dumps(names.index[slot])) for slot in names.updated))
+        db.executemany(
+            "INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
+            ((identity, slot, json.dumps(names.index[slot])) for slot in names.updated),
+        )
 
 
 def export_project_pseudonyms(project):
@@ -174,11 +186,13 @@ def export_project_pseudonyms(project):
         if row is None:
             raise ValueError("この案件には仮名生成情報がありません．")
         entries = dict(db.execute("SELECT slot, entries FROM name_index WHERE project=?", (identity,)))
-    return _encode({
-        "format_version": 1,
-        "key": base64.b64encode(row[0]).decode("ascii"),
-        "index": {slot: json.loads(value) for slot, value in entries.items()},
-    })
+    return _encode(
+        {
+            "format_version": 1,
+            "key": base64.b64encode(row[0]).decode("ascii"),
+            "index": {slot: json.loads(value) for slot, value in entries.items()},
+        }
+    )
 
 
 def import_project_pseudonyms(project, raw):
@@ -187,15 +201,24 @@ def import_project_pseudonyms(project, raw):
         data = json.loads(raw)
         key = base64.b64decode(data["key"], validate=True)
         index = data["index"]
-        if (set(data) != {"format_version", "key", "index"} or data["format_version"] != 1
-                or len(key) != 32 or not isinstance(index, dict)
-                or any(not isinstance(slot, str) or not isinstance(entries, dict)
-                       # None marks a folded name shared by several entries (see Pseudonyms.remember).
-                       or any(not isinstance(digest, str) or not (label is None or isinstance(label, str))
-                              for digest, label in entries.items())
-                       for slot, entries in index.items())):
+        if (
+            set(data) != {"format_version", "key", "index"}
+            or data["format_version"] != 1
+            or len(key) != 32
+            or not isinstance(index, dict)
+            or any(
+                not isinstance(slot, str)
+                or not isinstance(entries, dict)
+                # None marks a folded name shared by several entries (see Pseudonyms.remember).
+                or any(
+                    not isinstance(digest, str) or not (label is None or isinstance(label, str))
+                    for digest, label in entries.items()
+                )
+                for slot, entries in index.items()
+            )
+        ):
             raise ValueError
-    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+    except ValueError, TypeError, KeyError, json.JSONDecodeError:
         raise ValueError("仮名生成情報のファイル形式が正しくありません．") from None
 
     with _registry() as db, db:
@@ -213,9 +236,10 @@ def import_project_pseudonyms(project, raw):
             if any(digest in merged and merged[digest] != label for digest, label in entries.items()):
                 raise ValueError("取り込むファイルとこの案件で，仮名の対応が一致しません．")
             merged.update(entries)
-            db.execute("INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
-                       (identity, slot, json.dumps(merged, ensure_ascii=False)))
-
+            db.execute(
+                "INSERT OR REPLACE INTO name_index VALUES (?,?,?)",
+                (identity, slot, json.dumps(merged, ensure_ascii=False)),
+            )
 
 
 def publish_bytes(path, raw, publisher, *, _state=None):
@@ -248,8 +272,7 @@ def publish(project, payload, *, name=None, prefix="cells", publisher=None):
     path.parent.mkdir(mode=0o700, exist_ok=True)
     raw = _encode(payload)
     digest = hashlib.sha256(raw).hexdigest()
-    identity = (_cell_project_id(project, create=True), f"shared/{path.name}",
-                payload["spreadsheet_id"])
+    identity = (_cell_project_id(project, create=True), f"shared/{path.name}", payload["spreadsheet_id"])
     with _registry() as db:
         try:
             db.execute("""CREATE TABLE IF NOT EXISTS releases (
@@ -261,8 +284,10 @@ def publish(project, payload, *, name=None, prefix="cells", publisher=None):
                 db.commit()
 
             db.execute("BEGIN IMMEDIATE")
-            if os.path.lexists(path) or db.execute(
-                    "SELECT 1 FROM releases WHERE project=? AND path=?", identity[:2]).fetchone():
+            if (
+                os.path.lexists(path)
+                or db.execute("SELECT 1 FROM releases WHERE project=? AND path=?", identity[:2]).fetchone()
+            ):
                 raise FileExistsError
             db.execute("""CREATE TABLE IF NOT EXISTS pending_cells (
                 project TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(project,path))""")
@@ -335,19 +360,27 @@ def reconcile_pending_cells(store, project):
         with _registry_readonly() as db:
             if _legacy_cell_tables(db):
                 return
-            if (_table_columns(db, "pending_cells") != _PENDING_COLUMNS
-                    or _table_columns(db, "releases") != _RELEASES_COLUMNS):
+            if (
+                _table_columns(db, "pending_cells") != _PENDING_COLUMNS
+                or _table_columns(db, "releases") != _RELEASES_COLUMNS
+            ):
                 return
-            pending = [row[0] for row in db.execute(
-                "SELECT path FROM pending_cells WHERE project=? ORDER BY path", (identity,))]
-            releases = {path: (book, digest) for path, book, digest in db.execute(
-                "SELECT path,book,digest FROM releases WHERE project=?", (identity,))}
-    except (OSError, ValueError, sqlite3.Error):
+            pending = [
+                row[0]
+                for row in db.execute("SELECT path FROM pending_cells WHERE project=? ORDER BY path", (identity,))
+            ]
+            releases = {
+                path: (book, digest)
+                for path, book, digest in db.execute(
+                    "SELECT path,book,digest FROM releases WHERE project=?", (identity,)
+                )
+            }
+    except OSError, ValueError, sqlite3.Error:
         return
     for locator in pending:
         try:
             _reconcile_pending_cell(store, project, identity, locator, releases.get(locator))
-        except (OSError, ValueError, sqlite3.Error):
+        except OSError, ValueError, sqlite3.Error:
             pass  # Left pending for the next share to reconcile.
 
 
@@ -359,7 +392,9 @@ def _reconcile_pending_cell(store, project, identity, locator, recorded):
     rows = store.db.execute(
         "SELECT i.scope,i.digest,i.state,a.book FROM publication_intents i "
         "LEFT JOIN attempts a ON a.attempt_id=i.attempt_id "
-        "WHERE i.project_id=? AND i.locator=?", (identity, locator)).fetchall()
+        "WHERE i.project_id=? AND i.locator=?",
+        (identity, locator),
+    ).fetchall()
     complete = None  # (book, digest) to record; None means delete the pending row only.
     if not os.path.lexists(path):
         if recorded is not None or any(state == "CONFIRMED" for _scope, _digest, state, _book in rows):
@@ -378,7 +413,7 @@ def _reconcile_pending_cell(store, project, identity, locator, recorded):
             return
         try:
             placed_book = json.loads(data)["spreadsheet_id"]
-        except (ValueError, TypeError, KeyError):
+        except ValueError, TypeError, KeyError:
             return
         if placed_book != book:
             return
@@ -389,8 +424,7 @@ def _reconcile_pending_cell(store, project, identity, locator, recorded):
             complete = (book, digest)
     with _registry() as db, db:
         db.execute("BEGIN IMMEDIATE")
-        if not db.execute("SELECT 1 FROM pending_cells WHERE project=? AND path=?",
-                          (identity, locator)).fetchone():
+        if not db.execute("SELECT 1 FROM pending_cells WHERE project=? AND path=?", (identity, locator)).fetchone():
             return
         if complete is not None:
             book, digest = complete
@@ -409,13 +443,15 @@ def read_shared(path, book):
     try:
         path = shared_path(path.parent.parent, path.name)
         receipt = _readonly_row(
-            "releases", "SELECT digest FROM releases WHERE project=? AND path=? AND book=?",
-            (_cell_project_id(path.parent.parent, create=False), f"shared/{path.name}", book))
+            "releases",
+            "SELECT digest FROM releases WHERE project=? AND path=? AND book=?",
+            (_cell_project_id(path.parent.parent, create=False), f"shared/{path.name}", book),
+        )
         if receipt and path.is_file() and path.stat().st_nlink == 1:
             data = path.read_bytes()
             if receipt[0] == hashlib.sha256(data).hexdigest():
                 return data
-    except (OSError, sqlite3.Error, ValueError):
+    except OSError, sqlite3.Error, ValueError:
         pass
     raise ValueError("共有記録と照合できません．共有時と同じ実行ユーザーで，同じ案件の元のファイルを指定してください．")
 
@@ -423,6 +459,7 @@ def read_shared(path, book):
 def verify_shared(project, name, book, *, kind="cells", store=None):
     """Independently verify one published cells/header file from local public evidence only."""
     from spsheet_core import outcome
+
     from . import structure
 
     path = shared_path(project, name)
@@ -447,15 +484,23 @@ def verify_shared(project, name, book, *, kind="cells", store=None):
             # whose placed bytes match, as the next share would. The read-only
             # path (store=None, opened mode=ro) never writes: it stays refused
             # until a share in this project reconciles it.
-            if (store is not None and len(rows) == 1 and rows[0][0] == "PENDING"
-                    and rows[0][1] == digest and rows[0][2] in scopes):
+            if (
+                store is not None
+                and len(rows) == 1
+                and rows[0][0] == "PENDING"
+                and rows[0][1] == digest
+                and rows[0][2] in scopes
+            ):
                 from .publication import reconcile_pending
 
                 reconcile_pending(store, project)
                 rows = intent_rows(db)
     except sqlite3.Error:
         raise ValueError("共有履歴を照合できません．") from None
-    if (len(rows) != 1 or rows[0][:2] != ("CONFIRMED", digest)
-            or rows[0][2] not in ((kind,) if kind else ("cells", "header"))):
+    if (
+        len(rows) != 1
+        or rows[0][:2] != ("CONFIRMED", digest)
+        or rows[0][2] not in ((kind,) if kind else ("cells", "header"))
+    ):
         raise ValueError("履歴DBの共有の証跡と一致しません．")
     return path, digest, doc

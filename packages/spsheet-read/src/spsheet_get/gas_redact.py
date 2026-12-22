@@ -18,46 +18,59 @@ Code (keywords, operators, identifiers, numbers) is kept as written. A token thi
 not recognise is hidden, and a file with a syntax error is withheld as a whole, because error
 recovery can mistake a string for code. Line numbers are kept.
 """
+
 from __future__ import annotations
 
-from collections import Counter
-from dataclasses import dataclass, field
-from html.parser import HTMLParser
 import json
 import math
 import re
+from collections import Counter
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from urllib.parse import parse_qsl, urlsplit
 
 from spsheet_core import ID
+
 from . import syntax
 
 SECRET = "〈秘密〉"
 UNKNOWN = "〈不明〉"
-SECRET_PATTERNS = re.compile("|".join([
-    r"xox[abposre]-[0-9A-Za-z-]{8,}", r"xapp-\d-[0-9A-Za-z-]{8,}",
-    r"https?://hooks\.slack\.com/\S+", r"https?://(?:www\.)?discord(?:app)?\.com/api/webhooks/\S+",
-    r"AIza[0-9A-Za-z_-]{30,}", r"(?:AKIA|ASIA)[0-9A-Z]{16}",
-    r"gh[pousr]_[A-Za-z0-9]{30,}", r"github_pat_\w{20,}", r"glpat-[\w-]{20,}",
-    r"sk-[A-Za-z0-9_-]{20,}", r"[rs]k_(?:live|test)_[0-9A-Za-z]{10,}",
-    r"eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}", r"ya29\.[\w-]{20,}", r"1//[\w-]{20,}",
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
-    r"(?i:\b(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,})",
-    r"(?i:\b(?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?token|client[-_]?secret)"
-    r"\s*[:=]\s*[\"']?[^\s\"',;&]{4,})",
-    r"(?i:[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@\S*)",
-]))
+SECRET_PATTERNS = re.compile(
+    "|".join(
+        [
+            r"xox[abposre]-[0-9A-Za-z-]{8,}",
+            r"xapp-\d-[0-9A-Za-z-]{8,}",
+            r"https?://hooks\.slack\.com/\S+",
+            r"https?://(?:www\.)?discord(?:app)?\.com/api/webhooks/\S+",
+            r"AIza[0-9A-Za-z_-]{30,}",
+            r"(?:AKIA|ASIA)[0-9A-Z]{16}",
+            r"gh[pousr]_[A-Za-z0-9]{30,}",
+            r"github_pat_\w{20,}",
+            r"glpat-[\w-]{20,}",
+            r"sk-[A-Za-z0-9_-]{20,}",
+            r"[rs]k_(?:live|test)_[0-9A-Za-z]{10,}",
+            r"eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}",
+            r"ya29\.[\w-]{20,}",
+            r"1//[\w-]{20,}",
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
+            r"(?i:\b(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,})",
+            r"(?i:\b(?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?token|client[-_]?secret)"
+            r"\s*[:=]\s*[\"']?[^\s\"',;&]{4,})",
+            r"(?i:[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@\S*)",
+        ]
+    )
+)
 SENSITIVE_NAME = re.compile(
     r"(?i:token|secret|passw|pwd|api[-_]?key|access[-_]?key|private[-_]?key|credential|auth"
-    r"|bearer|webhook|signature|cookie|session|hook[-_]?url|(?:^|[_-])key$)|[a-z0-9]Key$")
+    r"|bearer|webhook|signature|cookie|session|hook[-_]?url|(?:^|[_-])key$)|[a-z0-9]Key$"
+)
 SENSITIVE_QUERY = re.compile(r"(?i)key|token|secret|sig|pass|pwd|auth|code|session|credential")
 SECRET_HOSTS = ("hooks.slack.com", "discord.com", "discordapp.com")
 TOKEN = re.compile(r"[A-Za-z0-9+/=_.~-]{20,}")
 A1 = re.compile(r"\$?[A-Z]{1,3}\$?\d*(?::\$?[A-Z]{1,3}\$?\d*)?|\$?\d+:\$?\d+|R\d*C\d*(?::R\d*C\d*)?")
 # Fragments of A1 references split around ${...}, e.g. "!A1:B2", "A1:", ":C", "!A", "$10".
 _A1_PART = r"(?:\$?[A-Z]{1,3}\$?\d*|\$?\d+)"
-TEMPLATE_A1 = re.compile(
-    rf"!{_A1_PART}?(?::(?:{_A1_PART})?)?|{_A1_PART}:(?:{_A1_PART})?|:{_A1_PART}?|\$\d+"
-)
+TEMPLATE_A1 = re.compile(rf"!{_A1_PART}?(?::(?:{_A1_PART})?)?|{_A1_PART}:(?:{_A1_PART})?|:{_A1_PART}?|\$\d+")
 METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}
 MIME = re.compile(r"(?:application|text|image|multipart|audio|video)/[\w.+-]+(?:;\s*charset=[\w-]+)?", re.I)
 DATE_FORMAT = re.compile(r"[yMdHhmsSaEuzZXL'/\-.:, 年月日時分秒]{2,40}")
@@ -65,24 +78,65 @@ SAFE_PUNCTUATION = re.compile(r"[\s,.;:|/\\\-_+*#=~^()\[\]{}<>!?'\"`]{1,8}")
 PROPERTY_KEY = re.compile(r"[A-Za-z_][\w.-]{0,63}")
 IDENT = re.compile(r"[A-Za-z_$\u00A0-\uFFFF][\w$\u00A0-\uFFFF]*")
 NUMBER = re.compile(r"[0-9a-fA-FxXoObBn._eE+-]+")
-SAFE_NAMED = {"identifier", "property_identifier", "shorthand_property_identifier",
-              "shorthand_property_identifier_pattern", "statement_identifier", "private_property_identifier",
-              "number", "true", "false", "null", "undefined", "this", "super"}
+SAFE_NAMED = {
+    "identifier",
+    "property_identifier",
+    "shorthand_property_identifier",
+    "shorthand_property_identifier_pattern",
+    "statement_identifier",
+    "private_property_identifier",
+    "number",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "this",
+    "super",
+}
 FIRST_ARGUMENT = {
-    "openById": "file", "getFileById": "file", "getFolderById": "file", "openByUrl": "url",
-    "getSheetByName": "sheet", "insertSheet": "sheet", "getName": "sheet",
-    "getRange": "range", "getRangeList": "range", "getRangeByName": "named",
-    "getProperty": "property", "setProperty": "property", "deleteProperty": "property",
-    "setFormula": "formula", "setFormulaR1C1": "formula", "newTrigger": "trigger",
-    "setFormulas": "value", "setFormulasR1C1": "value", "setValues": "value", "setValue": "value",
+    "openById": "file",
+    "getFileById": "file",
+    "getFolderById": "file",
+    "openByUrl": "url",
+    "getSheetByName": "sheet",
+    "insertSheet": "sheet",
+    "getName": "sheet",
+    "getRange": "range",
+    "getRangeList": "range",
+    "getRangeByName": "named",
+    "getProperty": "property",
+    "setProperty": "property",
+    "deleteProperty": "property",
+    "setFormula": "formula",
+    "setFormulaR1C1": "formula",
+    "newTrigger": "trigger",
+    "setFormulas": "value",
+    "setFormulasR1C1": "value",
+    "setValues": "value",
+    "setValue": "value",
 }
 # Values passed to these become credentials or signatures: user:password, signing keys.
-SECRET_ARGUMENT_METHODS = {"base64Encode", "base64EncodeWebSafe", "computeHmacSignature",
-                           "computeHmacSha256Signature", "computeRsaSha256Signature", "computeRsaSignature"}
+SECRET_ARGUMENT_METHODS = {
+    "base64Encode",
+    "base64EncodeWebSafe",
+    "computeHmacSignature",
+    "computeHmacSha256Signature",
+    "computeRsaSha256Signature",
+    "computeRsaSignature",
+}
 SHEET_PRODUCERS = {"getSheetByName", "getActiveSheet", "getSheetById", "insertSheet", "getSheet"}
 # Calls on a spreadsheet, sheet or range whose result belongs to the same spreadsheet.
-CHAIN_METHODS = SHEET_PRODUCERS | {"getSheets", "getRange", "getRangeByName", "getRangeList", "getDataRange",
-                                   "getActiveRange", "getParent", "getCell", "offset"}
+CHAIN_METHODS = SHEET_PRODUCERS | {
+    "getSheets",
+    "getRange",
+    "getRangeByName",
+    "getRangeList",
+    "getDataRange",
+    "getActiveRange",
+    "getParent",
+    "getCell",
+    "offset",
+}
 ESCAPE = re.compile(r"\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|\r\n|[\s\S])")
 SCRIPTLET = re.compile(r"<\?(=|!=)?([\s\S]*?)\?>")
 LIMIT = 1_000_000
@@ -96,6 +150,7 @@ def parser():
     if _PARSER is None:
         import tree_sitter_javascript
         from tree_sitter import Language, Parser
+
         _PARSER = Parser(Language(tree_sitter_javascript.language()))
     return _PARSER
 
@@ -106,15 +161,15 @@ class Withheld(Exception):
 
 @dataclass
 class Context:
-    pseudonyms: object            # redact.Pseudonyms
-    disclosure: str               # "limited" or "full"
-    bound: str | None = None      # the container spreadsheet's ID; None for a standalone script
+    pseudonyms: object  # redact.Pseudonyms
+    disclosure: str  # "limited" or "full"
+    bound: str | None = None  # the container spreadsheet's ID; None for a standalone script
     # Spreadsheets allowed detailed disclosure for this run: the books the person selected in
     # the preview, or the set recorded when an earlier release was shared. A reference to any
     # other spreadsheet, or to one that cannot be determined, keeps its label even in "full".
-    full_books: object = None     # a container: book in full_books; None means only the bound spreadsheet
+    full_books: object = None  # a container: book in full_books; None means only the bound spreadsheet
     revealed: set = field(default_factory=set)  # spreadsheets shown in detail, to recheck before saving
-    seen: set = field(default_factory=set)      # every spreadsheet a reference resolved to, shown or not
+    seen: set = field(default_factory=set)  # every spreadsheet a reference resolved to, shown or not
     # Books revealed while processing the current file; process() resets this per file so
     # each file records what it actually showed, whichever file showed a book first.
     file_revealed: set = field(default_factory=set, repr=False)
@@ -185,7 +240,7 @@ class BookRevisions:
 @dataclass
 class Result:
     name: str
-    text: str | None              # None: withheld
+    text: str | None  # None: withheld
     reason: str = ""
     counts: Counter = field(default_factory=Counter)
     references: list = field(default_factory=list)
@@ -204,8 +259,12 @@ def entropy(value: str) -> float:
 
 
 def high_entropy(token: str) -> bool:
-    return (len(token) >= 20 and entropy(token) >= 3.5 and any(c.isdigit() for c in token)
-            and any(c.isalpha() for c in token))
+    return (
+        len(token) >= 20
+        and entropy(token) >= 3.5
+        and any(c.isdigit() for c in token)
+        and any(c.isalpha() for c in token)
+    )
 
 
 def contains_secret(value: str) -> bool:
@@ -220,11 +279,12 @@ def unescape(value: str) -> str:
                 return chr(int(code[2:-1], 16))
             if code[0] in "ux" and len(code) > 1:
                 return chr(int(code[1:], 16))
-        except (ValueError, OverflowError):
+        except ValueError, OverflowError:
             return ""
         if code in ("\n", "\r\n", "\r", "\u2028", "\u2029"):
             return ""
         return {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}.get(code, code)
+
     return ESCAPE.sub(replace, value)
 
 
@@ -298,8 +358,11 @@ class Scripts:
                         self.usages.setdefault(name, []).append((method, receiver, index))
             sheet = sheet_name_subject(node, self.local_declarations)
             if sheet is not None:
-                for side in (node.child_by_field_name("left"), node.child_by_field_name("right"),
-                             node.child_by_field_name("value")):
+                for side in (
+                    node.child_by_field_name("left"),
+                    node.child_by_field_name("right"),
+                    node.child_by_field_name("value"),
+                ):
                     name = key_of(side)
                     if name is not None:
                         self.usages.setdefault(name, []).append(("getName", sheet, 0))
@@ -392,7 +455,12 @@ def sheet_name_subject(node, local_declarations):
     """X when the node compares X.getName() (X a sheet) with something: ===, !==, == or a switch."""
     if node.type == "binary_expression" and text(node.child_by_field_name("operator")) in ("===", "==", "!==", "!="):
         candidates = node.child_by_field_name("left"), node.child_by_field_name("right")
-    elif node.type == "switch_case" and node.parent and node.parent.parent and node.parent.parent.type == "switch_statement":
+    elif (
+        node.type == "switch_case"
+        and node.parent
+        and node.parent.parent
+        and node.parent.parent.type == "switch_statement"
+    ):
         value = node.parent.parent.child_by_field_name("value")
         if value is not None and value.type == "parenthesized_expression" and value.named_child_count == 1:
             value = value.named_children[0]
@@ -487,10 +555,16 @@ class Redactor:
         return self.alias(self.names.sheet(book, title), title)
 
     def refer(self, node, api, book, target=None, *, matched=True):
-        self.references.append({
-            "file": self.name, "line": node.start_point[0] + 1, "api": api,
-            "spreadsheet": self.book_label(book), "target": target, "resolved": book is not None and matched,
-        })
+        self.references.append(
+            {
+                "file": self.name,
+                "line": node.start_point[0] + 1,
+                "api": api,
+                "spreadsheet": self.book_label(book),
+                "target": target,
+                "resolved": book is not None and matched,
+            }
+        )
 
     # --- text --------------------------------------------------------------------------------
     def url(self, value: str) -> str:
@@ -515,10 +589,14 @@ class Redactor:
         if self.limited:
             self.counts["url"] += 1
             return base + ("/〈パス〉" if parts.path.strip("/") else "") + ("?〈クエリ〉" if parts.query else "")
-        path = "/".join(SECRET if high_entropy(seg) and not (sheet and seg == sheet.group(1)) else seg
-                        for seg in parts.path.split("/"))
-        query = "&".join(f"{k}={SECRET}" if SENSITIVE_QUERY.search(k) or high_entropy(v) else f"{k}={v}"
-                         for k, v in parse_qsl(parts.query, keep_blank_values=True))
+        path = "/".join(
+            SECRET if high_entropy(seg) and not (sheet and seg == sheet.group(1)) else seg
+            for seg in parts.path.split("/")
+        )
+        query = "&".join(
+            f"{k}={SECRET}" if SENSITIVE_QUERY.search(k) or high_entropy(v) else f"{k}={v}"
+            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        )
         hidden = path.count(SECRET) + query.count(SECRET)
         if hidden:
             self.counts["secret"] += hidden
@@ -538,9 +616,15 @@ class Redactor:
         return TOKEN.sub(lambda m: self.secret() if high_entropy(m.group(0)) else m.group(0), value)
 
     def safe_constant(self, value: str) -> bool:
-        return (value == "" or bool(SAFE_PUNCTUATION.fullmatch(value)) or value.casefold() in METHODS
-                or bool(MIME.fullmatch(value)) or bool(A1.fullmatch(value) and re.search(r"[\d:]", value))
-                or bool(DATE_FORMAT.fullmatch(value)) or value in ("UTF-8", "utf-8"))
+        return (
+            value == ""
+            or bool(SAFE_PUNCTUATION.fullmatch(value))
+            or value.casefold() in METHODS
+            or bool(MIME.fullmatch(value))
+            or bool(A1.fullmatch(value) and re.search(r"[\d:]", value))
+            or bool(DATE_FORMAT.fullmatch(value))
+            or value in ("UTF-8", "utf-8")
+        )
 
     def plain(self, value: str) -> str:
         """A string with no structural role."""
@@ -555,9 +639,14 @@ class Redactor:
         """The literal is assigned to, stored under, encoded into or sent as a credential."""
         child, parent = node, node.parent
         path = []
-        while parent is not None and parent.type in ("binary_expression", "parenthesized_expression",
-                                                     "ternary_expression", "array", "template_substitution",
-                                                     "template_string"):
+        while parent is not None and parent.type in (
+            "binary_expression",
+            "parenthesized_expression",
+            "ternary_expression",
+            "array",
+            "template_substitution",
+            "template_string",
+        ):
             if parent in self._contexts:
                 return self._contexts[parent]
             path.append(parent)
@@ -583,8 +672,7 @@ class Redactor:
                 return True
             # Values stored in script properties are configuration, often credentials.
             holder = parent.parent.parent if parent.parent is not None else None
-            return holder is not None and holder.type == "arguments" and \
-                call_parts(holder.parent)[0] == "setProperties"
+            return holder is not None and holder.type == "arguments" and call_parts(holder.parent)[0] == "setProperties"
         if parent.type == "arguments":
             method, _, args = call_parts(parent.parent)
             if method in SECRET_ARGUMENT_METHODS:
@@ -596,8 +684,10 @@ class Redactor:
         """A credential split into pieces: 'xoxb-' + '1234-...'. Checks the literal pieces of the whole + chain."""
         top = node
         path = []
-        while (parent := top.parent) is not None and (parent.type == "parenthesized_expression" or (
-                parent.type == "binary_expression" and text(parent.child_by_field_name("operator")) == "+")):
+        while (parent := top.parent) is not None and (
+            parent.type == "parenthesized_expression"
+            or (parent.type == "binary_expression" and text(parent.child_by_field_name("operator")) == "+")
+        ):
             if parent in self._roots:
                 top = self._roots[parent]
                 break
@@ -706,9 +796,14 @@ class Redactor:
             books = {self.scripts.book(receiver) for _, receiver in roles}
             book = books.pop() if len(books) == 1 else None
             methods = {method for method, _ in roles}
-            replaced = self.structural(node, kinds.pop(), value, book,
-                                       methods.pop() if len(methods) == 1 else roles[0][0],
-                                       unique=self._constant_is_unique(node))
+            replaced = self.structural(
+                node,
+                kinds.pop(),
+                value,
+                book,
+                methods.pop() if len(methods) == 1 else roles[0][0],
+                unique=self._constant_is_unique(node),
+            )
             if replaced is not None:
                 return replaced
         elif len(kinds) > 1 and not self.limited and (kinds - {"property", "trigger"}):
@@ -716,8 +811,12 @@ class Redactor:
             if any(not self.context.reveals(book) for book in books):
                 return self.hidden("text", value)
         parent = node.parent
-        if parent is not None and parent.type == "pair" and parent.child_by_field_name("key") == node \
-                and PROPERTY_KEY.fullmatch(value):
+        if (
+            parent is not None
+            and parent.type == "pair"
+            and parent.child_by_field_name("key") == node
+            and PROPERTY_KEY.fullmatch(value)
+        ):
             return value
         return self.plain(value)
 
@@ -741,7 +840,13 @@ class Redactor:
         if kind == "sheet":
             existing = method != "insertSheet"
             label = self.sheet_label(book if existing else None, value)
-            self.refer(node, method, book, label, matched=bool(existing and book and unique and self.names.resolve(book, "sheet", value)))
+            self.refer(
+                node,
+                method,
+                book,
+                label,
+                matched=bool(existing and book and unique and self.names.resolve(book, "sheet", value)),
+            )
             return label
         if kind == "named":
             if self.context.reveals(book):
@@ -750,7 +855,9 @@ class Redactor:
                 label = self.hidden("unresolved", value, "未解決名前付き範囲")
             else:
                 label = self.alias(self.names.named_range(book, value), value)
-            self.refer(node, method, book, label, matched=bool(book and unique and self.names.resolve(book, "named", value)))
+            self.refer(
+                node, method, book, label, matched=bool(book and unique and self.names.resolve(book, "named", value))
+            )
             return label
         if kind == "range":
             sheet, sep, coord = value.rpartition("!")
@@ -762,12 +869,15 @@ class Redactor:
                 return self.free_text(value) if self.context.reveals(book) else self.hidden("text", value)
             title, quoted = parsed
             label = self.sheet_label(book, title)
-            self.refer(node, method, book, label, matched=bool(book and unique and self.names.resolve(book, "sheet", title)))
+            self.refer(
+                node, method, book, label, matched=bool(book and unique and self.names.resolve(book, "sheet", title))
+            )
             return value if self.context.reveals(book) else syntax.format_sheet_prefix(label, quoted) + coord
         if kind == "formula":
             if self.context.reveals(book):
                 return self.free_text(value)
             from .redact import Aliases, ReferenceNames, _formula
+
             self.counts["formula"] += 1
             # The same rules and labels as formulas in the limited structure; tabs of an unknown file stay unresolved.
             return _formula(value, _SheetLabels(self, book), ReferenceNames(self.names, book, "named"), None, Aliases())
@@ -788,14 +898,14 @@ class Redactor:
     def gap(self, start):
         if start == self.pos:
             return
-        between = self.source[self.pos:start].decode("utf-8")
+        between = self.source[self.pos : start].decode("utf-8")
         if between.strip():
             raise Withheld("解析できない文字があります．")
         self.piece(start, between)
 
     def piece(self, end, value):
         """Emit value in place of the original bytes up to end."""
-        self.pieces.append((self.source[self.pos:end].decode("utf-8"), value))
+        self.pieces.append((self.source[self.pos : end].decode("utf-8"), value))
         self.pos = end
 
     def put(self, node, value):
@@ -807,7 +917,8 @@ class Redactor:
         if node.type == "string":
             value = unescape(text(node)[1:-1])
         elif node.type == "template_string" and not any(
-                child.type == "template_substitution" for child in node.children):
+            child.type == "template_substitution" for child in node.children
+        ):
             value = unescape(text(node)[1:-1])
         else:
             return False
@@ -818,13 +929,11 @@ class Redactor:
         if self.sensitive_context(node) or self.split_secret(node):
             return False
         parent = node.parent
-        if parent is not None and parent.type == "pair" \
-                and parent.child_by_field_name("value") == node:
+        if parent is not None and parent.type == "pair" and parent.child_by_field_name("value") == node:
             # roles が数えるのは変数宣言のオブジェクトメンバーのみである．
             holder = parent.parent.parent if parent.parent is not None else None
             return holder is not None and holder.type == "variable_declarator"
-        return parent is not None and parent.type in (
-            "variable_declarator", "assignment_expression", "arguments")
+        return parent is not None and parent.type in ("variable_declarator", "assignment_expression", "arguments")
 
     def _open_call_recorded_here(self, arg, method) -> bool:
         """呼び出し側ファイル内で，この引数のリテラル参照が記録されるか．
@@ -871,7 +980,9 @@ class Redactor:
             body = text(node)
             if self.limited:
                 self.counts["comment"] += 1
-                hidden = "// 〈コメント〉" if body.startswith("//") else "/* 〈コメント〉" + "\n" * body.count("\n") + " */"
+                hidden = (
+                    "// 〈コメント〉" if body.startswith("//") else "/* 〈コメント〉" + "\n" * body.count("\n") + " */"
+                )
             elif body.startswith("/*") and body.endswith("*/") and len(body) >= 4:
                 hidden = "/*" + self.free_text(body[2:-2]).replace("*/", "* /") + "*/"
             else:
@@ -879,10 +990,12 @@ class Redactor:
             self.put(node, hidden)
         elif node.child_count == 0:
             value = text(node)
-            if (not node.is_named and value == node.type) or (
-                    node.type in SAFE_NAMED and (IDENT.fullmatch(value) or NUMBER.fullmatch(value))) or (
-                    node.type == "optional_chain" and value == "?.") or (
-                    node.type == "private_property_identifier" and IDENT.fullmatch(value[1:]) and value[0] == "#"):
+            if (
+                (not node.is_named and value == node.type)
+                or (node.type in SAFE_NAMED and (IDENT.fullmatch(value) or NUMBER.fullmatch(value)))
+                or (node.type == "optional_chain" and value == "?.")
+                or (node.type == "private_property_identifier" and IDENT.fullmatch(value[1:]) and value[0] == "#")
+            ):
                 self.put(node, value)
             else:
                 self.counts["unknown"] += 1
@@ -894,8 +1007,12 @@ class Redactor:
                 method, receiver, args = call_parts(node)
                 if text(receiver) == "SpreadsheetApp" and method in ("getActiveSpreadsheet", "getActive"):
                     self.refer(node, method, self.context.bound)
-                elif receiver is not None and method in ("openById", "openByUrl") \
-                        and args and not self._open_call_recorded_here(args[0], method):
+                elif (
+                    receiver is not None
+                    and method in ("openById", "openByUrl")
+                    and args
+                    and not self._open_call_recorded_here(args[0], method)
+                ):
                     # 別ファイルや判定できない値を渡す呼び出しは，このファイルの
                     # 参照に残らないため，呼び出し行に未解決として記録する．
                     # 値の追跡範囲と伏せ字の判定は変えない．
@@ -943,6 +1060,7 @@ class Redactor:
 
 # --- files -------------------------------------------------------------------------------------
 
+
 def parse(source: str):
     data = source.encode("utf-8")
     tree = parser().parse(data)
@@ -961,8 +1079,14 @@ def script(name: str, source: str, scripts: Scripts, tree=None, data=None) -> Re
         return Result(name, None, "式の入れ子が深いため，本文を共有しません．")
     except Withheld as exc:
         return Result(name, None, str(exc))
-    return Result(name, body, counts=redactor.counts, references=redactor.references,
-                  pieces=redactor.pieces, aliases=redactor.aliases)
+    return Result(
+        name,
+        body,
+        counts=redactor.counts,
+        references=redactor.references,
+        pieces=redactor.pieces,
+        aliases=redactor.aliases,
+    )
 
 
 def walk(node):
@@ -976,15 +1100,46 @@ def walk(node):
 def manifest(name: str, source: str, context: Context) -> Result:
     """appsscript.json: keep the settings that describe behaviour, hide the rest."""
     redactor = Redactor(Scripts(context), name)
-    keep = {"timeZone", "runtimeVersion", "exceptionLogging", "executeAs", "access", "userSymbol",
-            "version", "developmentMode", "webapp", "executionApi", "addOns", "sheets"}
-    known = keep | {"dependencies", "libraries", "libraryId", "enabledAdvancedServices", "serviceId",
-                    "oauthScopes", "urlFetchWhitelist", "addOnType", "logoUrl", "name", "enabled",
-                    "useLocaleFromApp", "homepageTrigger", "onFileScopeGrantedTrigger", "openLinkUrlPrefixes",
-                    "universalActions", "function", "parameters", "action", "actionName", "source"}
+    keep = {
+        "timeZone",
+        "runtimeVersion",
+        "exceptionLogging",
+        "executeAs",
+        "access",
+        "userSymbol",
+        "version",
+        "developmentMode",
+        "webapp",
+        "executionApi",
+        "addOns",
+        "sheets",
+    }
+    known = keep | {
+        "dependencies",
+        "libraries",
+        "libraryId",
+        "enabledAdvancedServices",
+        "serviceId",
+        "oauthScopes",
+        "urlFetchWhitelist",
+        "addOnType",
+        "logoUrl",
+        "name",
+        "enabled",
+        "useLocaleFromApp",
+        "homepageTrigger",
+        "onFileScopeGrantedTrigger",
+        "openLinkUrlPrefixes",
+        "universalActions",
+        "function",
+        "parameters",
+        "action",
+        "actionName",
+        "source",
+    }
     try:
         document = json.loads(source)
-    except (ValueError, RecursionError):
+    except ValueError, RecursionError:
         return Result(name, None, "JSONとして読めないため，本文を共有しません．")
 
     def clean(value, key=""):
@@ -997,7 +1152,9 @@ def manifest(name: str, source: str, context: Context) -> Result:
                 elif context.disclosure != "full" and field_name not in known:
                     redactor.counts["unknown_manifest_field"] += 1
                 else:
-                    output[field_name if PROPERTY_KEY.fullmatch(field_name) else redactor.hidden("text", field_name)] = clean(item, field_name)
+                    output[
+                        field_name if PROPERTY_KEY.fullmatch(field_name) else redactor.hidden("text", field_name)
+                    ] = clean(item, field_name)
             return output
         if isinstance(value, list):
             return [clean(v, key) for v in value]
@@ -1006,7 +1163,11 @@ def manifest(name: str, source: str, context: Context) -> Result:
         if key == "oauthScopes" and re.fullmatch(r"https://www\.googleapis\.com/auth/[\w./-]+", value):
             return value
         if key in ("libraryId", "scriptId"):
-            return value if not redactor.limited and not contains_secret(value) else redactor.hidden("id", value, "スクリプトID")
+            return (
+                value
+                if not redactor.limited and not contains_secret(value)
+                else redactor.hidden("id", value, "スクリプトID")
+            )
         if key == "urlFetchWhitelist":
             return redactor.url(value) if not contains_secret(value) else redactor.secret()
         if key in keep and re.fullmatch(r"[\w./+-]{0,64}", value) and not contains_secret(value):
@@ -1037,15 +1198,16 @@ def _joined_hides_secret(value: str, *, url_attr: bool) -> bool:
             return True
         if "@" in parts.netloc or (parts.hostname or "").rstrip(".").endswith(SECRET_HOSTS):
             return True
-        sheet = re.match(r"/spreadsheets/d/([a-zA-Z0-9_-]{20,})", parts.path) \
-            if parts.hostname == "docs.google.com" else None
-        if any(high_entropy(seg) and not (sheet and seg == sheet.group(1))
-               for seg in parts.path.split("/")):
+        sheet = (
+            re.match(r"/spreadsheets/d/([a-zA-Z0-9_-]{20,})", parts.path)
+            if parts.hostname == "docs.google.com"
+            else None
+        )
+        if any(high_entropy(seg) and not (sheet and seg == sheet.group(1)) for seg in parts.path.split("/")):
             return True
         pairs = parse_qsl(parts.query, keep_blank_values=True)
     else:
-        pairs = parse_qsl(combined.split("?", 1)[1].split("#", 1)[0] if "?" in combined else "",
-                          keep_blank_values=True)
+        pairs = parse_qsl(combined.split("?", 1)[1].split("#", 1)[0] if "?" in combined else "", keep_blank_values=True)
     return any(SENSITIVE_QUERY.search(k) or high_entropy(v) for k, v in pairs)
 
 
@@ -1071,7 +1233,9 @@ class _Html(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         self.out.append(self.tag(tag, attrs, ">"))
-        self.in_script = tag == "script" and all(v in (None, "", "text/javascript", "module") for k, v in attrs if k == "type")
+        self.in_script = tag == "script" and all(
+            v in (None, "", "text/javascript", "module") for k, v in attrs if k == "type"
+        )
         self.in_style = tag == "style"
 
     def handle_startendtag(self, tag, attrs):
@@ -1098,7 +1262,11 @@ class _Html(HTMLParser):
                     replaced = self.value(value)
             elif key in ("href", "src", "action"):
                 replaced = self.redactor.url(value) if re.match(r"https?://", value) else self.value(value)
-            elif key in self.SAFE_ATTRS and re.fullmatch(r"[A-Za-z0-9_ .:/-]{0,64}", value) and not contains_secret(value):
+            elif (
+                key in self.SAFE_ATTRS
+                and re.fullmatch(r"[A-Za-z0-9_ .:/-]{0,64}", value)
+                and not contains_secret(value)
+            ):
                 replaced = value
             else:
                 replaced = self.value(value)
@@ -1138,14 +1306,15 @@ class _Html(HTMLParser):
             r = self.redactor
 
             def replace(part):
-                lead = part[:len(part) - len(part.lstrip())]
-                tail = part[len(part.rstrip()):]
+                lead = part[: len(part) - len(part.lstrip())]
+                tail = part[len(part.rstrip()) :]
                 body = part.strip()
                 if r.limited:
                     shown = r.secret() if contains_secret(body) else r.hidden("text", body, "テキスト")
                 else:
                     shown = r.free_text(body)
                 return lead + shown + tail
+
             self.out.append(self.keep_markers(data, replace))
 
     def handle_comment(self, data):

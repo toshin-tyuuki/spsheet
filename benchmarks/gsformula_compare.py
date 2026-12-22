@@ -12,12 +12,11 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 from spsheet_get import formula
-
 
 VALID = {
     "=SUM(Table1[点数])": "structured_reference",
@@ -41,8 +40,15 @@ VALID = {
 }
 EXTRA_VALID = {"=A2.[file name]": "cell_chip_attribute"}
 INVALID = (
-    "=SUM(A1+)", '=IF(A1,"unfinished)', "=SUM(A1:B2", "=A1+*B1",
-    "=A1 B2", "=1.2.3", "=External[Book]A1", "=A1+", "=",
+    "=SUM(A1+)",
+    '=IF(A1,"unfinished)',
+    "=SUM(A1:B2",
+    "=A1+*B1",
+    "=A1 B2",
+    "=1.2.3",
+    "=External[Book]A1",
+    "=A1+",
+    "=",
 )
 NORMALIZATION = {
     "=SUM(B2:C$3)": "=SUM(R[0]C[-1]:R3C[0])",
@@ -69,8 +75,14 @@ def parse_upstream_corpus(folder: Path) -> list[dict[str, object]]:
         for title, case in zip(sections[1::2], sections[2::2], strict=True):
             source, expected_tree = re.split(r"(?m)^-{5,}\s*$", case, maxsplit=1)
             invalid = ":error" in title or "(ERROR" in expected_tree or "(MISSING" in expected_tree
-            cases.append({"file": path.name, "name": title.strip().splitlines()[0],
-                          "source": source.strip(), "expected_valid": not invalid})
+            cases.append(
+                {
+                    "file": path.name,
+                    "name": title.strip().splitlines()[0],
+                    "source": source.strip(),
+                    "expected_valid": not invalid,
+                }
+            )
     if not cases:
         raise ValueError(f"No corpus cases found in {folder}")
     return cases
@@ -87,8 +99,10 @@ def main() -> int:
         common.append({"name": label, "source": source, "expected_valid": True})
     common.extend({"name": "invalid", "source": text, "expected_valid": False} for text in INVALID)
     common_results = [{**case, "actual_valid": accepted(case["source"])} for case in common]
-    extra_results = [{"name": name, "source": source, "expected_valid": True,
-                      "actual_valid": accepted(source)} for source, name in EXTRA_VALID.items()]
+    extra_results = [
+        {"name": name, "source": source, "expected_valid": True, "actual_valid": accepted(source)}
+        for source, name in EXTRA_VALID.items()
+    ]
 
     normalizations = {}
     for source, expected in NORMALIZATION.items():
@@ -111,21 +125,29 @@ def main() -> int:
 
     report = {
         "parser_module": formula.__file__,
-        "common_cases": {"count": len(common_results),
-                         "expected_valid": len(VALID), "expected_invalid": len(INVALID),
-                         "mismatches": [case for case in common_results
-                                        if case["expected_valid"] != case["actual_valid"]]},
-        "additional_cases": {"count": len(extra_results), "cases": extra_results,
-                             "mismatches": [case for case in extra_results
-                                            if case["expected_valid"] != case["actual_valid"]]},
-        "normalization": {"count": len(normalizations), "cases": normalizations,
-                          "mismatches": [source for source, item in normalizations.items() if not item["matches"]]},
-        "upstream_corpus": None if corpus_results is None else {
+        "common_cases": {
+            "count": len(common_results),
+            "expected_valid": len(VALID),
+            "expected_invalid": len(INVALID),
+            "mismatches": [case for case in common_results if case["expected_valid"] != case["actual_valid"]],
+        },
+        "additional_cases": {
+            "count": len(extra_results),
+            "cases": extra_results,
+            "mismatches": [case for case in extra_results if case["expected_valid"] != case["actual_valid"]],
+        },
+        "normalization": {
+            "count": len(normalizations),
+            "cases": normalizations,
+            "mismatches": [source for source, item in normalizations.items() if not item["matches"]],
+        },
+        "upstream_corpus": None
+        if corpus_results is None
+        else {
             "count": len(corpus_results),
             "expected_valid": sum(bool(case["expected_valid"]) for case in corpus_results),
             "expected_invalid": sum(not bool(case["expected_valid"]) for case in corpus_results),
-            "mismatches": [case for case in corpus_results
-                           if case["expected_valid"] != case["actual_valid"]],
+            "mismatches": [case for case in corpus_results if case["expected_valid"] != case["actual_valid"]],
         },
     }
     print(json.dumps(report, ensure_ascii=False, indent=2))

@@ -1,11 +1,12 @@
 """Sheet coordinates, selection state, user range parsing and per-export pseudonyms. No GUI or network."""
+
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-import re
 
 from spsheet_core import MAX_COLUMN, cell, column_number, parse_cell, quote_sheet, unquote_sheet
 
@@ -30,8 +31,7 @@ class CellRange:
 
     def contains(self, key) -> bool:
         sheet, row, col = key
-        return (self.sheet == sheet and self.first_row <= row <= self.last_row
-                and self.first_col <= col <= self.last_col)
+        return self.sheet == sheet and self.first_row <= row <= self.last_row and self.first_col <= col <= self.last_col
 
     def same_target_sheet(self, other: CellRange) -> bool:
         if self.sheet_id is not None or other.sheet_id is not None:
@@ -39,9 +39,13 @@ class CellRange:
         return self.sheet == other.sheet
 
     def encloses(self, other: CellRange) -> bool:
-        return (self.same_target_sheet(other)
-                and self.first_row <= other.first_row and self.last_row >= other.last_row
-                and self.first_col <= other.first_col and self.last_col >= other.last_col)
+        return (
+            self.same_target_sheet(other)
+            and self.first_row <= other.first_row
+            and self.last_row >= other.last_row
+            and self.first_col <= other.first_col
+            and self.last_col >= other.last_col
+        )
 
     @property
     def size(self) -> int:
@@ -84,17 +88,21 @@ def ranges_union_size(areas: Sequence[CellRange]) -> int:
         for r0, r1 in zip(rows, rows[1:]):
             height = r1 - r0
             for c0, c1 in zip(cols, cols[1:]):
-                if any(area.first_row <= r0 <= area.last_row and area.first_col <= c0 <= area.last_col
-                       for area in rects):
+                if any(
+                    area.first_row <= r0 <= area.last_row and area.first_col <= c0 <= area.last_col for area in rects
+                ):
                     total += height * (c1 - c0)
     return total
 
 
 def proposal_keys(areas: tuple[CellRange, ...]) -> set[tuple[str, int, int]]:
     """Union of AI suggestions (at most 12 × 200 positions); not for human ranges."""
-    return {(area.sheet, row, col) for area in areas
-            for row in range(area.first_row, area.last_row + 1)
-            for col in range(area.first_col, area.last_col + 1)}
+    return {
+        (area.sheet, row, col)
+        for area in areas
+        for row in range(area.first_row, area.last_row + 1)
+        for col in range(area.first_col, area.last_col + 1)
+    }
 
 
 def proposal_group_targets(groups) -> dict[tuple[str, int, int], str]:
@@ -215,8 +223,7 @@ def _split_user_range_tokens(text: str) -> list[str]:
     return [part for part in (piece.strip() for piece in split_quoted_ranges(text, ",、，")) if part]
 
 
-def _parse_one_user_range(token: str, current_sheet: str,
-                          sheet_bounds: dict[str, tuple[int, int]]) -> CellRange:
+def _parse_one_user_range(token: str, current_sheet: str, sheet_bounds: dict[str, tuple[int, int]]) -> CellRange:
     """Parse one human-typed A1 selector (cell, rect, columns, rows, open-ended, optional sheet)."""
     raw = token.strip()
     if not raw:
@@ -273,14 +280,11 @@ def _parse_one_user_range(token: str, current_sheet: str,
     if max(first_col, last_col) > MAX_COLUMN:
         raise ValueError("列番号がGoogle Sheetsの上限を超えています")
     if last_row > max_rows or last_col > max_cols:
-        raise ValueError(
-            f"指定範囲がシート「{sheet}」の大きさ（{max_rows}行 × {max_cols}列）を超えています"
-        )
+        raise ValueError(f"指定範囲がシート「{sheet}」の大きさ（{max_rows}行 × {max_cols}列）を超えています")
     return CellRange(sheet, first_row, first_col, last_row, last_col)
 
 
-def parse_user_ranges(text: str, current_sheet: str,
-                      sheet_bounds: dict[str, tuple[int, int]]) -> list[CellRange]:
+def parse_user_ranges(text: str, current_sheet: str, sheet_bounds: dict[str, tuple[int, int]]) -> list[CellRange]:
     """Parse one or more comma-separated human-typed A1 selectors."""
     tokens = _split_user_range_tokens(text)
     if not tokens:
@@ -288,12 +292,16 @@ def parse_user_ranges(text: str, current_sheet: str,
     return [_parse_one_user_range(tok, current_sheet, sheet_bounds) for tok in tokens]
 
 
-def approved_payload(spreadsheet_id: str, selected: Sequence[Candidate], *,
-                     sheet_ids: dict[str, int] | None = None,
-                     observed_from: str | None = None,
-                     observed_to: str | None = None,
-                     masked_info: dict[tuple[str, int, int], tuple[str, str]] | None = None,
-                     sheet_labels: dict[str, str] | None = None) -> dict:
+def approved_payload(
+    spreadsheet_id: str,
+    selected: Sequence[Candidate],
+    *,
+    sheet_ids: dict[str, int] | None = None,
+    observed_from: str | None = None,
+    observed_to: str | None = None,
+    masked_info: dict[tuple[str, int, int], tuple[str, str]] | None = None,
+    sheet_labels: dict[str, str] | None = None,
+) -> dict:
     has_v2_meta = any(item is not None for item in (sheet_ids, observed_from, observed_to, masked_info, sheet_labels))
     cells = []
     any_masked = False
@@ -416,10 +424,15 @@ class SelectionStore:
             before = self._cell_state(key)
             if want_selected or want_mask:
                 cand = self._cells.get(key)
-                if (cand is None and want_sig is not None and want_sig.value_type == "blank"
-                        and want_sig.source == "blank" and want_sig.selectable
-                        and self.is_loaded(*key)
-                        and want_sig == Candidate(key[0], cell(*key[1:]), "blank", "blank", None, "")):
+                if (
+                    cand is None
+                    and want_sig is not None
+                    and want_sig.value_type == "blank"
+                    and want_sig.source == "blank"
+                    and want_sig.selectable
+                    and self.is_loaded(*key)
+                    and want_sig == Candidate(key[0], cell(*key[1:]), "blank", "blank", None, "")
+                ):
                     cand = want_sig
                     self._cells[key] = cand
                 if cand is None or not cand.selectable or cand != want_sig:
@@ -486,9 +499,15 @@ class SelectionStore:
                 boxes.append(clipped)
         if self._plan_cursor is not None:
             key, cursor, pending, exhausted = self._plan_cursor
-            if pending is not None and pending.sheet == requested.sheet and not (
-                pending.last_row < requested.first_row or requested.last_row < pending.first_row
-                or pending.last_col < requested.first_col or requested.last_col < pending.first_col
+            if (
+                pending is not None
+                and pending.sheet == requested.sheet
+                and not (
+                    pending.last_row < requested.first_row
+                    or requested.last_row < pending.first_row
+                    or pending.last_col < requested.first_col
+                    or requested.last_col < pending.first_col
+                )
             ):
                 # An overlapping read need not have covered the first pending tile.
                 if pending != requested:
@@ -500,16 +519,25 @@ class SelectionStore:
         r1, c1 = min(window.last_row, rows), min(window.last_col, cols)
         if not (1 <= window.first_row <= r1 and 1 <= window.first_col <= c1):
             return None
-        return ((window.first_row - 1) // TILE_ROWS, (r1 - 1) // TILE_ROWS,
-                (window.first_col - 1) // TILE_COLS, (c1 - 1) // TILE_COLS, r1, c1)
+        return (
+            (window.first_row - 1) // TILE_ROWS,
+            (r1 - 1) // TILE_ROWS,
+            (window.first_col - 1) // TILE_COLS,
+            (c1 - 1) // TILE_COLS,
+            r1,
+            c1,
+        )
 
     def missing_tile_count(self, window: CellRange, rows: int, cols: int) -> int:
         bounds = self._tile_bounds(window, rows, cols)
         if bounds is None:
             return 0
         first_row, last_row, first_col, last_col, _, _ = bounds
-        return sum(not self._tile_fully_loaded(window.sheet, row, col, rows, cols)
-                   for row in range(first_row, last_row + 1) for col in range(first_col, last_col + 1))
+        return sum(
+            not self._tile_fully_loaded(window.sheet, row, col, rows, cols)
+            for row in range(first_row, last_row + 1)
+            for col in range(first_col, last_col + 1)
+        )
 
     def plan(self, window: CellRange, rows: int, cols: int) -> CellRange | None:
         """Return one rectangle of unread tiles, capped at one request's cell budget."""
@@ -517,8 +545,17 @@ class SelectionStore:
         if bounds is None:
             return None
         first_tile_row, last_tile_row, first_tile_col, last_tile_col, last_row, last_col = bounds
-        key = (self.spreadsheet_id, window.sheet, self.epoch, rows, cols,
-               window.first_row, window.first_col, last_row, last_col)
+        key = (
+            self.spreadsheet_id,
+            window.sheet,
+            self.epoch,
+            rows,
+            cols,
+            window.first_row,
+            window.first_col,
+            last_row,
+            last_col,
+        )
         state = self._plan_cursor
         if state is None or state[0] != key:
             state = key, 0, None, False
@@ -546,9 +583,12 @@ class SelectionStore:
         end_col = tile_col
         while end_col < last_tile_col:
             next_col = end_col + 1
-            if (self._tile_fully_loaded(window.sheet, tile_row, next_col, rows, cols)
-                    or (min((next_col + 1) * TILE_COLS, cols) - first_col + 1)
-                    * (min((tile_row + 1) * TILE_ROWS, rows) - first_row + 1) > MAX_FETCH_CELLS):
+            if (
+                self._tile_fully_loaded(window.sheet, tile_row, next_col, rows, cols)
+                or (min((next_col + 1) * TILE_COLS, cols) - first_col + 1)
+                * (min((tile_row + 1) * TILE_ROWS, rows) - first_row + 1)
+                > MAX_FETCH_CELLS
+            ):
                 break
             end_col += 1
         end_row = tile_row
@@ -556,9 +596,9 @@ class SelectionStore:
             next_row = end_row + 1
             next_last_row = min((next_row + 1) * TILE_ROWS, rows)
             next_last_col = min((end_col + 1) * TILE_COLS, cols)
-            if ((next_last_row - first_row + 1) * (next_last_col - first_col + 1) > MAX_FETCH_CELLS
-                    or any(self._tile_fully_loaded(window.sheet, next_row, c, rows, cols)
-                           for c in range(tile_col, end_col + 1))):
+            if (next_last_row - first_row + 1) * (next_last_col - first_col + 1) > MAX_FETCH_CELLS or any(
+                self._tile_fully_loaded(window.sheet, next_row, c, rows, cols) for c in range(tile_col, end_col + 1)
+            ):
                 break
             end_row = next_row
 
@@ -582,7 +622,8 @@ class SelectionStore:
         self.observed_to = now
         selected_inside = [k for k in self._selected if requested.contains(k)]
         selected_blanks = {
-            k: self._selected[k] for k in selected_inside
+            k: self._selected[k]
+            for k in selected_inside
             if self._selected[k].value_type == "blank" and self._selected[k].source == "blank"
         }
         if requested.size < len(self._cells):
@@ -595,7 +636,8 @@ class SelectionStore:
             ]
         else:
             inside = [
-                key for key in self._cells
+                key
+                for key in self._cells
                 if key[0] == requested.sheet
                 and requested.first_row <= key[1] <= requested.last_row
                 and requested.first_col <= key[2] <= requested.last_col
@@ -605,7 +647,11 @@ class SelectionStore:
             del self._cells[key]
         loaded_keys = []
         for candidate in candidates:
-            if candidate.value_type == "blank" and not candidate.display_value and candidate.source in ("blank", "empty"):
+            if (
+                candidate.value_type == "blank"
+                and not candidate.display_value
+                and candidate.source in ("blank", "empty")
+            ):
                 continue
             k = self.key(candidate)
             self._cells[k] = candidate
@@ -646,7 +692,8 @@ class SelectionStore:
             return keys
         return sorted(
             (
-                key for key, cand in self._cells.items()
+                key
+                for key, cand in self._cells.items()
                 if key[0] == sheet
                 and area.first_row <= key[1] <= area.last_row
                 and area.first_col <= key[2] <= area.last_col
@@ -729,7 +776,11 @@ class SelectionStore:
                 if key in self._masked:
                     self._touch(key)
                     self._masked.pop(key, None)
-            elif key in self._cells and self._cells[key].selectable and self._cells[key].value_type in ("number", "string"):
+            elif (
+                key in self._cells
+                and self._cells[key].selectable
+                and self._cells[key].value_type in ("number", "string")
+            ):
                 if self.group_for(key) != name or (not proposed and self.is_proposed_mask(key)):
                     self._touch(key)
                     self._masked[key] = _Mask(name, proposed)
@@ -741,8 +792,11 @@ class SelectionStore:
         for key, name in groups.items():
             if name and key in self._selected:
                 kinds.setdefault(name, set()).add(self._selected[key].value_type)
-        return [f"「{name}」には数値と文字列が混在します．同じ表示でも型が違うと別の仮名になります．"
-                for name, types in kinds.items() if len(types) > 1]
+        return [
+            f"「{name}」には数値と文字列が混在します．同じ表示でも型が違うと別の仮名になります．"
+            for name, types in kinds.items()
+            if len(types) > 1
+        ]
 
     def clear(self) -> None:
         for k in list(self._selected):
@@ -775,7 +829,11 @@ class SelectionStore:
         cells = self._selected if areas is None else self._cells
         keys = []
         for key, item in cells.items():
-            if not item.selectable or item.value_type not in ("string", "number") or (sheet is not None and key[0] != sheet):
+            if (
+                not item.selectable
+                or item.value_type not in ("string", "number")
+                or (sheet is not None and key[0] != sheet)
+            ):
                 continue
             if areas is not None and not any(area.contains(key) for area in areas):
                 continue
@@ -787,6 +845,7 @@ class SelectionStore:
         if not query:
             return {}
         from .cell_search import match_candidates
+
         return match_candidates(self.search_snapshot(sheet=sheet, areas=areas), query, mode)
 
     def aliases(self) -> dict:
@@ -796,7 +855,8 @@ class SelectionStore:
         if self.pseudonyms is not None:
             return {
                 key: f"〈{self.pseudonyms.cell_value(self._masked[key].group, self._selected[key].value_type, self._selected[key].value)}〉"
-                for key in self._masked if key in self._selected
+                for key in self._masked
+                if key in self._selected
             }
         aliases, pseudonyms = {}, {}
         reserved = {item.value for item in self._selected.values() if item.value_type == "string"}
@@ -817,8 +877,12 @@ class SelectionStore:
         if not self._masked:
             return self.selected_originals()
         aliases = self.aliases()
-        return [replace(self._selected[key], value_type="string", value=aliases[key], display_value=aliases[key])
-                if key in aliases else self._selected[key] for key in self._ordered(self._selected)]
+        return [
+            replace(self._selected[key], value_type="string", value=aliases[key], display_value=aliases[key])
+            if key in aliases
+            else self._selected[key]
+            for key in self._ordered(self._selected)
+        ]
 
     def selected_keys_in(self, area: CellRange) -> list[tuple[str, int, int]]:
         """Return currently selected keys inside `area` in row-major order."""

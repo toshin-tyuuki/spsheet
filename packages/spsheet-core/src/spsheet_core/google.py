@@ -1,14 +1,15 @@
 """Google clients for approved requests and human-only direct commands."""
-import os
+
 import json
-from pathlib import Path
+import os
 import random
 import time
+from pathlib import Path
 
 import gspread
 from google.auth.transport.requests import AuthorizedSession, Request
 from gspread.exceptions import APIError
-from gspread.http_client import HTTPClient, SPREADSHEET_BATCH_UPDATE_URL
+from gspread.http_client import SPREADSHEET_BATCH_UPDATE_URL, HTTPClient
 
 READONLY = "https://www.googleapis.com/auth/spreadsheets.readonly"
 EDIT = "https://www.googleapis.com/auth/spreadsheets"
@@ -18,15 +19,35 @@ RETRIES = 5
 MAX_WAIT = 64
 # 503, 504 and timeouts are left to the caller: a range too large to finish is split instead.
 TRANSIENT = {429, 500, 502}
-NO_RESPONSE = frozenset({
-    "updateBorders", "deleteSheet", "updateSheetProperties", "appendDimension", "insertDimension",
-    "deleteDimension", "moveDimension", "sortRange", "appendCells", "updateCells",
-    "repeatCell", "addConditionalFormatRule", "setDataValidation", "updateNamedRange",
-    "deleteNamedRange", "updateChartSpec", "deleteEmbeddedObject",
-    "updateSpreadsheetProperties",
-    "updateDimensionProperties", "autoResizeDimensions", "mergeCells", "unmergeCells",
-    "updateBanding", "deleteBanding", "updateDimensionGroup",
-})
+NO_RESPONSE = frozenset(
+    {
+        "updateBorders",
+        "deleteSheet",
+        "updateSheetProperties",
+        "appendDimension",
+        "insertDimension",
+        "deleteDimension",
+        "moveDimension",
+        "sortRange",
+        "appendCells",
+        "updateCells",
+        "repeatCell",
+        "addConditionalFormatRule",
+        "setDataValidation",
+        "updateNamedRange",
+        "deleteNamedRange",
+        "updateChartSpec",
+        "deleteEmbeddedObject",
+        "updateSpreadsheetProperties",
+        "updateDimensionProperties",
+        "autoResizeDimensions",
+        "mergeCells",
+        "unmergeCells",
+        "updateBanding",
+        "deleteBanding",
+        "updateDimensionGroup",
+    }
+)
 
 
 def sheet_id(props):
@@ -55,8 +76,7 @@ def is_grid_timeout(exc):
             continue
         seen.add(id(item))
         if isinstance(item, TimeoutError) or any(
-            cls.__name__ in {"Timeout", "ReadTimeout", "ConnectTimeout"}
-            for cls in type(item).__mro__
+            cls.__name__ in {"Timeout", "ReadTimeout", "ConnectTimeout"} for cls in type(item).__mro__
         ):
             return True
         pending.extend(cause for cause in (item.__cause__, item.__context__) if cause is not None)
@@ -79,8 +99,7 @@ def metadata_sheets(response, book_id):
         props = sheet.get("properties") if isinstance(sheet, dict) else None
         gid = sheet_id(props)
         title = props.get("title") if isinstance(props, dict) else None
-        if (gid is None or gid in ids or not isinstance(title, str)
-                or not title or title in titles):
+        if gid is None or gid in ids or not isinstance(title, str) or not title or title in titles:
             raise ValueError("metadata sheet identity is not unique")
         ids.add(gid)
         titles.add(title)
@@ -90,11 +109,12 @@ def metadata_sheets(response, book_id):
 
 def retry_delay(attempt, cap, *, jitter=False):
     """Seconds to wait before retry ``attempt``: 2**attempt (plus random jitter), capped."""
-    return min(2 ** attempt + (random.random() if jitter else 0), cap)
+    return min(2**attempt + (random.random() if jitter else 0), cap)
 
 
 class RetryingReader(HTTPClient):
     """Retry rate limits and transient server errors with capped exponential backoff."""
+
     sleep = staticmethod(time.sleep)
 
     def request(self, *args, **kwargs):
@@ -128,21 +148,28 @@ def batch_update_bytes(http, spreadsheet_id, body):
     """Send the reviewed UTF-8 JSON body once and accept only a complete matching ACK."""
     expected = json.loads(body)
     response = http.session.request(
-        method="post", url=SPREADSHEET_BATCH_UPDATE_URL % spreadsheet_id,
-        data=body, headers={"Content-Type": "application/json"},
-        timeout=http.timeout, allow_redirects=False,
+        method="post",
+        url=SPREADSHEET_BATCH_UPDATE_URL % spreadsheet_id,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        timeout=http.timeout,
+        allow_redirects=False,
     )
     if not 200 <= response.status_code < 300:
         raise APIError(response)
     try:
         result = response.json()
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         raise RuntimeError("送信結果を確認できません．") from None
-    if (not isinstance(result, dict) or result.get("spreadsheetId") != spreadsheet_id
-            or not isinstance(result.get("replies"), list)
-            or len(result["replies"]) != len(expected["requests"])
-            or not all(_matches_batch_reply(request, reply)
-                       for request, reply in zip(expected["requests"], result["replies"]))):
+    if (
+        not isinstance(result, dict)
+        or result.get("spreadsheetId") != spreadsheet_id
+        or not isinstance(result.get("replies"), list)
+        or len(result["replies"]) != len(expected["requests"])
+        or not all(
+            _matches_batch_reply(request, reply) for request, reply in zip(expected["requests"], result["replies"])
+        )
+    ):
         raise RuntimeError("送信結果を確認できません．")
     return result
 
@@ -158,45 +185,60 @@ def _matches_batch_reply(request, reply):
         properties = response.get("properties") if isinstance(response, dict) else None
         requested = body.get("properties")
         expected = requested.get("sheetId") if isinstance(requested, dict) else None
-        return (set(reply) == {"addSheet"} and isinstance(properties, dict)
-                and type(expected) is int and type(properties.get("sheetId")) is int
-                and properties["sheetId"] == expected)
+        return (
+            set(reply) == {"addSheet"}
+            and isinstance(properties, dict)
+            and type(expected) is int
+            and type(properties.get("sheetId")) is int
+            and properties["sheetId"] == expected
+        )
     if request_type == "duplicateSheet":
         response = reply.get("duplicateSheet")
         properties = response.get("properties") if isinstance(response, dict) else None
         requested = body
         expected_id, expected_title = requested.get("newSheetId"), requested.get("newSheetName")
-        return (set(reply) == {"duplicateSheet"} and isinstance(properties, dict)
-                and type(expected_id) is int and type(properties.get("sheetId")) is int
-                and properties["sheetId"] == expected_id
-                and isinstance(expected_title, str) and properties.get("title") == expected_title)
+        return (
+            set(reply) == {"duplicateSheet"}
+            and isinstance(properties, dict)
+            and type(expected_id) is int
+            and type(properties.get("sheetId")) is int
+            and properties["sheetId"] == expected_id
+            and isinstance(expected_title, str)
+            and properties.get("title") == expected_title
+        )
     if request_type == "addNamedRange":
         response = reply.get("addNamedRange")
         named = response.get("namedRange") if isinstance(response, dict) else None
         expected = body.get("namedRange")
         if not isinstance(expected, dict):
             return False
-        return (set(reply) == {"addNamedRange"} and isinstance(named, dict)
-                and isinstance(named.get("namedRangeId"), str) and bool(named["namedRangeId"])
-                and named.get("name") == expected.get("name"))
+        return (
+            set(reply) == {"addNamedRange"}
+            and isinstance(named, dict)
+            and isinstance(named.get("namedRangeId"), str)
+            and bool(named["namedRangeId"])
+            and named.get("name") == expected.get("name")
+        )
     if request_type == "addChart":
         response = reply.get("addChart")
         chart = response.get("chart") if isinstance(response, dict) else None
-        return (set(reply) == {"addChart"} and isinstance(chart, dict)
-                and type(chart.get("chartId")) is int)
+        return set(reply) == {"addChart"} and isinstance(chart, dict) and type(chart.get("chartId")) is int
     if request_type == "addBanding":
         # bandedRangeId is an integer in the response BandedRange (a bool is
         # not an integer here, and 0 is a valid ID). updateBanding and
         # deleteBanding reply with an empty object (see NO_RESPONSE).
         response = reply.get(request_type)
         banded = response.get("bandedRange") if isinstance(response, dict) else None
-        return (set(reply) == {"addBanding"} and isinstance(response, dict)
-                and set(response) == {"bandedRange"} and isinstance(banded, dict)
-                and type(banded.get("bandedRangeId")) is int)
+        return (
+            set(reply) == {"addBanding"}
+            and isinstance(response, dict)
+            and set(response) == {"bandedRange"}
+            and isinstance(banded, dict)
+            and type(banded.get("bandedRangeId")) is int
+        )
     if request_type in ("addDimensionGroup", "deleteDimensionGroup"):
         response = reply.get(request_type)
-        if (set(reply) != {request_type} or not isinstance(response, dict)
-                or not set(response) <= {"dimensionGroups"}):
+        if set(reply) != {request_type} or not isinstance(response, dict) or not set(response) <= {"dimensionGroups"}:
             return False
         # An omitted dimensionGroups differs from an explicit null: deleting
         # the last group may omit the now-empty repeated field, but a null
@@ -212,15 +254,20 @@ def _matches_batch_reply(request, reply):
                 return False
             span = group.get("range")
             # sheetId and startIndex may be omitted at their zero defaults.
-            if (not isinstance(span, dict)
-                    or not set(span) <= {"sheetId", "dimension", "startIndex", "endIndex"}
-                    or span.get("dimension") not in ("ROWS", "COLUMNS")
-                    or type(span.get("sheetId", 0)) is not int or span.get("sheetId", 0) < 0
-                    or type(span.get("startIndex", 0)) is not int or span.get("startIndex", 0) < 0
-                    or type(span.get("endIndex")) is not int
-                    or span["endIndex"] <= span.get("startIndex", 0)
-                    or type(group.get("depth")) is not int or group["depth"] < 1
-                    or ("collapsed" in group and type(group["collapsed"]) is not bool)):
+            if (
+                not isinstance(span, dict)
+                or not set(span) <= {"sheetId", "dimension", "startIndex", "endIndex"}
+                or span.get("dimension") not in ("ROWS", "COLUMNS")
+                or type(span.get("sheetId", 0)) is not int
+                or span.get("sheetId", 0) < 0
+                or type(span.get("startIndex", 0)) is not int
+                or span.get("startIndex", 0) < 0
+                or type(span.get("endIndex")) is not int
+                or span["endIndex"] <= span.get("startIndex", 0)
+                or type(group.get("depth")) is not int
+                or group["depth"] < 1
+                or ("collapsed" in group and type(group["collapsed"]) is not bool)
+            ):
                 return False
             return True
 
@@ -233,8 +280,13 @@ def _matches_batch_reply(request, reply):
             return isinstance(result.get("rule"), dict) and bool(result["rule"])
         index = result.get("newIndex", 0)
         expected = body.get("index")
-        return (type(index) is int and type(expected) is int and index == expected and "oldIndex" not in result
-                and all(isinstance(result.get(k), dict) and result[k] for k in ("newRule", "oldRule")))
+        return (
+            type(index) is int
+            and type(expected) is int
+            and index == expected
+            and "oldIndex" not in result
+            and all(isinstance(result.get(k), dict) and result[k] for k in ("newRule", "oldRule"))
+        )
     if request_type == "updateEmbeddedObjectPosition":
         # Reply is {position: EmbeddedObjectPosition}, not an empty object:
         # the OverlayPosition parts named by fields must come back as asked.
@@ -242,26 +294,36 @@ def _matches_batch_reply(request, reply):
         position = response.get("position") if isinstance(response, dict) else None
         new_position = body.get("newPosition")
         overlay = new_position.get("overlayPosition") if isinstance(new_position, dict) else None
-        if (set(reply) != {request_type} or not isinstance(response, dict)
-                or set(response) != {"position"} or not isinstance(position, dict)
-                or not set(position) <= {"sheetId", "newSheet", "overlayPosition"}
-                or position.get("newSheet")
-                or ("newSheet" in position and type(position["newSheet"]) is not bool)
-                or not isinstance(overlay, dict) or not overlay):
+        if (
+            set(reply) != {request_type}
+            or not isinstance(response, dict)
+            or set(response) != {"position"}
+            or not isinstance(position, dict)
+            or not set(position) <= {"sheetId", "newSheet", "overlayPosition"}
+            or position.get("newSheet")
+            or ("newSheet" in position and type(position["newSheet"]) is not bool)
+            or not isinstance(overlay, dict)
+            or not overlay
+        ):
             return False
         reply_overlay = position.get("overlayPosition")
         fields = body.get("fields")
-        if (not isinstance(reply_overlay, dict) or not reply_overlay
-                or not set(reply_overlay) <= {"anchorCell", "offsetXPixels", "offsetYPixels",
-                                              "widthPixels", "heightPixels"}
-                or ("anchorCell" in reply_overlay
-                    and (not isinstance(reply_overlay["anchorCell"], dict)
-                         or not set(reply_overlay["anchorCell"]) <= {"sheetId", "rowIndex", "columnIndex"}
-                         or any(type(value) is not int
-                                for value in reply_overlay["anchorCell"].values())))
-                or any(type(value) is not int for key, value in reply_overlay.items()
-                       if key != "anchorCell")
-                or not isinstance(fields, str) or not fields):
+        if (
+            not isinstance(reply_overlay, dict)
+            or not reply_overlay
+            or not set(reply_overlay) <= {"anchorCell", "offsetXPixels", "offsetYPixels", "widthPixels", "heightPixels"}
+            or (
+                "anchorCell" in reply_overlay
+                and (
+                    not isinstance(reply_overlay["anchorCell"], dict)
+                    or not set(reply_overlay["anchorCell"]) <= {"sheetId", "rowIndex", "columnIndex"}
+                    or any(type(value) is not int for value in reply_overlay["anchorCell"].values())
+                )
+            )
+            or any(type(value) is not int for key, value in reply_overlay.items() if key != "anchorCell")
+            or not isinstance(fields, str)
+            or not fields
+        ):
             return False
         names = fields.split(",")
         if len(set(names)) != len(names) or set(names) != set(overlay):
@@ -271,21 +333,27 @@ def _matches_batch_reply(request, reply):
                 return False
             expected, actual = overlay[name], reply_overlay[name]
             if name == "anchorCell":
-                if not isinstance(expected, dict) or not isinstance(actual, dict) \
-                        or not set(actual) <= {"sheetId", "rowIndex", "columnIndex"}:
+                if (
+                    not isinstance(expected, dict)
+                    or not isinstance(actual, dict)
+                    or not set(actual) <= {"sheetId", "rowIndex", "columnIndex"}
+                ):
                     return False
                 # Zero-valued GridCoordinate fields may be omitted in JSON.
-                if any(type(actual.get(key, 0)) is not int or type(expected.get(key, 0)) is not int
-                       or actual.get(key, 0) != expected.get(key, 0)
-                       for key in ("sheetId", "rowIndex", "columnIndex")):
+                if any(
+                    type(actual.get(key, 0)) is not int
+                    or type(expected.get(key, 0)) is not int
+                    or actual.get(key, 0) != expected.get(key, 0)
+                    for key in ("sheetId", "rowIndex", "columnIndex")
+                ):
                     return False
             elif type(expected) is not int or type(actual) is not int or actual != expected:
                 return False
         anchor = overlay.get("anchorCell")
-        return ("sheetId" not in position
-                or (type(position["sheetId"]) is int
-                    and (not isinstance(anchor, dict)
-                         or position["sheetId"] == anchor.get("sheetId", 0))))
+        return "sheetId" not in position or (
+            type(position["sheetId"]) is int
+            and (not isinstance(anchor, dict) or position["sheetId"] == anchor.get("sheetId", 0))
+        )
     return request_type in NO_RESPONSE and not reply
 
 

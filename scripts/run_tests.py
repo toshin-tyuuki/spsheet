@@ -4,14 +4,15 @@ Each batch is part of one TestCase class, so class fixtures and module state sta
 inside one process. The tests and their results are those of
 ``python -m unittest discover -s tests``.
 """
+
 import argparse
-from concurrent.futures import ProcessPoolExecutor, as_completed
 import io
 import os
-from pathlib import Path
 import sys
 import time
 import unittest
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BATCH = 12
@@ -32,8 +33,7 @@ def prepare():
 
 def run(names):
     output = io.StringIO()
-    result = unittest.TextTestRunner(output, buffer=True).run(
-        unittest.defaultTestLoader.loadTestsFromNames(names))
+    result = unittest.TextTestRunner(output, buffer=True).run(unittest.defaultTestLoader.loadTestsFromNames(names))
     skipped = len(result.skipped)
     if any(not isinstance(test, unittest.TestCase) for test, _reason in result.skipped):
         skipped = len(names)  # setUpClass skipped the batch before any test was counted
@@ -52,7 +52,7 @@ def main():
     classes = {}
     for test in flatten(unittest.defaultTestLoader.discover("tests", args.pattern)):
         classes.setdefault(type(test), []).append(test.id())
-    batches = [names[i:i + BATCH] for names in classes.values() for i in range(0, len(names), BATCH)]
+    batches = [names[i : i + BATCH] for names in classes.values() for i in range(0, len(names), BATCH)]
     expected = sum(map(len, batches))
     ran = skipped = 0
     failed, durations = False, []
@@ -66,8 +66,10 @@ def main():
                 print(output)
     for name, seconds in sorted(durations, key=lambda item: -item[1])[:10]:
         print(f"{seconds:6.2f}s  {name}")
-    print(f"{ran}/{expected} tests, {skipped} skipped, {time.monotonic() - started:.1f}s: "
-          f"{'FAILED' if failed or ran != expected or not ran else 'OK'}")
+    print(
+        f"{ran}/{expected} tests, {skipped} skipped, {time.monotonic() - started:.1f}s: "
+        f"{'FAILED' if failed or ran != expected or not ran else 'OK'}"
+    )
     return 1 if failed or ran != expected or not ran else 0
 
 

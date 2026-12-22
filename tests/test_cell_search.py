@@ -47,12 +47,15 @@ class CellSearchBatchTest(unittest.TestCase):
     def test_wide_area_splits_columns_within_each_row_before_moving_down(self):
         area = CellRange("S", 4, 3, 5, 5002)
         batches = list(search_batches(area))
-        self.assertEqual(batches, [
-            CellRange("S", 4, 3, 4, 4002),
-            CellRange("S", 4, 4003, 4, 5002),
-            CellRange("S", 5, 3, 5, 4002),
-            CellRange("S", 5, 4003, 5, 5002),
-        ])
+        self.assertEqual(
+            batches,
+            [
+                CellRange("S", 4, 3, 4, 4002),
+                CellRange("S", 4, 4003, 4, 5002),
+                CellRange("S", 5, 3, 5, 4002),
+                CellRange("S", 5, 4003, 5, 5002),
+            ],
+        )
         self.assertTrue(all(batch.size <= MAX_FETCH_CELLS for batch in batches))
         self.assertEqual(sum(batch.size for batch in batches), area.size)
         ordered = [
@@ -94,8 +97,7 @@ class CellSearchMatchTest(unittest.TestCase):
         self.assertIs(partial[("S", 2, 1)], candidates[2])
         self.assertIs(partial[("S", 2, 2)], candidates[3])
         self.assertEqual(list(match_candidates(candidates, "N0123456", "完全一致")), [("S", 2, 1)])
-        self.assertEqual(list(match_candidates(candidates, "^N[0-9]{7}$", "正規表現")),
-                         [("S", 2, 1)])
+        self.assertEqual(list(match_candidates(candidates, "^N[0-9]{7}$", "正規表現")), [("S", 2, 1)])
         self.assertEqual(list(match_candidates(candidates, "12.5", "完全一致")), [("S", 1, 2)])
         self.assertEqual(list(match_candidates(candidates, "2.5", "部分一致")), [("S", 1, 2)])
         self.assertEqual(match_candidates(candidates, "", "部分一致"), {})
@@ -105,16 +107,18 @@ class CellSearchMatchTest(unittest.TestCase):
     def test_matches_are_collected_across_chunks_including_the_tail(self):
         area = CellRange("S", 1, 1, 3, 2000)
         batches = list(search_batches(area))
-        self.assertEqual(batches, [
-            CellRange("S", 1, 1, 2, 2000),
-            CellRange("S", 3, 1, 3, 2000),
-        ])
+        self.assertEqual(
+            batches,
+            [
+                CellRange("S", 1, 1, 2, 2000),
+                CellRange("S", 3, 1, 3, 2000),
+            ],
+        )
         self.assertLess(batches[-1].size, MAX_FETCH_CELLS)
         special = {(1, 1): "一致", (2, 2000): "部分一致", (3, 2000): "一致"}
         chunks = [
             [
-                candidate(batch.sheet, row, col,
-                          special.get((row, col), f"値{row}-{col}"))
+                candidate(batch.sheet, row, col, special.get((row, col), f"値{row}-{col}"))
                 for row in range(batch.first_row, batch.last_row + 1)
                 for col in range(batch.first_col, batch.last_col + 1)
             ]
@@ -138,16 +142,22 @@ class SelectionStoreSearchSnapshotTest(unittest.TestCase):
     def make_store(self):
         store = SelectionStore()
         store.reset("book", ["評価", "名簿"])
-        store.update(CellRange("名簿", 1, 1, 2, 2), [
-            candidate("名簿", 1, 1, "一致"),
-            candidate("名簿", 1, 2, "対象外"),
-            candidate("名簿", 2, 1, 10, "number"),
-            candidate("名簿", 2, 2, "部分一致"),
-        ])
-        store.update(CellRange("評価", 1, 1, 1, 2), [
-            candidate("評価", 1, 1, "一致"),
-            Candidate("評価", "B1", "blank", "blank", None, ""),
-        ])
+        store.update(
+            CellRange("名簿", 1, 1, 2, 2),
+            [
+                candidate("名簿", 1, 1, "一致"),
+                candidate("名簿", 1, 2, "対象外"),
+                candidate("名簿", 2, 1, 10, "number"),
+                candidate("名簿", 2, 2, "部分一致"),
+            ],
+        )
+        store.update(
+            CellRange("評価", 1, 1, 1, 2),
+            [
+                candidate("評価", 1, 1, "一致"),
+                Candidate("評価", "B1", "blank", "blank", None, ""),
+            ],
+        )
         store.set_selected([("評価", 1, 1), ("名簿", 2, 2), ("名簿", 1, 1), ("名簿", 2, 1)], True)
         return store
 
@@ -155,23 +165,29 @@ class SelectionStoreSearchSnapshotTest(unittest.TestCase):
         store = self.make_store()
         snapshot = store.search_snapshot()
         self.assertIsInstance(snapshot, tuple)
-        self.assertEqual([(item.sheet, item.cell, item.value) for item in snapshot], [
-            ("評価", "A1", "一致"),
-            ("名簿", "A1", "一致"),
-            ("名簿", "A2", 10),
-            ("名簿", "B2", "部分一致"),
-        ])
-        self.assertEqual(list(store.search_matches("一致", "完全一致")),
-                         [("評価", 1, 1), ("名簿", 1, 1)])
-        self.assertEqual(list(store.search_matches("一致", "部分一致")),
-                         [("評価", 1, 1), ("名簿", 1, 1), ("名簿", 2, 2)])
-        self.assertEqual(list(store.search_matches("^一致$", "正規表現")),
-                         [("評価", 1, 1), ("名簿", 1, 1)])
-        self.assertEqual([(item.sheet, item.cell) for item in store.search_snapshot(sheet="名簿")],
-                         [("名簿", "A1"), ("名簿", "A2"), ("名簿", "B2")])
+        self.assertEqual(
+            [(item.sheet, item.cell, item.value) for item in snapshot],
+            [
+                ("評価", "A1", "一致"),
+                ("名簿", "A1", "一致"),
+                ("名簿", "A2", 10),
+                ("名簿", "B2", "部分一致"),
+            ],
+        )
+        self.assertEqual(list(store.search_matches("一致", "完全一致")), [("評価", 1, 1), ("名簿", 1, 1)])
+        self.assertEqual(
+            list(store.search_matches("一致", "部分一致")), [("評価", 1, 1), ("名簿", 1, 1), ("名簿", 2, 2)]
+        )
+        self.assertEqual(list(store.search_matches("^一致$", "正規表現")), [("評価", 1, 1), ("名簿", 1, 1)])
+        self.assertEqual(
+            [(item.sheet, item.cell) for item in store.search_snapshot(sheet="名簿")],
+            [("名簿", "A1"), ("名簿", "A2"), ("名簿", "B2")],
+        )
         loaded = store.search_snapshot(areas=[CellRange("名簿", 1, 1, 2, 2)])
-        self.assertEqual([(item.sheet, item.cell) for item in loaded],
-                         [("名簿", "A1"), ("名簿", "B1"), ("名簿", "A2"), ("名簿", "B2")])
+        self.assertEqual(
+            [(item.sheet, item.cell) for item in loaded],
+            [("名簿", "A1"), ("名簿", "B1"), ("名簿", "A2"), ("名簿", "B2")],
+        )
 
     def test_snapshot_matching_is_unchanged_after_store_updates(self):
         store = self.make_store()
@@ -179,19 +195,25 @@ class SelectionStoreSearchSnapshotTest(unittest.TestCase):
         before = [(key, item.value) for key, item in match_candidates(snapshot, "一致", "完全一致").items()]
         self.assertEqual(before, [(("評価", 1, 1), "一致"), (("名簿", 1, 1), "一致")])
         store.update(CellRange("評価", 1, 1, 1, 1), [candidate("評価", 1, 1, "変更後")])
-        store.update(CellRange("名簿", 1, 1, 2, 2), [
-            candidate("名簿", 1, 1, "変更後"),
-            candidate("名簿", 1, 2, "一致"),
-            candidate("名簿", 2, 1, 10, "number"),
-            candidate("名簿", 2, 2, "変更後"),
-        ])
+        store.update(
+            CellRange("名簿", 1, 1, 2, 2),
+            [
+                candidate("名簿", 1, 1, "変更後"),
+                candidate("名簿", 1, 2, "一致"),
+                candidate("名簿", 2, 1, 10, "number"),
+                candidate("名簿", 2, 2, "変更後"),
+            ],
+        )
         store.reset("book", ["評価", "名簿"])
-        self.assertEqual([(item.sheet, item.cell, item.value) for item in snapshot], [
-            ("評価", "A1", "一致"),
-            ("名簿", "A1", "一致"),
-            ("名簿", "A2", 10),
-            ("名簿", "B2", "部分一致"),
-        ])
+        self.assertEqual(
+            [(item.sheet, item.cell, item.value) for item in snapshot],
+            [
+                ("評価", "A1", "一致"),
+                ("名簿", "A1", "一致"),
+                ("名簿", "A2", 10),
+                ("名簿", "B2", "部分一致"),
+            ],
+        )
         after = [(key, item.value) for key, item in match_candidates(snapshot, "一致", "完全一致").items()]
         self.assertEqual(after, before)
         self.assertIsNone(store.get("評価", 1, 1))

@@ -1,21 +1,30 @@
 """Local analysis projects. The caller selects a project for each invocation."""
+
 import argparse
-from contextlib import suppress
-from datetime import date, datetime
 import ntpath
 import os
-from pathlib import Path
 import re
 import secrets
+from contextlib import suppress
+from datetime import date, datetime
+from pathlib import Path
 
 FOLDERS = ("notes", "data", "reviewed", "changes")
 PROJECT_ID_FILE = ".spsheet-project-id"
 
 
 def component(name):
-    if (not isinstance(name, str) or not re.fullmatch(r"[\w .・（）()「」【】、。-]+", name) or name != name.strip()
-            or name.startswith((".", "-")) or name.endswith(".") or ntpath.isreserved(name)):
-        raise ValueError("名前には文字・数字・空白と . - _ ・（）()「」【】、。 が使えます．先頭の . と -，末尾の .，前後の空白，予約名は使えません．")
+    if (
+        not isinstance(name, str)
+        or not re.fullmatch(r"[\w .・（）()「」【】、。-]+", name)
+        or name != name.strip()
+        or name.startswith((".", "-"))
+        or name.endswith(".")
+        or ntpath.isreserved(name)
+    ):
+        raise ValueError(
+            "名前には文字・数字・空白と . - _ ・（）()「」【】、。 が使えます．先頭の . と -，末尾の .，前後の空白，予約名は使えません．"
+        )
     return name
 
 
@@ -56,9 +65,10 @@ def project(name, *, create=False):
 
 最終調査日　未調査
 """)
-    if not direct(root / "PROJECT.md").is_file() or not all(
-            direct(root / folder).is_dir() for folder in FOLDERS):
-        raise ValueError("案件名とフォルダ構成を確認してください．新規作成には spsheet-read project init 案件名 を使います．")
+    if not direct(root / "PROJECT.md").is_file() or not all(direct(root / folder).is_dir() for folder in FOLDERS):
+        raise ValueError(
+            "案件名とフォルダ構成を確認してください．新規作成には spsheet-read project init 案件名 を使います．"
+        )
     return root
 
 
@@ -127,7 +137,7 @@ def proposal_project(path):
         root = project(folder.parent.name)
         if folder.samefile(root / "changes"):
             return root.name
-    except (ValueError, OSError):
+    except ValueError, OSError:
         pass  # A standalone proposal can still be reviewed without a project label.
     return None
 
@@ -139,8 +149,13 @@ def add_project_option(parser, *, required=False):
         except (ValueError, OSError) as exc:
             raise argparse.ArgumentTypeError(str(exc)) from exc
 
-    parser.add_argument("--project", type=existing, metavar="NAME", required=required,
-                        help="案件名．指定時は，ファイル名を取る引数にフォルダを含めず，.json で終わる名前だけを指定します")
+    parser.add_argument(
+        "--project",
+        type=existing,
+        metavar="NAME",
+        required=required,
+        help="案件名．指定時は，ファイル名を取る引数にフォルダを含めず，.json で終わる名前だけを指定します",
+    )
 
 
 def json_path(root, folder, name):
@@ -230,7 +245,7 @@ def list_projects():
         for entry in sorted(parent.iterdir()):
             try:
                 root = project(entry.name)
-            except (ValueError, OSError):
+            except ValueError, OSError:
                 continue
             try:
                 last = last_investigation(root / "PROJECT.md")
@@ -244,7 +259,9 @@ def timestamp():
 
 
 def run(argv, prog):
-    parser = argparse.ArgumentParser(prog=prog, description="案件を一覧表示したり，新しい案件やメモを作成したりします．")
+    parser = argparse.ArgumentParser(
+        prog=prog, description="案件を一覧表示したり，新しい案件やメモを作成したりします．"
+    )
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("list", help="案件名と最終調査日を表示")
     for command, help_text in [("init", "案件を新規作成"), ("note", "調査メモを新規作成")]:
@@ -263,7 +280,9 @@ def run(argv, prog):
         if args.action == "note":
             path = root / "notes" / f"{timestamp()}.md"
             with path.open("x", encoding="utf-8") as out:
-                out.write(f"# {args.name}　{datetime.now():%Y-%m-%d}\n\n## 調査内容\n\n## 根拠と結果\n\n## 未解決事項\n")
+                out.write(
+                    f"# {args.name}　{datetime.now():%Y-%m-%d}\n\n## 調査内容\n\n## 根拠と結果\n\n## 未解決事項\n"
+                )
     except FileExistsError:
         parser.error("同名の案件またはメモがあります．既存の内容は上書きしません．")
     except (ValueError, OSError) as exc:

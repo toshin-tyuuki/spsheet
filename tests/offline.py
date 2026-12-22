@@ -1,10 +1,11 @@
 """Create a fresh synthetic CLI workspace and a separate private home per test."""
-from contextlib import chdir, redirect_stderr, redirect_stdout
+
 import io
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 import as_person  # noqa: F401

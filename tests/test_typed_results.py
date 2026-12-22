@@ -1,10 +1,11 @@
 """Only synthetic proposals and isolated, authenticated loopback peers."""
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+
 import json
-from pathlib import Path
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
 from unittest.mock import patch
 
 from offline import OfflineProject
@@ -15,9 +16,12 @@ from spsheet_write import cli as writer
 from test_changes import ADD, plan
 from test_write import SID
 
-
-ARTIFACT = {"project": "demo", "scope": "structure",
-            "locator": "data/structure-20261215-123456-123456.json", "sha256": "e" * 64}
+ARTIFACT = {
+    "project": "demo",
+    "scope": "structure",
+    "locator": "data/structure-20261215-123456-123456.json",
+    "sha256": "e" * 64,
+}
 
 
 class TypedResults(OfflineProject):
@@ -29,17 +33,35 @@ class TypedResults(OfflineProject):
         return super().result(status, SID)
 
     def test_explicit_denials_with_and_without_blank_publication(self):
-        args = ["request", "cells", "--project", "demo", "--id", SID, "--suggest", "Tab!A1:C1",
-                "--suggest", "Tab!B1", "--result-format=json"]
+        args = [
+            "request",
+            "cells",
+            "--project",
+            "demo",
+            "--id",
+            SID,
+            "--suggest",
+            "Tab!A1:C1",
+            "--suggest",
+            "Tab!B1",
+            "--result-format=json",
+        ]
         blank = dict(sheet="Tab", cell="A1", source="blank", value_type="blank", value=None, display_value="")
         payload = dict(format_version=2, spreadsheet_id=SID, cells=[blank])
-        self.assertEqual(execution.structure.parse_reviewed_cells_document(json.dumps(payload).encode(), SID)["cells"], [blank])
+        self.assertEqual(
+            execution.structure.parse_reviewed_cells_document(json.dumps(payload).encode(), SID)["cells"], [blank]
+        )
         for bad in (dict(blank, value=0), dict(blank, source="formula"), dict(blank, display_value="private-canary")):
             with self.assertRaises(ValueError):
                 execution.structure.parse_reviewed_cells_document(json.dumps(dict(payload, cells=[bad])).encode(), SID)
         for publish in (True, False):
-            review = {"ok": publish, "denied": {("Tab", 1, 2)}, "declined": not publish,
-                      "status": "見送り", "release": (payload, None)}
+            review = {
+                "ok": publish,
+                "denied": {("Tab", 1, 2)},
+                "declined": not publish,
+                "status": "見送り",
+                "release": (payload, None),
+            }
             with self.loopback(), patch.object(execution, "_review_cells", return_value=review):
                 self.assertEqual(cli.main(args), 0 if publish else 1)
             data = self.result("artifact_released" if publish else "declined")
@@ -61,15 +83,18 @@ class TypedResults(OfflineProject):
 
     def test_feedback_bound_to_one_request(self):
         from spsheet_core import feedback
+
         message = [{"target": 0, "text": "次はD列を確認"}]
+
         def review(*args, **kwargs):
             feedback.messages.set(message)
             return None
+
         with self.loopback(), patch.object(execution, "_choose_structure_disclosure", side_effect=review):
             self.assertEqual(cli.main(self.args), 1)
             self.assertEqual(self.result("declined")["feedback"], message)
         self.assertIsNone(feedback.messages.get())
-        for invalid in (message * 2, [{"target": True, "text": "x"}], [{"target": 0, "text": "x"*501}]):
+        for invalid in (message * 2, [{"target": True, "text": "x"}], [{"target": 0, "text": "x" * 501}]):
             with self.assertRaises(ValueError):
                 outcome.Outcome("declined", feedback=invalid)
 
@@ -78,8 +103,9 @@ class TypedResults(OfflineProject):
         args = ["--project", "demo", "--id", SID, "--suggest", "Tab!A1", "--result-format=json"]
         ref = "R-" + "1" * 32
         with patch.object(execution, "_review_cells", return_value={"ok": True, "release": (payload, None)}):
-            code, text = server.dispatch(dict(schema=outcome.SCHEMA, request_ref=ref,
-                                              payload={"read": "header", "args": args}))
+            code, text = server.dispatch(
+                dict(schema=outcome.SCHEMA, request_ref=ref, payload={"read": "header", "args": args})
+            )
         self.assertEqual(code, 0, text)
         data = json.loads(text)
         self.assertEqual((data["request_ref"], data["effect"]), (ref, "published"))
@@ -92,11 +118,25 @@ class TypedResults(OfflineProject):
     def test_header_mask_suggestion_requires_review_even_when_header_is_allowed(self):
         store = self.history()
         store.update(SID, {"header": ("許可", 0)}, headers=[(0, 1, 1, 2)])
-        args = ["request", "header", "--project", "demo", "--id", SID,
-                "--suggest", "Tab!A1:B1", "--mask-group", "test", "Tab!A1", "--result-format=json"]
+        args = [
+            "request",
+            "header",
+            "--project",
+            "demo",
+            "--id",
+            SID,
+            "--suggest",
+            "Tab!A1:B1",
+            "--mask-group",
+            "test",
+            "Tab!A1",
+            "--result-format=json",
+        ]
         reviewed = {"ok": False, "declined": True, "status": "見送り"}
-        with patch.object(execution, "_review_cells", return_value=reviewed) as review, \
-                patch.object(execution.google, "reader") as reader:
+        with (
+            patch.object(execution, "_review_cells", return_value=reviewed) as review,
+            patch.object(execution.google, "reader") as reader,
+        ):
             self.assertEqual(cli.main(args), 1)
         review.assert_called_once()
         reader.assert_not_called()
@@ -127,24 +167,32 @@ else:
             execution.cell_exports.publish_bytes(args[0].output, b"{}", kwargs["before_publish"])
             store.update(SID, {"structure": ("禁止", 0)})
             return {"ok": True, "status": "saved"}
+
         store = self.history()
         decision = dict(disclosure="limited", grant=("許可", 0))
-        with patch.object(execution, "_choose_structure_disclosure", return_value=decision), \
-                patch.object(execution, "fetch_structure", side_effect=save):
+        with (
+            patch.object(execution, "_choose_structure_disclosure", return_value=decision),
+            patch.object(execution, "fetch_structure", side_effect=save),
+        ):
             self.assertEqual(cli.main(self.args), 0)
         result = self.result("artifact_released")
         self.assertEqual(result["grant_result"], "conflict")
         self.assertEqual(store.mode(SID, "structure"), "禁止")
-        self.assertEqual(store.db.execute("SELECT state FROM attempts WHERE request_ref=?",
-                                          (result["request_ref"],)).fetchone(), ("PUBLISHED",))
+        self.assertEqual(
+            store.db.execute("SELECT state FROM attempts WHERE request_ref=?", (result["request_ref"],)).fetchone(),
+            ("PUBLISHED",),
+        )
 
     def test_history_failure_never_saves_future_grant(self):
         import sqlite3
+
         decision = dict(disclosure="limited", grant=("許可", 0))
-        with patch.object(execution, "_choose_structure_disclosure", return_value=decision), \
-                patch.object(execution, "fetch_structure", return_value={"ok": True, "status": "saved"}), \
-                patch.object(access.Store, "log", side_effect=sqlite3.OperationalError), \
-                patch.object(access.Store, "compare_update") as update:
+        with (
+            patch.object(execution, "_choose_structure_disclosure", return_value=decision),
+            patch.object(execution, "fetch_structure", return_value={"ok": True, "status": "saved"}),
+            patch.object(access.Store, "log", side_effect=sqlite3.OperationalError),
+            patch.object(access.Store, "compare_update") as update,
+        ):
             self.assertEqual(cli.main(self.args), 3)
             update.assert_not_called()
         self.assertEqual(self.result("published_unrecorded")["grant_result"], "failed")
@@ -153,6 +201,7 @@ else:
         def fail(*args, **kwargs):
             execution.cell_exports.publish_bytes(args[0].output, b"{}", kwargs["before_publish"])
             raise OSError("private-canary")
+
         store = self.history()
         store.update(SID, {"structure": ("許可", 0)})
         with patch.object(execution, "fetch_structure", side_effect=fail):
@@ -163,9 +212,11 @@ else:
     def test_json_publication_attempt_with_unclear_link_result_stays_pending(self):
         store = self.history()
         store.update(SID, {"structure": ("許可", 0)})
-        with patch.object(execution.google, "reader", return_value=object()), \
-                patch.object(execution.structure, "extract", return_value=("{}", 0)), \
-                patch.object(execution.cell_exports.os, "link", side_effect=OSError("private-canary")):
+        with (
+            patch.object(execution.google, "reader", return_value=object()),
+            patch.object(execution.structure, "extract", return_value=("{}", 0)),
+            patch.object(execution.cell_exports.os, "link", side_effect=OSError("private-canary")),
+        ):
             self.assertEqual(cli.main(self.args), 3)
         data = self.result("publication_unknown")
         self.assertEqual((data["effect"], data["stage"]), ("possibly_visible", "publish"))
@@ -180,7 +231,9 @@ else:
             with self.assertRaises(ValueError):
                 outcome.Outcome("verified", release_handle=handle)
         handle = "rel-" + "a" * 32
-        self.assertEqual(outcome.Outcome("verified", release_handle=handle).project("read", ref)["release_handle"], handle)
+        self.assertEqual(
+            outcome.Outcome("verified", release_handle=handle).project("read", ref)["release_handle"], handle
+        )
 
     def test_reason_is_a_fixed_code(self):
         ref = "R-" + "d" * 32
@@ -193,13 +246,18 @@ else:
         self.assertNotIn("secret-canary", json.dumps(projected))
         with self.assertRaises(ValueError):
             outcome.Outcome("rejected", reason="free text")
-        from gspread.exceptions import APIError
-        from unittest.mock import Mock
         import sqlite3
-        for exc, code in ((APIError(Mock(status_code=403)), "google_permission"),
-                          (APIError(Mock(status_code=503)), "google_server"),
-                          (sqlite3.OperationalError(), "history_db"), (TimeoutError(), "connection"),
-                          (RuntimeError(), "internal")):
+        from unittest.mock import Mock
+
+        from gspread.exceptions import APIError
+
+        for exc, code in (
+            (APIError(Mock(status_code=403)), "google_permission"),
+            (APIError(Mock(status_code=503)), "google_server"),
+            (sqlite3.OperationalError(), "history_db"),
+            (TimeoutError(), "connection"),
+            (RuntimeError(), "internal"),
+        ):
             with self.subTest(code=code):
                 self.assertEqual(outcome.reason_for(exc), code)
 
@@ -210,9 +268,15 @@ else:
         projected = result.project("read", ref)
         self.assertEqual(projected["public_artifact_ref"], artifact)
         self.assertEqual(projected["safe_next"], "use_public_artifact_ref")
-        for locator in ("../private", "/private/file", "data/../private", r"data\file.json",
-                        "data/structure.json", "shared/structure-20261215-123456-123456.json",
-                        "sources/demo/releases/rel-" + "A" * 32):
+        for locator in (
+            "../private",
+            "/private/file",
+            "data/../private",
+            r"data\file.json",
+            "data/structure.json",
+            "shared/structure-20261215-123456-123456.json",
+            "sources/demo/releases/rel-" + "A" * 32,
+        ):
             with self.subTest(locator=locator), self.assertRaises(ValueError):
                 outcome.Outcome("artifact_released", public_artifact_ref={**artifact, "locator": locator})
         with self.assertRaises(ValueError):
@@ -221,35 +285,49 @@ else:
             outcome.Outcome("artifact_released", public_artifact_ref={**artifact, "scope": "cells"})
         with self.assertRaises(ValueError):
             outcome.Outcome("artifact_released", public_artifact_ref={**artifact, "project": "../demo"})
-        header_ref = {**artifact, "scope": "header",
-                      "locator": "shared/header-20261215-123456-123456-a1b2c3d4e5.json"}
-        self.assertEqual(outcome.Outcome("artifact_released", public_artifact_ref=header_ref).public_artifact_ref,
-                         header_ref)
+        header_ref = {**artifact, "scope": "header", "locator": "shared/header-20261215-123456-123456-a1b2c3d4e5.json"}
+        self.assertEqual(
+            outcome.Outcome("artifact_released", public_artifact_ref=header_ref).public_artifact_ref, header_ref
+        )
         with self.assertRaises(ValueError):
             outcome.Outcome("artifact_released", public_artifact_ref={**header_ref, "locator": "shared/header.json"})
         cells_ref = {**artifact, "scope": "cells", "locator": "shared/approved-cells.json"}
-        self.assertEqual(outcome.Outcome("artifact_released", public_artifact_ref=cells_ref).public_artifact_ref,
-                         cells_ref)
-        gas_ref = {**artifact, "scope": "gas",
-                   "locator": "sources/spreadsheet-" + "f" * 64 + "/releases/rel-" + "a" * 32}
+        self.assertEqual(
+            outcome.Outcome("artifact_released", public_artifact_ref=cells_ref).public_artifact_ref, cells_ref
+        )
+        gas_ref = {
+            **artifact,
+            "scope": "gas",
+            "locator": "sources/spreadsheet-" + "f" * 64 + "/releases/rel-" + "a" * 32,
+        }
         self.assertEqual(outcome.Outcome("verified", public_artifact_ref=gas_ref).public_artifact_ref, gas_ref)
 
     def test_offline(self):
         plan(ADD).save(Path("proposal.json"))
-        self.assertEqual(writer.main(["plan", "--changes", "proposal.json", "-o", "out.json",
-                                      "--result-format=json"]), 0)
+        self.assertEqual(
+            writer.main(["plan", "--changes", "proposal.json", "-o", "out.json", "--result-format=json"]), 0
+        )
         self.result("proposal_saved")
 
     def test_read_requires_target_and_project_before_dispatch(self):
         project = ["--project", "demo"]
         target = ["--id", SID]
         area = ["--suggest", "Tab!A1"]
-        cases = [("structure", [SID], "--project"), ("structure", project, "spreadsheet_id"),
-                 ("gas", target, "--project"), ("gas", project, "--standalone"),
-                 ("gas", project + target + ["--standalone"], "--standalone")]
+        cases = [
+            ("structure", [SID], "--project"),
+            ("structure", project, "spreadsheet_id"),
+            ("gas", target, "--project"),
+            ("gas", project, "--standalone"),
+            ("gas", project + target + ["--standalone"], "--standalone"),
+        ]
         for kind in ("header", "cells"):
-            cases.extend([(kind, target + area, "--project"), (kind, project + area, "--id"),
-                          (kind, project + target + ["--reason", "private-canary"], "--suggest")])
+            cases.extend(
+                [
+                    (kind, target + area, "--project"),
+                    (kind, project + area, "--id"),
+                    (kind, project + target + ["--reason", "private-canary"], "--suggest"),
+                ]
+            )
         with patch.object(receiver, "enabled") as enabled, patch.object(execution, "run") as run:
             for kind, args, flag in cases:
                 with self.subTest(kind=kind, flag=flag):
@@ -262,12 +340,11 @@ else:
             run.assert_not_called()
 
     def test_structure_format_range_hint_is_not_header_or_cells_hint(self):
-        for extra in (["--format-range", "Tab!A1:B2:C3"],
-                      ["--no-formats", "--format-range", "Tab!A1"]):
+        for extra in (["--format-range", "Tab!A1:B2:C3"], ["--no-formats", "--format-range", "Tab!A1"]):
             with self.subTest(extra=extra):
-                self.assertEqual(cli.main(
-                    ["request", "structure", SID, "--project", "demo", *extra,
-                     "--result-format=json"]), 2)
+                self.assertEqual(
+                    cli.main(["request", "structure", SID, "--project", "demo", *extra, "--result-format=json"]), 2
+                )
                 data = self.result("invalid")
                 self.assertEqual(data["safe_next"], "correct_arguments")
                 self.assertIn("--format-range", data["hint"])
@@ -280,8 +357,21 @@ else:
             ("--range-note", ["Tab!B1", "private-canary"], "--range-note"),
         ):
             with self.subTest(field=field):
-                cli.main(["request", "cells", "--project", "demo", "--id", SID,
-                          "--suggest", "Tab!A1", option, *args, "--result-format=json"])
+                cli.main(
+                    [
+                        "request",
+                        "cells",
+                        "--project",
+                        "demo",
+                        "--id",
+                        SID,
+                        "--suggest",
+                        "Tab!A1",
+                        option,
+                        *args,
+                        "--result-format=json",
+                    ]
+                )
                 result = self.result("invalid")
                 self.assertEqual(result["safe_next"], "correct_arguments")
                 self.assertIn(field, result["hint"])
@@ -304,17 +394,19 @@ else:
             (cli.main, self.args, "保存先"),
         ):
             failure = patch.object(projects, "json_path", side_effect=OSError(f"cannot access {self.folder}"))
-            with self.subTest(args=args), (failure if args is self.args else nullcontext()):
+            with self.subTest(args=args), failure if args is self.args else nullcontext():
                 self.assertEqual(main(args), 2)
                 if message:
                     self.assertIn(message, self.err.getvalue())
                 self.result("invalid")
 
     def test_no_business_send_before_authenticated_capabilities(self):
-        with patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}), \
-                patch.object(receiver, "_session", return_value=(1234, b"synthetic")), \
-                patch.object(receiver.socket, "create_connection", side_effect=TimeoutError), \
-                patch.object(receiver, "_exchange") as exchange:
+        with (
+            patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}),
+            patch.object(receiver, "_session", return_value=(1234, b"synthetic")),
+            patch.object(receiver.socket, "create_connection", side_effect=TimeoutError),
+            patch.object(receiver, "_exchange") as exchange,
+        ):
             self.assertEqual(outcome.run_json("read", lambda: receiver.submit({"read": "cells", "args": []})), 1)
             exchange.assert_not_called()
         self.assertEqual(self.result("connection_unconfirmed")["schema"], outcome.SCHEMA)
@@ -326,9 +418,11 @@ else:
 
     def test_failure_after_json_is_visible(self):
         self.history().update(SID, {"structure": ("許可", 0)})
-        with patch.object(execution.google, "reader", return_value=object()), \
-                patch.object(execution.structure, "extract", return_value=("{}", 0)), \
-                patch.object(execution.cell_exports, "save_index", side_effect=OSError("private-canary")):
+        with (
+            patch.object(execution.google, "reader", return_value=object()),
+            patch.object(execution.structure, "extract", return_value=("{}", 0)),
+            patch.object(execution.cell_exports, "save_index", side_effect=OSError("private-canary")),
+        ):
             self.assertEqual(cli.main(self.args), 3)
         self.assertEqual(len(list(Path("projects/demo/data").glob("*.json"))), 1)
         self.result("published_unrecorded")
@@ -346,10 +440,13 @@ else:
                     return peer(request)
             return dispatch(request)
 
-        with (patch.object(server, "dispatch", record),
-              patch.object(receiver, "enabled", return_value=True),
-              patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}),
-              server.listen() as (listener, key), ThreadPoolExecutor(max_workers=1) as pool):
+        with (
+            patch.object(server, "dispatch", record),
+            patch.object(receiver, "enabled", return_value=True),
+            patch.dict(receiver.os.environ, {"SPSHEET_RECEIVER": "1"}),
+            server.listen() as (listener, key),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
             listener.settimeout(3)
             task = pool.submit(lambda: [server.serve_one(listener, key) for _ in range(count)])
             yield seen
@@ -367,8 +464,7 @@ else:
 
         for result, code in ((released, 0), (rejected, 1), (staged, 1)):
             with self.subTest(status=result.status, reason=result.reason):
-                with (self.loopback() as seen,
-                      patch.object(execution, "execute", side_effect=run) as execute):
+                with self.loopback() as seen, patch.object(execution, "execute", side_effect=run) as execute:
                     self.assertEqual(cli.main(self.args), code)
                 execute.assert_called_once()
                 self.assertEqual(seen[0], {"capabilities": True})
@@ -384,9 +480,11 @@ else:
 
     def test_subset_numbers_must_match_original_on_wire(self):
         from test_changes import op
+
         proposal = plan(ADD, op("write", range="A1", values=[[1]]))
-        reply = outcome.Outcome("applied_subset", proposed_count=2, selected_count=1,
-                                unselected_count=1, applied_ops=[2])
+        reply = outcome.Outcome(
+            "applied_subset", proposed_count=2, selected_count=1, unselected_count=1, applied_ops=[2]
+        )
 
         def answer(request):
             if "capabilities" in request:
@@ -395,9 +493,14 @@ else:
             data.update(override)
             return 0, json.dumps(data)
 
-        for override in ({}, {"applied_ops": [True]}, {"applied_ops": [0]},
-                         {"proposed_count": 3, "unselected_count": 2}, {"applied_ops": None},
-                         {"denied_ops": [2]}):
+        for override in (
+            {},
+            {"applied_ops": [True]},
+            {"applied_ops": [0]},
+            {"proposed_count": 3, "unselected_count": 2},
+            {"applied_ops": None},
+            {"denied_ops": [2]},
+        ):
             with self.subTest(override=override), self.loopback(peer=answer):
                 outcome.run_json("write", lambda: writer.send(proposal))
                 if override:
@@ -407,9 +510,11 @@ else:
 
     def test_invalid_supplementary_feedback_keeps_receiver_result(self):
         from test_changes import op
+
         proposal = plan(ADD, op("write", range="A1", values=[[1]]))
-        reply = outcome.Outcome("applied_subset", proposed_count=2, selected_count=1,
-                                unselected_count=1, applied_ops=[2])
+        reply = outcome.Outcome(
+            "applied_subset", proposed_count=2, selected_count=1, unselected_count=1, applied_ops=[2]
+        )
 
         def answer(request):
             if "capabilities" in request:
@@ -418,12 +523,17 @@ else:
             data["feedback"] = override
             return 0, json.dumps(data)
 
-        for override in ([{"target": 3, "text": "対象外"}],
-                         [{"target": True, "text": "合成"}],
-                         [{"target": 0, "text": "x" * 501}],
-                         None):
-            with self.subTest(feedback=override), patch.object(access, "record_error") as error, \
-                    self.loopback(peer=answer):
+        for override in (
+            [{"target": 3, "text": "対象外"}],
+            [{"target": True, "text": "合成"}],
+            [{"target": 0, "text": "x" * 501}],
+            None,
+        ):
+            with (
+                self.subTest(feedback=override),
+                patch.object(access, "record_error") as error,
+                self.loopback(peer=answer),
+            ):
                 outcome.run_json("write", lambda: writer.send(proposal))
                 data = self.result("applied_subset")
             self.assertEqual(data["applied_ops"], [2])
@@ -439,8 +549,7 @@ else:
             code = outcome.run_json("write", invoke)
         self.assertEqual(code, 0)
         data = self.result("applied")
-        self.assertEqual((data["status"], data["effect"], data["safe_next"]),
-                         ("applied", "applied", "none"))
+        self.assertEqual((data["status"], data["effect"], data["safe_next"]), ("applied", "applied", "none"))
         error.assert_not_called()
 
     def test_unsettled_failure_in_invoke_becomes_unknown_never_applied(self):
@@ -479,8 +588,9 @@ else:
             code = outcome.run_json("write", interrupt)
         self.assertEqual(code, 3)
         data = self.result("unknown")
-        self.assertEqual((data["effect"], data["history"], data["safe_next"]),
-                         ("unknown", "unverified", "ask_human_reconcile"))
+        self.assertEqual(
+            (data["effect"], data["history"], data["safe_next"]), ("unknown", "unverified", "ask_human_reconcile")
+        )
         self.assertEqual((data["reason"], data["stage"]), ("interrupted", "execute"))
         error.assert_called_once()
         self.assertEqual(error.call_args.args[0].__class__, KeyboardInterrupt)
@@ -489,6 +599,7 @@ else:
     def test_local_typed_result_survives_invalid_supplementary_feedback(self):
         def invoke():
             from spsheet_core import feedback
+
             feedback.messages.set([{"target": True, "text": "合成"}])
             return outcome.Outcome("applied")
 
@@ -503,6 +614,7 @@ else:
 
     def test_attach_feedback_preserves_the_settled_result(self):
         from spsheet_core import feedback
+
         preset = [{"target": 0, "text": "元の補足"}]
         valid = [{"target": 0, "text": "次はD列を確認"}]
         ref = "R-" + "e" * 32
@@ -543,8 +655,10 @@ else:
         token = feedback.messages.set(valid)
         try:
             for failure in (KeyboardInterrupt(), SystemExit(2)):
-                with self.subTest(failure=type(failure).__name__), \
-                        patch.object(feedback, "validate", side_effect=failure):
+                with (
+                    self.subTest(failure=type(failure).__name__),
+                    patch.object(feedback, "validate", side_effect=failure),
+                ):
                     with self.assertRaises(type(failure)):
                         outcome.attach_feedback(settled)
         finally:
@@ -560,8 +674,7 @@ else:
             return original(result, command, ref)
 
         def invoke():
-            return outcome.Outcome(
-                "invalid", reason="read_arguments_invalid", stage="prepare", hint="固定ヒント")
+            return outcome.Outcome("invalid", reason="read_arguments_invalid", stage="prepare", hint="固定ヒント")
 
         with patch.object(outcome.Outcome, "project", counting):
             code = outcome.run_json("read", invoke)
@@ -599,8 +712,11 @@ else:
 
         for bad in ("mismatch", "unrecognized", "disconnect"):
             with self.subTest(bad=bad):
-                with (self.loopback() as seen, patch.object(receiver, "_exchange", side_effect=fault) as call,
-                      patch.object(execution, "execute", return_value=1) as execute):
+                with (
+                    self.loopback() as seen,
+                    patch.object(receiver, "_exchange", side_effect=fault) as call,
+                    patch.object(execution, "execute", return_value=1) as execute,
+                ):
                     self.assertEqual(cli.main(self.args), 3)
                 self.assertEqual(call.call_count, 2)
                 execute.assert_called_once()
@@ -624,32 +740,49 @@ else:
 
     def test_gas_publication_stopped_by_a_policy_fence_keeps_its_reason(self):
         from spsheet_get import gas
-        bundle = gas.Bundle(spreadsheet_id=None, title="standalone", folder=self.folder,
-                            disclosure="limited", label="standalone", results=[], skipped=[])
+
+        bundle = gas.Bundle(
+            spreadsheet_id=None,
+            title="standalone",
+            folder=self.folder,
+            disclosure="limited",
+            label="standalone",
+            results=[],
+            skipped=[],
+        )
 
         def revoked(*_args):
             raise execution.Rejected("許可が変更されました．", "policy_changed")
 
         gas.private_root(self.project).mkdir(parents=True, exist_ok=True)
-        with patch.object(gas, "verify_release_acl", return_value=True), \
-                self.assertRaises(gas.PublicationRejected) as stopped:
+        with (
+            patch.object(gas, "verify_release_acl", return_value=True),
+            self.assertRaises(gas.PublicationRejected) as stopped,
+        ):
             gas.publish(self.project, bundle, None, publisher=revoked)
         self.assertEqual(stopped.exception.reason, "policy_changed")
         self.assertEqual(list(Path("projects/demo/sources/standalone/releases").iterdir()), [])
 
     def test_gas_publication_uncertain_returns_publication_unknown(self):
         from spsheet_get import gas
+
         releases = Path("projects/demo/sources") / gas.STANDALONE / "releases"
         releases.mkdir(parents=True, exist_ok=True)
-        bundle = gas.Bundle(spreadsheet_id=None, title=gas.STANDALONE, folder=self.folder,
-                            disclosure="limited", label=gas.STANDALONE, results=[], skipped=[])
+        bundle = gas.Bundle(
+            spreadsheet_id=None,
+            title=gas.STANDALONE,
+            folder=self.folder,
+            disclosure="limited",
+            label=gas.STANDALONE,
+            results=[],
+            skipped=[],
+        )
 
         def uncertain(_project, _bundle, _pseudonyms, *, publisher=None):
             publisher(releases / ("rel-" + "a" * 32), "b" * 64, lambda: None)
             raise gas.PublicationUncertain("uncertain")
 
-        with patch.object(gas, "review", return_value=bundle), \
-                patch.object(gas, "publish", side_effect=uncertain):
+        with patch.object(gas, "review", return_value=bundle), patch.object(gas, "publish", side_effect=uncertain):
             code = cli.main(["request", "gas", "--project", "demo", "--standalone", "--result-format=json"])
         self.assertEqual(code, 3)
         data = self.result("publication_unknown")

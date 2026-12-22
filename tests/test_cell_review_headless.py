@@ -1,11 +1,12 @@
 """Headless acceptance for fetch priority and mask snapshots (no Tk root)."""
+
 from __future__ import annotations
 
-from pathlib import Path
 import subprocess
 import sys
-from types import SimpleNamespace
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from spsheet_get.cell_args import Suggestion
@@ -96,8 +97,7 @@ class ChunkMaskSnapshotTest(unittest.TestCase):
 
     def test_explicit_group_targets_include_every_proposed_coordinate_without_value_checks(self):
         area = CellRange("S", 2, 1, 2, 2)
-        self.assertEqual(proposal_group_targets(((area, "生徒"),)),
-                         {("S", 2, 1): "生徒", ("S", 2, 2): "生徒"})
+        self.assertEqual(proposal_group_targets(((area, "生徒"),)), {("S", 2, 1): "生徒", ("S", 2, 2): "生徒"})
 
     def test_multi_chunk_add_computes_mask_targets_once(self):
         store = SelectionStore()
@@ -107,11 +107,13 @@ class ChunkMaskSnapshotTest(unittest.TestCase):
         for row in range(1, 201):
             for col in range(1, 27):
                 if (row + col) % 2:
-                    candidates.append(Candidate("S", cell(row, col), "input", "number", row * 100 + col,
-                                                str(row * 100 + col)))
+                    candidates.append(
+                        Candidate("S", cell(row, col), "input", "number", row * 100 + col, str(row * 100 + col))
+                    )
                 else:
-                    candidates.append(Candidate("S", cell(row, col), "input", "string", f"v{row}-{col}",
-                                                f"v{row}-{col}"))
+                    candidates.append(
+                        Candidate("S", cell(row, col), "input", "string", f"v{row}-{col}", f"v{row}-{col}")
+                    )
         store.update(area, candidates)
         store.mark_loaded(area)
 
@@ -149,8 +151,9 @@ class ChunkMaskSnapshotTest(unittest.TestCase):
         store = SelectionStore()
         store.reset(SID, ["S"], epoch="e1", sheet_ids={"S": 0})
         area = CellRange("S", 1, 1, 5001, 1)
-        candidates = [Candidate("S", cell(row, 1), "input", "number", row, str(row))
-                      for row in range(1, 5001) if row != 100]
+        candidates = [
+            Candidate("S", cell(row, 1), "input", "number", row, str(row)) for row in range(1, 5001) if row != 100
+        ]
         store.update(area, candidates)
         store.mark_loaded(area)
 
@@ -176,8 +179,7 @@ class ChunkMaskSnapshotTest(unittest.TestCase):
 
         # A viewport fetch lands between chunk 1 and chunk 2, changing the still
         # unprocessed blank cell into a string.
-        store.update(CellRange("S", 5001, 1, 5001, 1),
-                     [Candidate("S", "A5001", "input", "string", "now", "now")])
+        store.update(CellRange("S", 5001, 1, 5001, 1), [Candidate("S", "A5001", "input", "string", "now", "now")])
         _delay, callback = app.root.callbacks.pop()
         callback()
 
@@ -221,10 +223,11 @@ assert cell_fetch.fetch_book_sheets(Client(), SID)[1][0].id == 7
 
     def test_unsaved_items_helpers_for_cell_and_structure_reviews(self):
         from spsheet_core import column as column_label
-        from spsheet_get import review_cells_logic as rcl, structure_disclosure
+        from spsheet_get import review_cells_logic as rcl
+        from spsheet_get import structure_disclosure
         from spsheet_get.cell_args import SearchSuggestion
-        from spsheet_get.cell_selection import parse_range
         from spsheet_get.cell_search_panel import SearchSuggestionView
+        from spsheet_get.cell_selection import parse_range
 
         # Structure disclosure review
         self.assertEqual(
@@ -237,27 +240,37 @@ assert cell_fetch.fetch_book_sheets(Client(), SID)[1][0].id == 7
         )
         self.assertEqual(
             structure_disclosure.structure_unsaved_items(
-                choice="limited", allow_manage=False, auto_grant="allow",
+                choice="limited",
+                allow_manage=False,
+                auto_grant="allow",
             ),
             (),
         )
         self.assertEqual(
             structure_disclosure.structure_unsaved_items(
-                choice="full", allow_manage=True, auto_grant="allow",
-                feedback_texts=("メモ",), feedback_sent=False,
+                choice="full",
+                allow_manage=True,
+                auto_grant="allow",
+                feedback_texts=("メモ",),
+                feedback_sent=False,
             ),
             ("選択の変更", "次回以降の設定", "AIへのメッセージ"),
         )
         self.assertEqual(
             structure_disclosure.structure_unsaved_items(
-                choice="limited", allow_manage=True, auto_grant="allow",
-                feedback_texts=("メモ",), feedback_sent=True,
+                choice="limited",
+                allow_manage=True,
+                auto_grant="allow",
+                feedback_texts=("メモ",),
+                feedback_sent=True,
             ),
             ("次回以降の設定",),
         )
         self.assertEqual(
             structure_disclosure.structure_unsaved_items(
-                choice="limited", feedback_texts=("   ",), feedback_sent=False,
+                choice="limited",
+                feedback_texts=("   ",),
+                feedback_sent=False,
             ),
             (),
         )
@@ -274,8 +287,14 @@ assert cell_fetch.fetch_book_sheets(Client(), SID)[1][0].id == 7
                 feedback_texts=("連絡事項",),
                 feedback_sent=False,
             ),
-            ("選択の変更", "AIへのメッセージ", "未追加セルの仮名化",
-             "AIの仮名化提案の無視設定", "却下候補の選択", "検索提案の入力"),
+            (
+                "選択の変更",
+                "AIへのメッセージ",
+                "未追加セルの仮名化",
+                "AIの仮名化提案の無視設定",
+                "却下候補の選択",
+                "検索提案の入力",
+            ),
         )
         self.assertEqual(
             rcl.cell_review_unsaved_items(
@@ -287,21 +306,13 @@ assert cell_fetch.fetch_book_sheets(Client(), SID)[1][0].id == 7
         )
 
         # Search-proposal editor drift check
-        view = SearchSuggestionView(
-            SearchSuggestion(parse_range("'名簿'!A2:A10"), "部分一致", "山田", (2, 3))
-        )
+        view = SearchSuggestionView(SearchSuggestion(parse_range("'名簿'!A2:A10"), "部分一致", "山田", (2, 3)))
         fmt = lambda cols: ",".join(column_label(col) for col in cols)
         base = {0: {"area": "'名簿'!A2:A10", "query": "山田", "mode": "部分一致", "columns": "B,C"}}
         self.assertFalse(rcl.search_editors_changed([view], base, fmt))
-        self.assertTrue(rcl.search_editors_changed(
-            [view], {0: {**base[0], "query": "佐藤"}}, fmt
-        ))
-        self.assertTrue(rcl.search_editors_changed(
-            [view], {0: {**base[0], "mode": "正規表現"}}, fmt
-        ))
-        self.assertTrue(rcl.search_editors_changed(
-            [view], {0: {**base[0], "columns": "B"}}, fmt
-        ))
+        self.assertTrue(rcl.search_editors_changed([view], {0: {**base[0], "query": "佐藤"}}, fmt))
+        self.assertTrue(rcl.search_editors_changed([view], {0: {**base[0], "mode": "正規表現"}}, fmt))
+        self.assertTrue(rcl.search_editors_changed([view], {0: {**base[0], "columns": "B"}}, fmt))
 
 
 if __name__ == "__main__":

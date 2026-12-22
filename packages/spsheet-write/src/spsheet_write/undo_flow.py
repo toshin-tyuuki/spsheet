@@ -7,10 +7,12 @@ for the same book. The restored values stay in memory: the built plan goes
 through the normal claim, review and send path and is never written to a
 file or returned to the AI.
 """
+
 import re
 from dataclasses import dataclass
 
 from spsheet_core import outcome
+
 from .changes import ChangePlan, ReviewError, observe
 from .undo import build_undo_plan
 
@@ -47,8 +49,8 @@ class UndoContext:
 
 def _unresolvable():
     raise ReviewError(
-        "取り消す変更を確認できません．管理画面の「依頼の記録」で状態を確認してください．",
-        reason="request_invalid")
+        "取り消す変更を確認できません．管理画面の「依頼の記録」で状態を確認してください．", reason="request_invalid"
+    )
 
 
 def resolve_undo_target(store, *, request_ref=None, attempt_id=None):
@@ -59,8 +61,8 @@ def resolve_undo_target(store, *, request_ref=None, attempt_id=None):
         if not isinstance(request_ref, str) or not _REQUEST_REF.fullmatch(request_ref):
             _unresolvable()
         rows = store.db.execute(
-            "SELECT attempt_id,book,state FROM attempts WHERE request_ref=?",
-            (request_ref,)).fetchall()
+            "SELECT attempt_id,book,state FROM attempts WHERE request_ref=?", (request_ref,)
+        ).fetchall()
         if len(rows) != 1:
             _unresolvable()
         target_id, book, state = rows[0]
@@ -68,8 +70,8 @@ def resolve_undo_target(store, *, request_ref=None, attempt_id=None):
         if not isinstance(attempt_id, str) or not attempt_id:
             _unresolvable()
         row = store.db.execute(
-            "SELECT attempt_id,book,state FROM attempts WHERE attempt_id=?",
-            (attempt_id,)).fetchone()
+            "SELECT attempt_id,book,state FROM attempts WHERE attempt_id=?", (attempt_id,)
+        ).fetchone()
         if row is None:
             _unresolvable()
         target_id, book, state = row
@@ -90,14 +92,18 @@ def live_tabs(http, book):
     for sheet in meta.get("sheets", []):
         props = sheet.get("properties", {}) if isinstance(sheet, dict) else {}
         gid, title = props.get("sheetId"), props.get("title")
-        if type(gid) is not int or gid < 0 or not isinstance(title, str) \
-                or not title or title in tabs or gid in tabs.values():
-            raise ReviewError("対象ファイルとタブを確認できません．変更を適用しません．",
-                              reason="target_changed")
+        if (
+            type(gid) is not int
+            or gid < 0
+            or not isinstance(title, str)
+            or not title
+            or title in tabs
+            or gid in tabs.values()
+        ):
+            raise ReviewError("対象ファイルとタブを確認できません．変更を適用しません．", reason="target_changed")
         tabs[title] = gid
     if not tabs:
-        raise ReviewError("対象ファイルとタブを確認できません．変更を適用しません．",
-                          reason="target_changed")
+        raise ReviewError("対象ファイルとタブを確認できません．変更を適用しません．", reason="target_changed")
     return tabs
 
 
@@ -109,8 +115,7 @@ def prepare_undo_plan(target, tabs):
         item = dict(item)
         item["group"] = "取り消し"
         changes.append(item)
-    return ChangePlan(plan.spreadsheet_id, plan.purpose, dict(plan.tabs),
-                      changes, plan.checks)
+    return ChangePlan(plan.spreadsheet_id, plan.purpose, dict(plan.tabs), changes, plan.checks)
 
 
 def process_undo(store, connect, *, request_ref=None, attempt_id=None, project=None):
@@ -121,14 +126,17 @@ def process_undo(store, connect, *, request_ref=None, attempt_id=None, project=N
         target = resolve_undo_target(store, request_ref=request_ref, attempt_id=attempt_id)
         plan = prepare_undo_plan(target, live_tabs(connect(), target.book))
     except ReviewError as exc:
-        return outcome.Outcome("rejected", str(exc), reason=exc.reason,
-                               stage="prepare", backend="sheets")
+        return outcome.Outcome("rejected", str(exc), reason=exc.reason, stage="prepare", backend="sheets")
     except Exception as exc:
         from spsheet_core import access
+
         access.record_error(exc, stage="prepare")
-        return outcome.Outcome("rejected", "取り消す変更を確認できません．",
-                               reason=outcome.reason_for(exc), stage="prepare",
-                               backend="sheets")
+        return outcome.Outcome(
+            "rejected",
+            "取り消す変更を確認できません．",
+            reason=outcome.reason_for(exc),
+            stage="prepare",
+            backend="sheets",
+        )
     context = UndoContext(target.attempt_id, target.book, target.payload)
-    return engine.process(store, plan, connect, require_review=True,
-                          project=project, undo_context=context)
+    return engine.process(store, plan, connect, require_review=True, project=project, undo_context=context)

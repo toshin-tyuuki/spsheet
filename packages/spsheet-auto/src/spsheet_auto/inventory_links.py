@@ -19,10 +19,10 @@ GASソースは構文木を静的に辿る．コードを実行せず，外部�
 親IDがあっても種別が ``unknown``（または未指定）の場合はシートと
 断定せず，イベント参照は ``unknown`` の未確定リンクにする．
 """
+
 from __future__ import annotations
 
 from spsheet_core import ID
-
 from spsheet_get import gas_redact
 from spsheet_get.dependencies import load_structure
 
@@ -30,22 +30,37 @@ from .inventory_fetch import _link
 
 _APPS = ("SpreadsheetApp", "FormApp")
 _ACTIVE_SPREADSHEET = {
-    "getActiveSpreadsheet", "getActive", "getActiveSheet", "getActiveRange",
+    "getActiveSpreadsheet",
+    "getActive",
+    "getActiveSheet",
+    "getActiveRange",
 }
 # 値の取得・書き込みなどの末端呼び出しと，ブックの受け手を辿る連鎖の呼び出し．
 # getSheetByName / getRange 自体は候補辺にせず，末端呼び出しの受け手解決に使う．
 _READ_METHODS = {"getValues", "getValue"}
 _FORM_READ_METHODS = {"getResponses", "getItemResponses"}
 _WRITE_METHODS = {"setValues", "setValue", "appendRow"}
-_CHAIN_METHODS = {"getSheetByName", "getSheets", "getSheetById", "getRange",
-                  "getRangeByName", "getDataRange", "getRangeList", "getParent",
-                  "getCell", "offset"}
+_CHAIN_METHODS = {
+    "getSheetByName",
+    "getSheets",
+    "getSheetById",
+    "getRange",
+    "getRangeByName",
+    "getDataRange",
+    "getRangeList",
+    "getParent",
+    "getCell",
+    "offset",
+}
 _ALL_READ_METHODS = _READ_METHODS | _FORM_READ_METHODS
 _BOOK_METHODS = _CHAIN_METHODS | _ALL_READ_METHODS | _WRITE_METHODS
 _FUNCTION_TYPES = {
-    "function_declaration", "generator_function_declaration",
-    "function_expression", "generator_function",
-    "arrow_function", "method_definition",
+    "function_declaration",
+    "generator_function_declaration",
+    "function_expression",
+    "generator_function",
+    "arrow_function",
+    "method_definition",
 }
 _BAD = object()
 
@@ -110,15 +125,14 @@ def structure_links(path):
         origin = detail.get("origin_spreadsheet")
         from_id = origin if isinstance(origin, str) and origin else None
         target = entry.get("spreadsheet")
-        if entry.get("api") != "IMPORTRANGE" and from_id is None \
-                and isinstance(target, str) and target:
+        if entry.get("api") != "IMPORTRANGE" and from_id is None and isinstance(target, str) and target:
             from_id = target
         resolved = entry.get("resolved") is True
         to_id = _structure_to_id(target, from_id, resolved)
-        link = _link("spreadsheet", from_id, _structure_relation(entry),
-                     "spreadsheet", to_id, resolved and to_id is not None)
-        key = (link["fromKind"], link["fromId"], link["relation"],
-               link["toKind"], link["toId"], link["resolved"])
+        link = _link(
+            "spreadsheet", from_id, _structure_relation(entry), "spreadsheet", to_id, resolved and to_id is not None
+        )
+        key = (link["fromKind"], link["fromId"], link["relation"], link["toKind"], link["toId"], link["resolved"])
         if key not in seen:
             seen.add(key)
             links.append(link)
@@ -134,8 +148,7 @@ def _parent_kind(parent_kind):
             return "form"
         if "script" in kind:
             return "script"
-        if kind in ("spreadsheet", "sheet", "bound") or "sheet" in kind \
-                or "spreadsheet" in kind:
+        if kind in ("spreadsheet", "sheet", "bound") or "sheet" in kind or "spreadsheet" in kind:
             return "spreadsheet"
     return None
 
@@ -151,8 +164,7 @@ def _binding_names(node, out=None):
         _binding_names(node.child_by_field_name("left"), out)
     elif node.type == "pair":
         _binding_names(node.child_by_field_name("value"), out)
-    elif node.type in ("object_pattern", "array_pattern", "rest_pattern",
-                       "shorthand_property_identifier_pattern"):
+    elif node.type in ("object_pattern", "array_pattern", "rest_pattern", "shorthand_property_identifier_pattern"):
         for child in node.named_children:
             _binding_names(child, out)
     return out
@@ -184,8 +196,7 @@ class _SharedRoot:
     メンバー代入・オブジェクトメンバーを1回ずつ集めてまとめる．
     """
 
-    __slots__ = ("declarators", "assignments", "member_assignments", "object_members",
-                 "root_ids")
+    __slots__ = ("declarators", "assignments", "member_assignments", "object_members", "root_ids")
 
     def __init__(self):
         self.declarators = {}
@@ -265,15 +276,15 @@ class _Scopes:
                 continue
             member_value = pair.child_by_field_name("value")
             self.object_members.setdefault((scope_id, name, member), []).append(
-                member_value if member_value is not None else _BAD)
+                member_value if member_value is not None else _BAD
+            )
 
     def _visit(self, node, scope):
         if node.type in _FUNCTION_TYPES:
             if node.type in ("function_declaration", "generator_function_declaration"):
                 name_node = node.child_by_field_name("name")
                 if name_node is not None and name_node.type == "identifier":
-                    self._bucket(self.declarators, scope.id).setdefault(
-                        gas_redact.text(name_node), []).append(node)
+                    self._bucket(self.declarators, scope.id).setdefault(gas_redact.text(name_node), []).append(node)
             self.params.setdefault(node.id, set(_param_names(node)))
             for child in node.children:
                 self._visit(child, node)
@@ -302,10 +313,11 @@ class _Scopes:
         value = node.child_by_field_name("right")
         # assignment_expression の演算子は名前付きフィールドではないため子から探す．
         plain = not any(
-            not child.is_named and gas_redact.text(child) in (
-                "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=",
-                "&=", "^=", "|=", "&&=", "||=", "??=")
-            for child in node.children)
+            not child.is_named
+            and gas_redact.text(child)
+            in ("+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "^=", "|=", "&&=", "||=", "??=")
+            for child in node.children
+        )
         stored = value if (plain and value is not None) else _BAD
         if left is None:
             return
@@ -317,8 +329,7 @@ class _Scopes:
         elif left.type == "member_expression":
             obj = left.child_by_field_name("object")
             prop = left.child_by_field_name("property")
-            if obj is not None and obj.type == "identifier" and prop is not None \
-                    and prop.type == "property_identifier":
+            if obj is not None and obj.type == "identifier" and prop is not None and prop.type == "property_identifier":
                 key = (gas_redact.text(obj), gas_redact.text(prop))
                 self._bucket(self.member_assignments, scope_id).setdefault(key, []).append(stored)
         else:
@@ -404,8 +415,7 @@ class _Scopes:
             return None
         obj = node.child_by_field_name("object")
         prop = node.child_by_field_name("property")
-        if obj is None or obj.type != "identifier" or prop is None \
-                or prop.type != "property_identifier":
+        if obj is None or obj.type != "identifier" or prop is None or prop.type != "property_identifier":
             return None
         return self._member(gas_redact.text(obj), gas_redact.text(prop), node, depth)
 
@@ -442,8 +452,7 @@ class _Scopes:
             else:
                 return None
         for scope in chain:
-            candidates.extend(
-                self._member_assignments_for(scope, (obj_name, member)))
+            candidates.extend(self._member_assignments_for(scope, (obj_name, member)))
             if scope.id == decl_scope_id:
                 break
         return self._single_string(candidates, depth)
@@ -471,8 +480,7 @@ class _Scopes:
         for scope in self.chain(node):
             if name in self.params.get(scope.id, ()):
                 return True
-        return not self._declarators_for(self.chain(node)[-1], name) \
-            and not self.name_values(node)
+        return not self._declarators_for(self.chain(node)[-1], name) and not self.name_values(node)
 
 
 def _line(node):
@@ -537,11 +545,15 @@ def _gas_links_in_tree(script_id, root, scopes, parent, effective_kind):
         if node.type == "member_expression":
             obj = node.child_by_field_name("object")
             prop = node.child_by_field_name("property")
-            if obj is not None and obj.type == "identifier" \
-                    and gas_redact.text(obj) in ("e", "event") \
-                    and prop is not None and prop.type == "property_identifier" \
-                    and gas_redact.text(prop) in ("source", "range") \
-                    and scopes.is_event_param(obj):
+            if (
+                obj is not None
+                and obj.type == "identifier"
+                and gas_redact.text(obj) in ("e", "event")
+                and prop is not None
+                and prop.type == "property_identifier"
+                and gas_redact.text(prop) in ("source", "range")
+                and scopes.is_event_param(obj)
+            ):
                 return event_target()
             return None
         if node.type != "identifier":
@@ -567,46 +579,67 @@ def _gas_links_in_tree(script_id, root, scopes, parent, effective_kind):
             app = scopes.app_name(receiver)
             if app is not None and method in ("openById", "openByUrl"):
                 to_kind, to_id = open_target(app, method, args)
-                links.append(_link(
-                    "script", script_id, method, to_kind, to_id, to_id is not None,
-                    line=_line(node)))
+                links.append(_link("script", script_id, method, to_kind, to_id, to_id is not None, line=_line(node)))
             elif app == "SpreadsheetApp" and method in _ACTIVE_SPREADSHEET:
                 to_id = parent if effective_kind == "spreadsheet" else None
-                links.append(_link(
-                    "script", script_id, method, "spreadsheet", to_id, to_id is not None,
-                    line=_line(node)))
+                links.append(
+                    _link("script", script_id, method, "spreadsheet", to_id, to_id is not None, line=_line(node))
+                )
             elif app == "FormApp" and method == "getActiveForm":
                 to_id = parent if effective_kind == "form" else None
-                links.append(_link(
-                    "script", script_id, method, "form", to_id, to_id is not None,
-                    line=_line(node)))
+                links.append(_link("script", script_id, method, "form", to_id, to_id is not None, line=_line(node)))
             elif receiver is not None and method in _ALL_READ_METHODS:
                 target = book(receiver)
                 if target is not None:
-                    links.append(_link(
-                        "script", script_id, "readCandidate", target[0], target[1],
-                        target[0] != "unknown" and target[1] is not None,
-                        line=_line(node)))
+                    links.append(
+                        _link(
+                            "script",
+                            script_id,
+                            "readCandidate",
+                            target[0],
+                            target[1],
+                            target[0] != "unknown" and target[1] is not None,
+                            line=_line(node),
+                        )
+                    )
             elif receiver is not None and method in _WRITE_METHODS:
                 target = book(receiver)
                 if target is not None:
-                    links.append(_link(
-                        "script", script_id, "writeCandidate", target[0], target[1],
-                        target[0] != "unknown" and target[1] is not None,
-                        line=_line(node)))
+                    links.append(
+                        _link(
+                            "script",
+                            script_id,
+                            "writeCandidate",
+                            target[0],
+                            target[1],
+                            target[0] != "unknown" and target[1] is not None,
+                            line=_line(node),
+                        )
+                    )
         elif node.type == "member_expression":
             obj = node.child_by_field_name("object")
             prop = node.child_by_field_name("property")
-            if obj is not None and obj.type == "identifier" \
-                    and gas_redact.text(obj) in ("e", "event") \
-                    and prop is not None and prop.type == "property_identifier" \
-                    and gas_redact.text(prop) in ("source", "range") \
-                    and scopes.is_event_param(obj):
+            if (
+                obj is not None
+                and obj.type == "identifier"
+                and gas_redact.text(obj) in ("e", "event")
+                and prop is not None
+                and prop.type == "property_identifier"
+                and gas_redact.text(prop) in ("source", "range")
+                and scopes.is_event_param(obj)
+            ):
                 to_kind, to_id = event_target()
-                links.append(_link(
-                    "script", script_id, f"event.{gas_redact.text(prop)}", to_kind,
-                    to_id, to_kind != "unknown" and to_id is not None,
-                    line=_line(node)))
+                links.append(
+                    _link(
+                        "script",
+                        script_id,
+                        f"event.{gas_redact.text(prop)}",
+                        to_kind,
+                        to_id,
+                        to_kind != "unknown" and to_id is not None,
+                        line=_line(node),
+                    )
+                )
         for child in node.children:
             visit(child)
 
@@ -645,8 +678,7 @@ def gas_links_project(script_id, sources, *, parent_id=None, parent_kind=None):
     links = []
     for tree, scopes in parsed:
         scopes._shared = shared
-        links.extend(_gas_links_in_tree(
-            script_id, tree.root_node, scopes, parent, effective_kind))
+        links.extend(_gas_links_in_tree(script_id, tree.root_node, scopes, parent, effective_kind))
     return links
 
 
@@ -668,5 +700,4 @@ def gas_links(script_id, source, parent_id=None, parent_kind=None):
     受け手を静的に辿れない読み書き呼び出しは辺にしない．
     実行も外部接続もしない．
     """
-    return gas_links_project(
-        script_id, [source], parent_id=parent_id, parent_kind=parent_kind)
+    return gas_links_project(script_id, [source], parent_id=parent_id, parent_kind=parent_kind)

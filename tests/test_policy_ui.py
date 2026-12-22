@@ -21,8 +21,14 @@ class PolicyEditorTest(unittest.TestCase):
         root.geometry("900x680")
         review_style.configure(root)
         editor = permissions.PermissionEditor(
-            root, "synthetic-book", {}, store=self.store, on_saved=on_saved,
-            embedded=embedded, confirm_before_save=False, auto_load_scopes=False,
+            root,
+            "synthetic-book",
+            {},
+            store=self.store,
+            on_saved=on_saved,
+            embedded=embedded,
+            confirm_before_save=False,
+            auto_load_scopes=False,
         )
         editor.pack(fill="both", expand=True)
         root.update()
@@ -202,8 +208,7 @@ class PolicyEditorTest(unittest.TestCase):
         self.assertNotIn("auto_disclosure", editor._changed_settings())
 
     def test_auto_disclosure_shows_effective_snapshot_auto(self):
-        self.store.update("synthetic-book", {"structure": ("許可", int(time.time()) + 3600)},
-                          auto_disclosure="full")
+        self.store.update("synthetic-book", {"structure": ("許可", int(time.time()) + 3600)}, auto_disclosure="full")
         editor, _root = self.editor(lambda payload: True)
         self.assertEqual(editor.auto_disclosure_choice.get(), permissions.DISCLOSURE_FULL)
         self.store.update("synthetic-book", {}, auto_disclosure="limited")
@@ -220,8 +225,12 @@ class PolicyEditorTest(unittest.TestCase):
     def test_registered_tab_name_follows_structure_auto(self):
         # The scope summary reports the structure auto approval, and the
         # editor saves no tab-name setting of its own.
-        self.store.update("synthetic-book", {"header": ("許可", 0), "structure": ("許可", 0)},
-                          headers={(0, 1, 1, 2)}, auto_disclosure="full")
+        self.store.update(
+            "synthetic-book",
+            {"header": ("許可", 0), "structure": ("許可", 0)},
+            headers={(0, 1, 1, 2)},
+            auto_disclosure="full",
+        )
         saved = {}
         editor, _root = self.editor(lambda payload: saved.update(payload) or True)
         self.assertTrue(editor._structure_auto_full())
@@ -234,8 +243,7 @@ class PolicyEditorTest(unittest.TestCase):
         self.assertFalse(editor._structure_auto_full())
 
     def test_header_tab_names_confirmation_names_the_tab_name_choice(self):
-        self.store.update("synthetic-book", {"structure": ("許可", 0)},
-                          headers={(0, 1, 1, 2)}, auto_disclosure="full")
+        self.store.update("synthetic-book", {"structure": ("許可", 0)}, headers={(0, 1, 1, 2)}, auto_disclosure="full")
         editor, _root = self.editor(lambda payload: True)
         editor.confirm_before_save = True
         editor.header_values = {(0, 2, 1, 3)}
@@ -308,37 +316,59 @@ class PolicyEditorTest(unittest.TestCase):
         a2 = {7, 8}
         self.assertEqual(
             permissions.scope_dialog_unsaved_items(
-                h1, set(h1), a1, set(a1), range_text="  ",
+                h1,
+                set(h1),
+                a1,
+                set(a1),
+                range_text="  ",
             ),
             (),
         )
         self.assertEqual(
             permissions.scope_dialog_unsaved_items(
-                h1, h2, a1, set(a1),
+                h1,
+                h2,
+                a1,
+                set(a1),
             ),
             ("選択の変更",),
         )
         self.assertEqual(
             permissions.scope_dialog_unsaved_items(
-                h1, set(h1), a1, a2,
+                h1,
+                set(h1),
+                a1,
+                a2,
             ),
             ("選択の変更",),
         )
         self.assertEqual(
             permissions.scope_dialog_unsaved_items(
-                h1, set(h1), a1, set(a1), range_text="B42:D42",
+                h1,
+                set(h1),
+                a1,
+                set(a1),
+                range_text="B42:D42",
             ),
             ("入力した内容",),
         )
         self.assertEqual(
             permissions.scope_dialog_unsaved_items(
-                h1, h2, a1, set(a1), range_text="B42:D42",
+                h1,
+                h2,
+                a1,
+                set(a1),
+                range_text="B42:D42",
             ),
             ("選択の変更", "入力した内容"),
         )
         self.assertEqual(
             permissions.scope_dialog_unsaved_items(
-                h1, set(h1), a1, set(a1), row_text="42",
+                h1,
+                set(h1),
+                a1,
+                set(a1),
+                row_text="42",
             ),
             ("入力した内容",),
         )
@@ -353,14 +383,26 @@ class PolicyEditorTest(unittest.TestCase):
 
         self.assertEqual(permissions.parse_numeric_header_range("42", "2", "4"), (42, 2, 4))
         self.assertEqual(permissions.parse_numeric_header_range(" 5 ", "27", ""), (5, 27, 27))
-        for bad in (("0", "1", "2"), ("1", "0", "2"), ("1", "4", "2"), ("1", "1", "99999"),
-                    ("", "1", "2"), ("1", "A", "2"), ("４", "1", "2"), ("-1", "1", "2")):
+        for bad in (
+            ("0", "1", "2"),
+            ("1", "0", "2"),
+            ("1", "4", "2"),
+            ("1", "1", "99999"),
+            ("", "1", "2"),
+            ("1", "A", "2"),
+            ("４", "1", "2"),
+            ("-1", "1", "2"),
+        ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 permissions.parse_numeric_header_range(*bad)
 
         tab = {"id": 21, "name": "受付", "rows": 10, "columns": 8}
         resolved = permissions.resolve_header_scope_input(
-            input_mode="numeric", tab=tab, row_text="3", first_col_text="2", last_col_text="4",
+            input_mode="numeric",
+            tab=tab,
+            row_text="3",
+            first_col_text="2",
+            last_col_text="4",
         )
         self.assertEqual(resolved, (21, 3, 2, 4))
         self.assertEqual(
@@ -375,15 +417,24 @@ class PolicyEditorTest(unittest.TestCase):
         self.assertNotIn("〜", single)
         with self.assertRaises(ValueError):
             permissions.resolve_header_scope_input(
-                input_mode="numeric", tab=tab, row_text="11", first_col_text="1",
+                input_mode="numeric",
+                tab=tab,
+                row_text="11",
+                first_col_text="1",
             )
         with self.assertRaises(ValueError):
             permissions.resolve_header_scope_input(
-                input_mode="numeric", tab=tab, row_text="1", first_col_text="9",
+                input_mode="numeric",
+                tab=tab,
+                row_text="1",
+                first_col_text="9",
             )
         with self.assertRaises(ValueError):
             permissions.resolve_header_scope_input(
-                input_mode="numeric", tab=None, row_text="1", first_col_text="1",
+                input_mode="numeric",
+                tab=None,
+                row_text="1",
+                first_col_text="1",
             )
         self.assertFalse(permissions.scope_add_ready(None, None))
         self.assertFalse(permissions.scope_add_ready(resolved, None))
@@ -392,6 +443,7 @@ class PolicyEditorTest(unittest.TestCase):
 
     def test_scope_dialog_requires_interpretation_confirmation_and_resets_on_edit(self):
         import tkinter as tk
+
         from tk_support import find_named, pump
 
         root = tk_root()
@@ -453,12 +505,18 @@ class PolicyEditorTest(unittest.TestCase):
 
         with patch.object(tk.Misc, "wait_window", wait_window):
             result = permissions.edit_scopes_dialog(
-                root, "synthetic-book", set(), set(), cached_tabs=tabs, auto_load=False,
+                root,
+                "synthetic-book",
+                set(),
+                set(),
+                cached_tabs=tabs,
+                auto_load=False,
             )
         self.assertEqual(result[0], {(21, 3, 2, 4)})
 
     def test_scope_dialog_escape_and_apply_discard_guards(self):
         import tkinter as tk
+
         from tk_support import find_named, pump
 
         root = tk_root()
@@ -514,7 +572,11 @@ class PolicyEditorTest(unittest.TestCase):
 
         with patch.object(tk.Misc, "wait_window", wait_window_dirty):
             result = permissions.edit_scopes_dialog(
-                root, "synthetic-book", set(), set(), auto_load=False,
+                root,
+                "synthetic-book",
+                set(),
+                set(),
+                auto_load=False,
             )
         self.assertIsNotNone(result)
         self.assertEqual(len(result), 3)
@@ -522,6 +584,7 @@ class PolicyEditorTest(unittest.TestCase):
     def test_permissions_dialog_escape_and_save_discard_guards(self):
         import tkinter as tk
         from tkinter import ttk
+
         from tk_support import find_named, pump, widgets
 
         root = tk_root()
@@ -540,8 +603,9 @@ class PolicyEditorTest(unittest.TestCase):
         def wait_window_escape(_parent, window):
             pump(window, 3)
             group = find_named(window, "rule_structure")
-            next(w for w in widgets(group)
-                 if isinstance(w, ttk.Radiobutton) and str(w.cget("value")) == "禁止").invoke()
+            next(
+                w for w in widgets(group) if isinstance(w, ttk.Radiobutton) and str(w.cget("value")) == "禁止"
+            ).invoke()
             # Nested modal child owns Esc.
             child = tk.Toplevel(window)
             with patch("tkinter.messagebox.askokcancel") as ask:
@@ -556,8 +620,10 @@ class PolicyEditorTest(unittest.TestCase):
             self.assertEqual(ask.call_args.kwargs["default"], "cancel")
             self.assertTrue(window.winfo_exists())
             # Confirming save closes without a discard prompt.
-            with patch("tkinter.messagebox.askyesno", return_value=True), \
-                 patch("tkinter.messagebox.askokcancel") as ask:
+            with (
+                patch("tkinter.messagebox.askyesno", return_value=True),
+                patch("tkinter.messagebox.askokcancel") as ask,
+            ):
                 find_named(window, "permissions_save").invoke()
             ask.assert_not_called()
 

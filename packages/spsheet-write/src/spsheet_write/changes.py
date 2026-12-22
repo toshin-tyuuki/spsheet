@@ -1,17 +1,19 @@
 """Compile a closed set of human-reviewable operations into one Sheets batch."""
+
 import copy
-from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import math
 import re
 import secrets
 import weakref
+from dataclasses import asdict, dataclass, field
 from typing import Any, NamedTuple
 from urllib.parse import quote_plus
 
 from spsheet_core import ID, MAX_COLUMN, cell, column, column_number, json_bytes, parse_cell, projects, quote_sheet
 from spsheet_core.google import is_splittable_grid_error, metadata_sheets
+
 from . import formatting
 from .plan import FUNCTIONS, LOCAL_TAB_CELLS, Pivot, ReviewError, check, integer, label
 
@@ -28,10 +30,14 @@ class SendRejected(Exception):
 
 
 def valid_range_name(name):
-    return (label(name, 250) and not name[0].isnumeric() and re.fullmatch(r"\w+", name)
-            and not name.casefold().startswith(("true", "false"))
-            and parse_cell(name, absolute=False) is None
-            and not re.fullmatch(r"[Rr][0-9]*[Cc][0-9]*", name))
+    return (
+        label(name, 250)
+        and not name[0].isnumeric()
+        and re.fullmatch(r"\w+", name)
+        and not name.casefold().startswith(("true", "false"))
+        and parse_cell(name, absolute=False) is None
+        and not re.fullmatch(r"[Rr][0-9]*[Cc][0-9]*", name)
+    )
 
 
 def title(name):
@@ -48,15 +54,13 @@ def canonical(value):
 
 def area(gid, text, size):
     parts = text.split(":")
-    first = parse_cell(parts[0], any_case=False, absolute=False, row_digits=8) \
-        if len(parts) in (1, 2) else None
+    first = parse_cell(parts[0], any_case=False, absolute=False, row_digits=8) if len(parts) in (1, 2) else None
     last = parse_cell(parts[-1], any_case=False, absolute=False, row_digits=8) if first else None
     check(first and last, "範囲は A1 または A1:C5 の形式で指定してください．")
     x, y = first[1] - 1, first[0] - 1
     right, bottom = last[1], last[0]
     check(x < right <= size[1] and y < bottom <= size[0], "範囲がタブの外にあります．")
-    return dict(sheetId=gid, startRowIndex=y, endRowIndex=bottom,
-                startColumnIndex=x, endColumnIndex=right)
+    return dict(sheetId=gid, startRowIndex=y, endRowIndex=bottom, startColumnIndex=x, endColumnIndex=right)
 
 
 def entered(value):
@@ -96,18 +100,23 @@ def chart(grid, kind, name, anchor):
     elif kind == "HISTOGRAM":
         spec = {"histogramChart": dict(series=[{"data": data(i)} for i in range(start, end)])}
     elif kind == "COMBO":
-        basic = dict(chartType="COMBO", headerCount=1, domains=[{"domain": data(start)}],
-                     series=[dict(series=data(i), type="COLUMN" if i == start + 1 else "LINE")
-                             for i in range(start + 1, end)])
+        basic = dict(
+            chartType="COMBO",
+            headerCount=1,
+            domains=[{"domain": data(start)}],
+            series=[dict(series=data(i), type="COLUMN" if i == start + 1 else "LINE") for i in range(start + 1, end)],
+        )
         spec = {"basicChart": basic}
     else:
-        basic = dict(chartType=kind, headerCount=1, domains=[{"domain": data(start)}],
-                     series=[{"series": data(i)} for i in range(start + 1, end)])
+        basic = dict(
+            chartType=kind,
+            headerCount=1,
+            domains=[{"domain": data(start)}],
+            series=[{"series": data(i)} for i in range(start + 1, end)],
+        )
         spec = {"basicChart": basic}
-    pos = dict(sheetId=anchor["sheetId"], rowIndex=anchor["startRowIndex"],
-               columnIndex=anchor["startColumnIndex"])
-    return {"chart": {"spec": {"title": name, **spec},
-                      "position": {"overlayPosition": {"anchorCell": pos}}}}
+    pos = dict(sheetId=anchor["sheetId"], rowIndex=anchor["startRowIndex"], columnIndex=anchor["startColumnIndex"])
+    return {"chart": {"spec": {"title": name, **spec}, "position": {"overlayPosition": {"anchorCell": pos}}}}
 
 
 @dataclass
@@ -127,16 +136,36 @@ class Batch:
     gid: int | None = None
     payload: bytes | None = None
     compiled: dict = field(default_factory=dict)  # change index -> compiled API request for display reuse
-    dimensions: dict = field(default_factory=dict)  # change index -> {(axis, 1-based): {pixelSize, hiddenByUser}} from snapshot
+    dimensions: dict = field(
+        default_factory=dict
+    )  # change index -> {(axis, 1-based): {pixelSize, hiddenByUser}} from snapshot
     merge_losses: dict = field(default_factory=dict)  # change index -> deletion lines for values a merge discards
     before_lines: dict = field(default_factory=dict)  # change index -> one before/after line from snapshot
 
 
-ID_OPERATIONS = {"write", "format", "validation", "conditional", "sort", "visibility", "tabColor", "freeze",
-                 "chartUpdate", "chartDelete", "chartPosition", "pivotUpdate", "pivotDelete",
-                 "bandingAdd", "bandingUpdate", "bandingDelete",
-                 "groupAdd", "groupDelete", "groupUpdate",
-                 "textFormatRuns", "spreadsheetProperties"}
+ID_OPERATIONS = {
+    "write",
+    "format",
+    "validation",
+    "conditional",
+    "sort",
+    "visibility",
+    "tabColor",
+    "freeze",
+    "chartUpdate",
+    "chartDelete",
+    "chartPosition",
+    "pivotUpdate",
+    "pivotDelete",
+    "bandingAdd",
+    "bandingUpdate",
+    "bandingDelete",
+    "groupAdd",
+    "groupDelete",
+    "groupUpdate",
+    "textFormatRuns",
+    "spreadsheetProperties",
+}
 
 OPERATIONS = {
     "add": ("タブを追加", "rows cols"),
@@ -181,25 +210,66 @@ OPERATIONS = {
 
 # Operations whose current objects must be read into the snapshot metadata so
 # that compile can verify them and the observed digest can bind them.
-OBJECT_OPERATIONS = frozenset((
-    "chartUpdate", "chartDelete", "chartPosition", "bandingAdd", "bandingUpdate", "bandingDelete",
-    "groupAdd", "groupDelete", "groupUpdate",
-))
+OBJECT_OPERATIONS = frozenset(
+    (
+        "chartUpdate",
+        "chartDelete",
+        "chartPosition",
+        "bandingAdd",
+        "bandingUpdate",
+        "bandingDelete",
+        "groupAdd",
+        "groupDelete",
+        "groupUpdate",
+    )
+)
 
 
 LABELS = {
-    "italic": "斜体", "underline": "下線", "strikethrough": "取り消し線", "fontFamily": "フォント",
-    "fontSize": "文字サイズ", "textColor": "文字色", "horizontalAlignment": "水平配置",
-    "verticalAlignment": "垂直配置", "wrap": "折り返し", "pattern": "表示パターン", "borders": "罫線",
-    "rows": "行数", "cols": "列数", "title": "名前", "before": "移動先（この位置の前）",
-    "column": "基準列", "order": "順序", "bold": "太字", "background": "背景色",
-    "number": "表示形式", "formula": "条件式", "choices": "選択肢", "kind": "種類",
-    "anchor": "配置先", "name": "名前", "id": "ID", "source": "元タブ",
-    "area": "集計範囲", "groups": "分類列", "metrics": "集計項目",
-    "frozenRows": "固定する行数", "frozenCols": "固定する列数", "mode": "結合方法",
-    "size": "サイズ", "hidden": "非表示", "text": "メモ",
-    "firstBandColor": "最初の帯の色", "secondBandColor": "次の帯の色", "collapsed": "折りたたむ",
-    "width": "幅", "height": "高さ", "locale": "地域", "timeZone": "時刻", "runs": "部分書式",
+    "italic": "斜体",
+    "underline": "下線",
+    "strikethrough": "取り消し線",
+    "fontFamily": "フォント",
+    "fontSize": "文字サイズ",
+    "textColor": "文字色",
+    "horizontalAlignment": "水平配置",
+    "verticalAlignment": "垂直配置",
+    "wrap": "折り返し",
+    "pattern": "表示パターン",
+    "borders": "罫線",
+    "rows": "行数",
+    "cols": "列数",
+    "title": "名前",
+    "before": "移動先（この位置の前）",
+    "column": "基準列",
+    "order": "順序",
+    "bold": "太字",
+    "background": "背景色",
+    "number": "表示形式",
+    "formula": "条件式",
+    "choices": "選択肢",
+    "kind": "種類",
+    "anchor": "配置先",
+    "name": "名前",
+    "id": "ID",
+    "source": "元タブ",
+    "area": "集計範囲",
+    "groups": "分類列",
+    "metrics": "集計項目",
+    "frozenRows": "固定する行数",
+    "frozenCols": "固定する列数",
+    "mode": "結合方法",
+    "size": "サイズ",
+    "hidden": "非表示",
+    "text": "メモ",
+    "firstBandColor": "最初の帯の色",
+    "secondBandColor": "次の帯の色",
+    "collapsed": "折りたたむ",
+    "width": "幅",
+    "height": "高さ",
+    "locale": "地域",
+    "timeZone": "時刻",
+    "runs": "部分書式",
     **formatting.EXTRA_LABELS,
 }
 
@@ -228,20 +298,29 @@ _BORDER_SCOPE_LABELS = {"cells": "各セル", "range": "範囲"}
 
 
 def _describe_metrics(metrics):
-    if not (isinstance(metrics, list) and metrics and all(
-        isinstance(m, list) and len(m) == 3 and isinstance(m[0], str)
-        and m[0] in FUNCTIONS and isinstance(m[1], str) and isinstance(m[2], str)
-        for m in metrics
-    )):
+    if not (
+        isinstance(metrics, list)
+        and metrics
+        and all(
+            isinstance(m, list)
+            and len(m) == 3
+            and isinstance(m[0], str)
+            and m[0] in FUNCTIONS
+            and isinstance(m[1], str)
+            and isinstance(m[2], str)
+            for m in metrics
+        )
+    ):
         return show(metrics)
     return "，".join(f"{name}（{col}列の{FUNCTIONS[op]}）" for op, col, name in metrics)
 
 
 def _describe_groups(groups):
-    if not (isinstance(groups, list) and groups and all(
-        isinstance(col, str) and re.fullmatch(r"[A-Z]{1,3}", col)
-        for col in groups
-    )):
+    if not (
+        isinstance(groups, list)
+        and groups
+        and all(isinstance(col, str) and re.fullmatch(r"[A-Z]{1,3}", col) for col in groups)
+    ):
         return show(groups)
     return "，".join(f"{col}列" for col in groups)
 
@@ -256,29 +335,49 @@ _RELATIVE_DATE_LABELS = {"TODAY": "今日", "YESTERDAY": "昨日", "TOMORROW": "
 
 
 def _describe_condition_values(values):
-    if not (isinstance(values, list) and values and all(
-            isinstance(item, str) or type(item) in (int, float)
-            or (isinstance(item, dict) and set(item) == {"relativeDate"}
-                and item["relativeDate"] in _RELATIVE_DATE_LABELS)
-            for item in values)):
+    if not (
+        isinstance(values, list)
+        and values
+        and all(
+            isinstance(item, str)
+            or type(item) in (int, float)
+            or (
+                isinstance(item, dict)
+                and set(item) == {"relativeDate"}
+                and item["relativeDate"] in _RELATIVE_DATE_LABELS
+            )
+            for item in values
+        )
+    ):
         return show(values)
     return "，".join(
-        _RELATIVE_DATE_LABELS[item["relativeDate"]] if isinstance(item, dict) else show(item)
-        for item in values)
+        _RELATIVE_DATE_LABELS[item["relativeDate"]] if isinstance(item, dict) else show(item) for item in values
+    )
 
 
-_GRADIENT_POINT_LABELS = {"MIN": "最小値", "MAX": "最大値", "NUMBER": "数値", "PERCENT": "パーセント",
-                          "PERCENTILE": "パーセンタイル"}
+_GRADIENT_POINT_LABELS = {
+    "MIN": "最小値",
+    "MAX": "最大値",
+    "NUMBER": "数値",
+    "PERCENT": "パーセント",
+    "PERCENTILE": "パーセンタイル",
+}
 
 
 def _describe_gradient(spec):
-    if not (isinstance(spec, dict) and {"minpoint", "maxpoint"} <= set(spec)
-            and set(spec) <= {"minpoint", "midpoint", "maxpoint"}
-            and all(isinstance(point, dict) and set(point) <= {"type", "value", "color"}
-                    and point.get("type") in _GRADIENT_POINT_LABELS
-                    and isinstance(point.get("color"), str)
-                    and (point["type"] == "MIN" or "value" in point)
-                    for point in spec.values())):
+    if not (
+        isinstance(spec, dict)
+        and {"minpoint", "maxpoint"} <= set(spec)
+        and set(spec) <= {"minpoint", "midpoint", "maxpoint"}
+        and all(
+            isinstance(point, dict)
+            and set(point) <= {"type", "value", "color"}
+            and point.get("type") in _GRADIENT_POINT_LABELS
+            and isinstance(point.get("color"), str)
+            and (point["type"] == "MIN" or "value" in point)
+            for point in spec.values()
+        )
+    ):
         return show(spec)
     parts = []
     for label, key in (("最小", "minpoint"), ("中間", "midpoint"), ("最大", "maxpoint")):
@@ -306,9 +405,13 @@ def _describe_borders(borders):
             parts.append(f"{edge_label} {_BORDER_SCOPE_LABELS[spec]}")
         elif spec is None:
             parts.append(f"{edge_label} なし")
-        elif (isinstance(spec, dict) and set(spec) <= {"style", "color"}
-              and isinstance(spec.get("style"), str) and spec["style"] in _BORDER_STYLE_LABELS
-              and ("color" not in spec or isinstance(spec["color"], str))):
+        elif (
+            isinstance(spec, dict)
+            and set(spec) <= {"style", "color"}
+            and isinstance(spec.get("style"), str)
+            and spec["style"] in _BORDER_STYLE_LABELS
+            and ("color" not in spec or isinstance(spec["color"], str))
+        ):
             style_name = _BORDER_STYLE_LABELS[spec["style"]]
             color = spec.get("color") if spec["style"] != "NONE" else None
             parts.append(f"{edge_label} {style_name}" + (f" {color}" if color else ""))
@@ -346,8 +449,11 @@ def _dimension_before(item, before):
     what = "高さ" if axis == "ROWS" else "幅"
     if "size" in item:
         px = [before.get((axis, i), {}).get("pixelSize") for i in range(start, start + count)]
-        shown = px[0] if count == 1 and px[0] is not None else (
-            "既定" if count == 1 or all(v is None for v in px) else "混在")
+        shown = (
+            px[0]
+            if count == 1 and px[0] is not None
+            else ("既定" if count == 1 or all(v is None for v in px) else "混在")
+        )
         return f"{unit} {span} の{what} {shown} → {item['size']} px"
     if "hidden" in item:
         states = [before.get((axis, i), {}).get("hiddenByUser") for i in range(start, start + count)]
@@ -360,16 +466,17 @@ def _merge_rect(area_range):
     gid = area_range.get("sheetId", 0)
     top = area_range.get("startRowIndex", 0)
     left = area_range.get("startColumnIndex", 0)
-    return (gid, top, area_range.get("endRowIndex", top + 1),
-            left, area_range.get("endColumnIndex", left + 1))
+    return (gid, top, area_range.get("endRowIndex", top + 1), left, area_range.get("endColumnIndex", left + 1))
 
 
 def _merge_discards(grid, mode, row, col):
     """Each row or column of a directional merge has its own anchor."""
     top, left = grid["startRowIndex"], grid["startColumnIndex"]
-    return (top <= row < grid["endRowIndex"] and left <= col < grid["endColumnIndex"]
-            and ((mode != "MERGE_ROWS" and row != top)
-                 or (mode != "MERGE_COLUMNS" and col != left)))
+    return (
+        top <= row < grid["endRowIndex"]
+        and left <= col < grid["endColumnIndex"]
+        and ((mode != "MERGE_ROWS" and row != top) or (mode != "MERGE_COLUMNS" and col != left))
+    )
 
 
 def _sheet_merges(meta, gid):
@@ -383,8 +490,12 @@ def _sheet_merges(meta, gid):
 def _lost_by_merge(data):
     """Whether a non-anchor cell holds content that merging discards."""
     effective = data.get("effectiveValue")
-    return bool(data.get("userEnteredValue") or "note" in data or "dataValidation" in data
-                or (isinstance(effective, dict) and effective and effective != {"stringValue": ""}))
+    return bool(
+        data.get("userEnteredValue")
+        or "note" in data
+        or "dataValidation" in data
+        or (isinstance(effective, dict) and effective and effective != {"stringValue": ""})
+    )
 
 
 def _existing_merge_non_anchor(meta, gid, row, col):
@@ -418,8 +529,10 @@ _OPTION_FORMATTERS = {
 
 def describe_options(options):
     style_options = options.pop("style", {})
-    check(isinstance(style_options, dict) and set(style_options) <= formatting.STYLE_KEYS,
-          "style の項目を確認してください．折り返しは wrap で指定します．")
+    check(
+        isinstance(style_options, dict) and set(style_options) <= formatting.STYLE_KEYS,
+        "style の項目を確認してください．折り返しは wrap で指定します．",
+    )
     options.update(style_options)
     return "　".join(
         f"{LABELS[key]} {_OPTION_FORMATTERS[key](value) if key in _OPTION_FORMATTERS else show(value)}"
@@ -433,11 +546,15 @@ def insertion_position(position, order, tabs, names):
         return len(order), "末尾"
     if position == "first":
         return 0, "先頭"
-    check(isinstance(position, dict) and set(position) in ({"before"}, {"after"}),
-          "position は first，last，before または after の指定が必要です．")
+    check(
+        isinstance(position, dict) and set(position) in ({"before"}, {"after"}),
+        "position は first，last，before または after の指定が必要です．",
+    )
     side, anchor = next(iter(position.items()))
-    check(type(anchor) is int and anchor in tabs.values() and anchor in order,
-          "配置の基準には tabs にある削除前のタブIDを指定してください．")
+    check(
+        type(anchor) is int and anchor in tabs.values() and anchor in order,
+        "配置の基準には tabs にある削除前のタブIDを指定してください．",
+    )
     label = "直前" if side == "before" else "直後"
     return order.index(anchor) + int(side == "after"), f"{show(names.get(anchor, f'sheet_id:{anchor}'))} の{label}"
 
@@ -464,11 +581,15 @@ def formula_expressions(item):
     # Generic condition values can also carry formulas (CUSTOM_FORMULA and
     # date conditions such as "=TODAY()"); write values are lists of rows.
     if isinstance(item.get("values"), list):
-        expressions.extend(value for value in item["values"]
-                           if isinstance(value, str) and value.startswith("="))
+        expressions.extend(value for value in item["values"] if isinstance(value, str) and value.startswith("="))
     if isinstance(item.get("values"), list):
-        expressions.extend(value["formula"] for row in item["values"] if isinstance(row, list)
-                           for value in row if isinstance(value, dict))
+        expressions.extend(
+            value["formula"]
+            for row in item["values"]
+            if isinstance(row, list)
+            for value in row
+            if isinstance(value, dict)
+        )
     return expressions
 
 
@@ -501,13 +622,19 @@ class _CompileState:
         for name, gid in tabs.items():
             if name != f"sheet_id:{gid}":
                 title(name)
-            check(integer(gid, 0, 2**31-1))
+            check(integer(gid, 0, 2**31 - 1))
             sizes[name] = (LOCAL_TAB_CELLS, MAX_COLUMN)
             if meta:
-                tab = (next((p for p in live.values() if p.get("sheetId", 0) == gid), None)
-                       if name == f"sheet_id:{gid}" else live.get(name))
-                check(tab and tab.get("sheetId", 0) == gid and tab.get("sheetType") == "GRID",
-                      "対象タブの名前・ID・種類が一致しません．", "target_changed")
+                tab = (
+                    next((p for p in live.values() if p.get("sheetId", 0) == gid), None)
+                    if name == f"sheet_id:{gid}"
+                    else live.get(name)
+                )
+                check(
+                    tab and tab.get("sheetId", 0) == gid and tab.get("sheetType") == "GRID",
+                    "対象タブの名前・ID・種類が一致しません．",
+                    "target_changed",
+                )
                 grid = tab["gridProperties"]
                 sizes[name] = grid["rowCount"], grid["columnCount"]
         check(len(set(ids.values())) == len(ids))
@@ -519,13 +646,19 @@ class _CompileState:
             batch.names = dict(titles)  # display only: titles seen by an earlier read
         check(isinstance(plan.checks, list) and len(plan.checks) <= 200)
         for guard in plan.checks:
-            check(isinstance(guard, dict) and set(guard) in ({"sheet", "range"}, {"sheet", "range", "artifact"})
-                  and isinstance(guard["sheet"], str) and guard["sheet"] in tabs and isinstance(guard["range"], str),
-                  "checks には既存タブと照合範囲を指定してください．")
+            check(
+                isinstance(guard, dict)
+                and set(guard) in ({"sheet", "range"}, {"sheet", "range", "artifact"})
+                and isinstance(guard["sheet"], str)
+                and guard["sheet"] in tabs
+                and isinstance(guard["range"], str),
+                "checks には既存タブと照合範囲を指定してください．",
+            )
             name = guard["sheet"]
             grid = area(ids[name], guard["range"], sizes[name])
             if "artifact" in guard:
                 from spsheet_core.outcome import validate_public_artifact_ref
+
                 ref = guard["artifact"]
                 validate_public_artifact_ref(ref)
                 check(ref["scope"] in ("cells", "header"), "照合にはセル共有の参照を指定してください．")
@@ -543,8 +676,11 @@ class _CompileState:
         tab_order = list(batch.names) if meta else list(ids.values())
         if meta and any(isinstance(i, dict) and isinstance(i.get("position"), dict) for i in changes):
             indices = [p.get("index", 0) for p in live.values()]
-            check(all(type(i) is int for i in indices) and sorted(indices) == list(range(len(tab_order))),
-                  "タブの並び順を確認できません．", "target_changed")
+            check(
+                all(type(i) is int for i in indices) and sorted(indices) == list(range(len(tab_order))),
+                "タブの並び順を確認できません．",
+                "target_changed",
+            )
             tab_order = [gid for _, gid in sorted(zip(indices, tab_order))]
         self.tab_order = tab_order
         self.copies = set()
@@ -554,8 +690,7 @@ class _CompileState:
         if self.book_cells is None:
             return
         self.book_cells += delta
-        check(self.book_cells <= LOCAL_TAB_CELLS,
-              "ブック全体のセル数が上限（1,000万セル）を超えます．")
+        check(self.book_cells <= LOCAL_TAB_CELLS, "ブック全体のセル数が上限（1,000万セル）を超えます．")
 
     def add_new_tab(self, name, item):
         check(name.casefold() not in self.names, "同名のタブがあります．")
@@ -640,8 +775,9 @@ def check_ordered_cell_budget(plan, meta, changes, *, allocations=None):
 
 
 def _meta_sheet(meta, gid):
-    return next((s for s in meta["sheets"]
-                 if isinstance(s, dict) and s.get("properties", {}).get("sheetId", 0) == gid), None)
+    return next(
+        (s for s in meta["sheets"] if isinstance(s, dict) and s.get("properties", {}).get("sheetId", 0) == gid), None
+    )
 
 
 def _range_a1(grid):
@@ -650,9 +786,11 @@ def _range_a1(grid):
         return show(grid)
     top, left = grid.get("startRowIndex", 0), grid.get("startColumnIndex", 0)
     bottom, right = grid.get("endRowIndex"), grid.get("endColumnIndex")
-    if any(type(v) is not int or v < 0 for v in (top, left)) \
-            or (bottom is not None and (type(bottom) is not int or bottom <= top)) \
-            or (right is not None and (type(right) is not int or right <= left)):
+    if (
+        any(type(v) is not int or v < 0 for v in (top, left))
+        or (bottom is not None and (type(bottom) is not int or bottom <= top))
+        or (right is not None and (type(right) is not int or right <= left))
+    ):
         return show(grid)
     first = cell(top + 1, left + 1)
     if bottom is None or right is None:
@@ -662,25 +800,42 @@ def _range_a1(grid):
 
 
 def _bounding_range(sources):
-    boxes = [s for s in sources if isinstance(s, dict)
-             and all(type(s.get(k, 0)) is int and s.get(k, 0) >= 0
-                     for k in ("startRowIndex", "startColumnIndex"))]
+    boxes = [
+        s
+        for s in sources
+        if isinstance(s, dict)
+        and all(type(s.get(k, 0)) is int and s.get(k, 0) >= 0 for k in ("startRowIndex", "startColumnIndex"))
+    ]
     if not boxes:
         return None
-    return _range_a1(dict(
-        startRowIndex=min(s.get("startRowIndex", 0) for s in boxes),
-        startColumnIndex=min(s.get("startColumnIndex", 0) for s in boxes),
-        endRowIndex=max(s["endRowIndex"] for s in boxes if type(s.get("endRowIndex")) is int) \
-            if any(type(s.get("endRowIndex")) is int for s in boxes) else None,
-        endColumnIndex=max(s["endColumnIndex"] for s in boxes if type(s.get("endColumnIndex")) is int) \
-            if any(type(s.get("endColumnIndex")) is int for s in boxes) else None))
+    return _range_a1(
+        dict(
+            startRowIndex=min(s.get("startRowIndex", 0) for s in boxes),
+            startColumnIndex=min(s.get("startColumnIndex", 0) for s in boxes),
+            endRowIndex=max(s["endRowIndex"] for s in boxes if type(s.get("endRowIndex")) is int)
+            if any(type(s.get("endRowIndex")) is int for s in boxes)
+            else None,
+            endColumnIndex=max(s["endColumnIndex"] for s in boxes if type(s.get("endColumnIndex")) is int)
+            if any(type(s.get("endColumnIndex")) is int for s in boxes)
+            else None,
+        )
+    )
 
 
 _CHART_KIND_LABELS = {
-    "LINE": "折れ線", "COLUMN": "縦棒", "BAR": "横棒", "AREA": "面", "SCATTER": "散布図",
-    "pieChart": "円グラフ", "histogramChart": "ヒストグラム", "bubbleChart": "バブル図",
-    "orgChart": "組織図", "waterfallChart": "滝グラフ", "candlestickChart": "ローソク足グラフ",
-    "treemapChart": "ツリーマップ", "scorecardChart": "スコアカード",
+    "LINE": "折れ線",
+    "COLUMN": "縦棒",
+    "BAR": "横棒",
+    "AREA": "面",
+    "SCATTER": "散布図",
+    "pieChart": "円グラフ",
+    "histogramChart": "ヒストグラム",
+    "bubbleChart": "バブル図",
+    "orgChart": "組織図",
+    "waterfallChart": "滝グラフ",
+    "candlestickChart": "ローソク足グラフ",
+    "treemapChart": "ツリーマップ",
+    "scorecardChart": "スコアカード",
 }
 
 
@@ -694,27 +849,69 @@ def _chart_kind_label(spec):
     return "種類不明"
 
 
-_CHART_KIND_KEYS = ("basicChart", "pieChart", "bubbleChart", "candlestickChart", "orgChart",
-                    "histogramChart", "waterfallChart", "treemapChart", "scorecardChart")
+_CHART_KIND_KEYS = (
+    "basicChart",
+    "pieChart",
+    "bubbleChart",
+    "candlestickChart",
+    "orgChart",
+    "histogramChart",
+    "waterfallChart",
+    "treemapChart",
+    "scorecardChart",
+)
 
 # ChartSpec fields outside the kind bodies, and the body/entry fields each
 # kind actually carries. Anything else in a fetched spec is not sent back.
-_CHART_SPEC_KEYS = ("altText", "backgroundColor", "backgroundColorStyle", "dataSourceChartProperties",
-                    "filterSpecs", "fontName", "hiddenDimensionStrategy", "maximized", "sortSpecs",
-                    "subtitle", "subtitleTextFormat", "subtitleTextPosition", "titleTextFormat",
-                    "titleTextPosition")
+_CHART_SPEC_KEYS = (
+    "altText",
+    "backgroundColor",
+    "backgroundColorStyle",
+    "dataSourceChartProperties",
+    "filterSpecs",
+    "fontName",
+    "hiddenDimensionStrategy",
+    "maximized",
+    "sortSpecs",
+    "subtitle",
+    "subtitleTextFormat",
+    "subtitleTextPosition",
+    "titleTextFormat",
+    "titleTextPosition",
+)
 _CHART_BODY_KEYS = {
-    "basicChart": {"axis", "chartType", "compareMode", "domains", "headerCount", "interpolateNulls",
-                   "legendPosition", "lineSmoothing", "series", "stackedType", "threeDimensional",
-                   "totalDataLabel"},
+    "basicChart": {
+        "axis",
+        "chartType",
+        "compareMode",
+        "domains",
+        "headerCount",
+        "interpolateNulls",
+        "legendPosition",
+        "lineSmoothing",
+        "series",
+        "stackedType",
+        "threeDimensional",
+        "totalDataLabel",
+    },
     "pieChart": {"domain", "legendPosition", "pieHole", "series", "threeDimensional"},
-    "histogramChart": {"bucketSize", "legendPosition", "outlierPercentile", "series",
-                       "showItemDividers"},
+    "histogramChart": {"bucketSize", "legendPosition", "outlierPercentile", "series", "showItemDividers"},
 }
 _CHART_ENTRY_KEYS = {
-    "basicChart": {"domains": {"domain", "reversed"},
-                   "series": {"color", "colorStyle", "dataLabel", "lineStyle", "pointStyle",
-                              "series", "styleOverrides", "targetAxis", "type"}},
+    "basicChart": {
+        "domains": {"domain", "reversed"},
+        "series": {
+            "color",
+            "colorStyle",
+            "dataLabel",
+            "lineStyle",
+            "pointStyle",
+            "series",
+            "styleOverrides",
+            "targetAxis",
+            "type",
+        },
+    },
     "histogramChart": {"series": {"barColor", "barColorStyle", "data"}},
 }
 
@@ -736,8 +933,11 @@ def _existing_chart_kind(spec):
     if isinstance(spec.get("histogramChart"), dict):
         return "HISTOGRAM"
     basic = spec.get("basicChart")
-    if isinstance(basic, dict) and isinstance(basic.get("chartType"), str) \
-            and basic["chartType"] not in ("BASIC_CHART_TYPE_UNSPECIFIED", ""):
+    if (
+        isinstance(basic, dict)
+        and isinstance(basic.get("chartType"), str)
+        and basic["chartType"] not in ("BASIC_CHART_TYPE_UNSPECIFIED", "")
+    ):
         return basic["chartType"]
     for key in _CHART_KIND_KEYS:
         if key in spec and key not in ("basicChart", "pieChart", "histogramChart"):
@@ -770,8 +970,7 @@ def _merged_chart_spec(found_spec, built_spec, kind):
         # the like) stay with their series; sourceRange is rebuilt.
         if isinstance(fresh_data, dict) and isinstance(stale_data, dict):
             for extra, value in stale_data.items():
-                if extra in ("aggregateType", "columnReference", "groupRule") \
-                        and extra not in fresh_data:
+                if extra in ("aggregateType", "columnReference", "groupRule") and extra not in fresh_data:
                     fresh_data[extra] = copy.deepcopy(value)
 
     for key, value in old_body.items():
@@ -843,11 +1042,11 @@ def _chart_data_nodes(spec, kind_key):
             return None
         return [entry.get("data") if isinstance(entry, dict) else None for entry in series]
     domains, series = body.get("domains"), body.get("series")
-    if (domains is not None and not isinstance(domains, list)) \
-            or (series is not None and not isinstance(series, list)):
+    if (domains is not None and not isinstance(domains, list)) or (series is not None and not isinstance(series, list)):
         return None
-    return ([entry.get("domain") if isinstance(entry, dict) else None for entry in domains or []]
-            + [entry.get("series") if isinstance(entry, dict) else None for entry in series or []])
+    return [entry.get("domain") if isinstance(entry, dict) else None for entry in domains or []] + [
+        entry.get("series") if isinstance(entry, dict) else None for entry in series or []
+    ]
 
 
 def _normalized_chart_source(node, gid):
@@ -861,8 +1060,13 @@ def _normalized_chart_source(node, gid):
     if not isinstance(sources, list) or len(sources) != 1:
         return None
     source = sources[0]
-    if not isinstance(source, dict) or set(source) - {"sheetId", "startRowIndex", "endRowIndex",
-                                                      "startColumnIndex", "endColumnIndex"}:
+    if not isinstance(source, dict) or set(source) - {
+        "sheetId",
+        "startRowIndex",
+        "endRowIndex",
+        "startColumnIndex",
+        "endColumnIndex",
+    }:
         return None
     values = {}
     # An omitted sheetId means sheet 0 (as elsewhere in this module), never
@@ -878,9 +1082,11 @@ def _normalized_chart_source(node, gid):
         if type(value) is not int or value < 0:
             return None
         values[key] = value
-    if values["sheetId"] != gid \
-            or not values["startRowIndex"] < values["endRowIndex"] \
-            or not values["startColumnIndex"] < values["endColumnIndex"]:
+    if (
+        values["sheetId"] != gid
+        or not values["startRowIndex"] < values["endRowIndex"]
+        or not values["startColumnIndex"] < values["endColumnIndex"]
+    ):
         return None
     return values
 
@@ -898,46 +1104,68 @@ def _check_chart_sources_expressible(old_spec, kind, gid):
     """
     kind_key = _chart_kind_key(kind)
     body = old_spec.get(kind_key) if isinstance(old_spec, dict) else None
-    check(isinstance(body, dict),
-          "既存グラフの参照範囲を確認できません．手動で確認してください．", "manual_review_required")
+    check(
+        isinstance(body, dict),
+        "既存グラフの参照範囲を確認できません．手動で確認してください．",
+        "manual_review_required",
+    )
     if kind_key == "basicChart":
         domains, series = body.get("domains"), body.get("series")
-        check(isinstance(domains, list) and len(domains) == 1
-              and isinstance(series, list) and len(series) >= 1,
-              "既存グラフはドメイン1つと系列1つ以上が必要です．手動で確認してください．",
-              "manual_review_required")
+        check(
+            isinstance(domains, list) and len(domains) == 1 and isinstance(series, list) and len(series) >= 1,
+            "既存グラフはドメイン1つと系列1つ以上が必要です．手動で確認してください．",
+            "manual_review_required",
+        )
     elif kind_key == "histogramChart":
         series = body.get("series")
-        check(isinstance(series, list) and len(series) >= 1,
-              "既存グラフには系列が1つ以上必要です．手動で確認してください．",
-              "manual_review_required")
+        check(
+            isinstance(series, list) and len(series) >= 1,
+            "既存グラフには系列が1つ以上必要です．手動で確認してください．",
+            "manual_review_required",
+        )
     nodes = _chart_data_nodes(old_spec, kind_key)
-    check(nodes,
-          "既存グラフの参照範囲を確認できません．手動で確認してください．", "manual_review_required")
-    check(any(isinstance(node, dict) and "sourceRange" in node for node in nodes),
-          "既存グラフの現在の参照範囲を確認できません．手動で確認してください．",
-          "manual_review_required")
+    check(nodes, "既存グラフの参照範囲を確認できません．手動で確認してください．", "manual_review_required")
+    check(
+        any(isinstance(node, dict) and "sourceRange" in node for node in nodes),
+        "既存グラフの現在の参照範囲を確認できません．手動で確認してください．",
+        "manual_review_required",
+    )
     sources = [_normalized_chart_source(node, gid) for node in nodes]
-    check(all(source is not None for source in sources),
-          "既存グラフの参照は別タブまたは複数の範囲に分かれており，指定範囲で表せません．手動で確認してください．",
-          "manual_review_required")
+    check(
+        all(source is not None for source in sources),
+        "既存グラフの参照は別タブまたは複数の範囲に分かれており，指定範囲で表せません．手動で確認してください．",
+        "manual_review_required",
+    )
     top = min(source["startRowIndex"] for source in sources)
     bottom = max(source["endRowIndex"] for source in sources)
     left = min(source["startColumnIndex"] for source in sources)
     right = max(source["endColumnIndex"] for source in sources)
-    check(len(sources) == right - left and all(
-        source == dict(sheetId=gid, startRowIndex=top, endRowIndex=bottom,
-                       startColumnIndex=left + index, endColumnIndex=left + index + 1)
-        for index, source in enumerate(sources)),
+    check(
+        len(sources) == right - left
+        and all(
+            source
+            == dict(
+                sheetId=gid,
+                startRowIndex=top,
+                endRowIndex=bottom,
+                startColumnIndex=left + index,
+                endColumnIndex=left + index + 1,
+            )
+            for index, source in enumerate(sources)
+        ),
         "既存グラフの参照は連続した範囲として表せません．手動で確認してください．",
-        "manual_review_required")
+        "manual_review_required",
+    )
 
 
 def _chart_before(entry):
     spec = entry.get("spec", {}) if isinstance(entry, dict) else {}
     title_text = spec.get("title") if isinstance(spec, dict) else None
-    return (_chart_kind_label(spec), title_text if isinstance(title_text, str) else "",
-            _bounding_range(list(_chart_sources(spec))) if isinstance(spec, dict) else None)
+    return (
+        _chart_kind_label(spec),
+        title_text if isinstance(title_text, str) else "",
+        _bounding_range(list(_chart_sources(spec))) if isinstance(spec, dict) else None,
+    )
 
 
 def _find_chart(meta, gid, chart_id):
@@ -963,9 +1191,14 @@ def _find_banding(meta, gid, banding_id):
     if not isinstance(entries, list):
         return None
     # bandedRangeId is an integer (bandedRangeReference is a different type).
-    return next((e for e in entries if isinstance(e, dict)
-                 and type(e.get("bandedRangeId")) is int
-                 and e.get("bandedRangeId") == banding_id), None)
+    return next(
+        (
+            e
+            for e in entries
+            if isinstance(e, dict) and type(e.get("bandedRangeId")) is int and e.get("bandedRangeId") == banding_id
+        ),
+        None,
+    )
 
 
 def _find_groups(meta, gid, axis, start, count):
@@ -974,23 +1207,25 @@ def _find_groups(meta, gid, axis, start, count):
     entries = sheet.get(key, []) if sheet else []
     if not isinstance(entries, list):
         return []
-    return [entry for entry in entries
-            if isinstance(entry, dict)
-            and isinstance(entry.get("range"), dict)
-            and entry["range"].get("dimension") == axis
-            and entry["range"].get("sheetId", gid) == gid
-            and entry["range"].get("startIndex", 0) == start - 1
-            and entry["range"].get("endIndex") == start - 1 + count
-            and type(entry["range"].get("startIndex", 0)) is int
-            and type(entry["range"].get("endIndex")) is int]
+    return [
+        entry
+        for entry in entries
+        if isinstance(entry, dict)
+        and isinstance(entry.get("range"), dict)
+        and entry["range"].get("dimension") == axis
+        and entry["range"].get("sheetId", gid) == gid
+        and entry["range"].get("startIndex", 0) == start - 1
+        and entry["range"].get("endIndex") == start - 1 + count
+        and type(entry["range"].get("startIndex", 0)) is int
+        and type(entry["range"].get("endIndex")) is int
+    ]
 
 
 def _find_group(meta, gid, axis, start, count):
     groups = _find_groups(meta, gid, axis, start, count)
     # Several groups can share one range at different depths. Naming just the
     # range would pick one arbitrarily, so callers must stop instead.
-    check(len(groups) <= 1, "対象の行・列グループを特定できません．手動で確認してください．",
-          "manual_review_required")
+    check(len(groups) <= 1, "対象の行・列グループを特定できません．手動で確認してください．", "manual_review_required")
     return groups[0] if groups else None
 
 
@@ -999,8 +1234,11 @@ def _source_pivot(state, item):
     source = item["source"]
     state.touched.add(source)
     check(not state.append_only.setdefault(source, False), "追記は同じタブを参照する操作と分けてください．")
-    check(isinstance(item["groups"], list) and isinstance(item["metrics"], list)
-          and all(isinstance(m, list) for m in item["metrics"]))
+    check(
+        isinstance(item["groups"], list)
+        and isinstance(item["metrics"], list)
+        and all(isinstance(m, list) for m in item["metrics"])
+    )
     pivot = Pivot(state.ids[source], item["area"], item["groups"], item["metrics"])
     _, top, right, bottom = pivot.bounds
     check((bottom or top + 1) <= state.sizes[source][0] and right <= state.sizes[source][1])
@@ -1023,16 +1261,22 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
     if op == "add":
         rows, cols = item["rows"], item["cols"]
         state.visible.add(gid)
-        request = {"addSheet": {"properties": dict(sheetId=gid, title=name,
-                   gridProperties=dict(rowCount=rows, columnCount=cols))}}
+        request = {
+            "addSheet": {
+                "properties": dict(sheetId=gid, title=name, gridProperties=dict(rowCount=rows, columnCount=cols))
+            }
+        }
         if item.get("position", "last") != "last":
             request["addSheet"]["properties"]["index"] = ctx["at"]
         return request
     if op == "duplicate":
         if not item.get("hidden"):
             state.visible.add(gid)
-        return {"duplicateSheet": dict(sourceSheetId=ctx["source_id"], newSheetId=gid,
-                                       newSheetName=name, insertSheetIndex=ctx["at"])}
+        return {
+            "duplicateSheet": dict(
+                sourceSheetId=ctx["source_id"], newSheetId=gid, newSheetName=name, insertSheetIndex=ctx["at"]
+            )
+        }
     if op in ("visibility", "tabColor"):
         props = {"sheetId": gid}
         if op == "visibility":
@@ -1055,7 +1299,7 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
     if op in ("insert", "remove", "move"):
         axis, start, count = item["axis"], item["start"], item["count"]
         size, end = state.check_dimension(name, axis, start, count, op)
-        dim = dict(sheetId=gid, dimension=axis, startIndex=start-1, endIndex=end)
+        dim = dict(sheetId=gid, dimension=axis, startIndex=start - 1, endIndex=end)
         unit = "行" if axis == "ROWS" else "列"
         span = f"{start}～{end} {unit}目（{count} {unit}分）"
         batch.lines[-1] += span
@@ -1071,8 +1315,8 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             state.resize(name, axis, size - count)
             return {"deleteDimension": {"range": dim}}
         before = item["before"]
-        check(integer(before, 1, size+1) and not start <= before <= end + 1)
-        return {"moveDimension": dict(source=dim, destinationIndex=before-1)}
+        check(integer(before, 1, size + 1) and not start <= before <= end + 1)
+        return {"moveDimension": dict(source=dim, destinationIndex=before - 1)}
     if op == "append":
         values = item["values"]
         check(isinstance(values, list) and values and isinstance(values[0], list) and values[0])
@@ -1080,10 +1324,14 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         rows = []
         for row in values:
             check(isinstance(row, list) and len(row) == len(values[0]))
-            check(all(v is not None and not isinstance(v, dict) for v in row),
-                  "追記には文字列・数値・真偽値だけを指定してください．")
+            check(
+                all(v is not None and not isinstance(v, dict) for v in row),
+                "追記には文字列・数値・真偽値だけを指定してください．",
+            )
             rows.append({"values": [{"userEnteredValue": entered(v)} for v in row]})
-        batch.lines[-1] += f"　A列から {len(rows)} 行（行位置は適用時に決定）\n" + "\n".join("    " + show(row) for row in values)
+        batch.lines[-1] += f"　A列から {len(rows)} 行（行位置は適用時に決定）\n" + "\n".join(
+            "    " + show(row) for row in values
+        )
         return {"appendCells": {"sheetId": gid, "rows": rows, "fields": "userEnteredValue"}}
     if op == "write":
         values = item["values"]
@@ -1095,24 +1343,27 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             cells = []
             for c, value in enumerate(row, x):
                 check((gid, r, c) not in state.written, "同じセルへの入力が重複しています．")
-                check((gid, r, c) not in state.text_runs,
-                      "部分書式を指定したセルへは同じ変更案で値を入力できません．")
+                check((gid, r, c) not in state.text_runs, "部分書式を指定したセルへは同じ変更案で値を入力できません．")
                 for merged, mode in state.plan_merges.get(gid, []):
-                    check(not _merge_discards(merged, mode, r, c),
-                          "結合範囲の左上以外のセルへは入力できません．")
+                    check(not _merge_discards(merged, mode, r, c), "結合範囲の左上以外のセルへは入力できません．")
                 if meta:
-                    check(not _existing_merge_non_anchor(meta, gid, r, c),
-                          "既存の結合範囲の左上以外のセルへは入力できません．", "target_changed")
+                    check(
+                        not _existing_merge_non_anchor(meta, gid, r, c),
+                        "既存の結合範囲の左上以外のセルへは入力できません．",
+                        "target_changed",
+                    )
                 for anchor in state.pivot_outputs.get(gid, ()):
-                    check(not (r >= anchor[0] and c >= anchor[1]),
-                          "ピボットテーブルの出力範囲に重なるセルへは入力できません．"
-                          "ピボットテーブルを作成する変更案を分けてください．")
+                    check(
+                        not (r >= anchor[0] and c >= anchor[1]),
+                        "ピボットテーブルの出力範囲に重なるセルへは入力できません．"
+                        "ピボットテーブルを作成する変更案を分けてください．",
+                    )
                 state.written.add((gid, r, c))
                 v = entered(value)
                 batch.formulas |= "formulaValue" in v
                 cells.append({"userEnteredValue": v} if v else {})
                 if value is None and meta is None and name in tabs:
-                    batch.deletions.append(f"{show(name)} {cell(r+1,c+1)} の値を消去")
+                    batch.deletions.append(f"{show(name)} {cell(r + 1, c + 1)} の値を消去")
             data.append({"values": cells})
         batch.writes.append((index, name, grid, data, item["range"]))
         return {"updateCells": {"range": grid, "rows": data, "fields": "userEnteredValue"}}
@@ -1122,16 +1373,20 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         col = column_number(item["column"]) - 1
         check(grid["startColumnIndex"] <= col < grid["endColumnIndex"])
         if meta:
-            check(not _existing_merge_overlaps(meta, gid, grid),
-                  "既存の結合範囲と重なる範囲は並べ替えできません．結合範囲を含まない範囲で指定してください．",
-                  "target_changed")
+            check(
+                not _existing_merge_overlaps(meta, gid, grid),
+                "既存の結合範囲と重なる範囲は並べ替えできません．結合範囲を含まない範囲で指定してください．",
+                "target_changed",
+            )
         return {"sortRange": {"range": grid, "sortSpecs": [dict(dimensionIndex=col, sortOrder=order)]}}
     if op == "format":
         if set(item["style"]) & formatting.TEXT_FORMAT_KEYS:
-            cells = {(gid, y, x) for y in range(grid["startRowIndex"], grid["endRowIndex"])
-                     for x in range(grid["startColumnIndex"], grid["endColumnIndex"])}
-            check(not cells & state.text_runs,
-                  "部分書式を指定したセルへは同じ変更案で文字書式を設定できません．")
+            cells = {
+                (gid, y, x)
+                for y in range(grid["startRowIndex"], grid["endRowIndex"])
+                for x in range(grid["startColumnIndex"], grid["endColumnIndex"])
+            }
+            check(not cells & state.text_runs, "部分書式を指定したセルへは同じ変更案で文字書式を設定できません．")
             state.text_formatted |= cells
         return formatting.compile_format(grid, item["style"])
     if op == "conditional":
@@ -1144,14 +1399,21 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         return request
     if op == "pivot":
         source = item["source"]
-        check(name not in tabs and source in tabs and source not in state.structural,
-              "ピボットの出力先には新規タブ，元データには既存のタブを指定してください．")
+        check(
+            name not in tabs and source in tabs and source not in state.structural,
+            "ピボットの出力先には新規タブ，元データには既存のタブを指定してください．",
+        )
         pivot = _source_pivot(state, item)
         check((gid, 0, 0) not in state.written)
-        check(not any(sheet == gid and row >= 0 and col >= 0
-                      for sheet, row, col in state.written if (sheet, row, col) != (gid, 0, 0)),
-              "ピボットテーブルの出力範囲に重なるセルへは入力できません．"
-              "ピボットテーブルを作成する変更案を分けてください．")
+        check(
+            not any(
+                sheet == gid and row >= 0 and col >= 0
+                for sheet, row, col in state.written
+                if (sheet, row, col) != (gid, 0, 0)
+            ),
+            "ピボットテーブルの出力範囲に重なるセルへは入力できません．"
+            "ピボットテーブルを作成する変更案を分けてください．",
+        )
         state.written.add((gid, 0, 0))
         state.pivot_outputs.setdefault(gid, []).append((0, 0))
         return pivot.request(gid)
@@ -1160,24 +1422,41 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         anchor = area(gid, item["anchor"], sizes[name])
         return {"addChart": chart(grid, item["kind"], item["title"], anchor)}
     if op == "freeze":
-        check(integer(item["frozenRows"], 0, sizes[name][0]) and integer(item["frozenCols"], 0, sizes[name][1]),
-              "固定する行数・列数がタブの範囲を超えています．")
-        return {"updateSheetProperties": {"properties": dict(
-            sheetId=gid, gridProperties=dict(frozenRowCount=item["frozenRows"],
-                                            frozenColumnCount=item["frozenCols"])),
-            "fields": "gridProperties.frozenRowCount,gridProperties.frozenColumnCount"}}
+        check(
+            integer(item["frozenRows"], 0, sizes[name][0]) and integer(item["frozenCols"], 0, sizes[name][1]),
+            "固定する行数・列数がタブの範囲を超えています．",
+        )
+        return {
+            "updateSheetProperties": {
+                "properties": dict(
+                    sheetId=gid,
+                    gridProperties=dict(frozenRowCount=item["frozenRows"], frozenColumnCount=item["frozenCols"]),
+                ),
+                "fields": "gridProperties.frozenRowCount,gridProperties.frozenColumnCount",
+            }
+        }
     if op == "dimension":
         axis, start, count = item["axis"], item["start"], item["count"]
         _, end = state.check_dimension(name, axis, start, count, op)
         dim = dict(sheetId=gid, dimension=axis, startIndex=start - 1, endIndex=end)
         if "size" in item:
             check(integer(item["size"], 1, 100000), "size は 1〜100000 の整数（px）で指定してください．")
-            return {"updateDimensionProperties": {"range": dim,
-                    "properties": {"pixelSize": item["size"]}, "fields": "pixelSize"}}
+            return {
+                "updateDimensionProperties": {
+                    "range": dim,
+                    "properties": {"pixelSize": item["size"]},
+                    "fields": "pixelSize",
+                }
+            }
         if "hidden" in item:
             check(type(item["hidden"]) is bool, "hidden は true または false で指定してください．")
-            return {"updateDimensionProperties": {"range": dim,
-                    "properties": {"hiddenByUser": item["hidden"]}, "fields": "hiddenByUser"}}
+            return {
+                "updateDimensionProperties": {
+                    "range": dim,
+                    "properties": {"hiddenByUser": item["hidden"]},
+                    "fields": "hiddenByUser",
+                }
+            }
         return {"autoResizeDimensions": {"dimensions": dim}}
     if op in ("merge", "unmerge"):
         rect = _merge_rect(grid)
@@ -1191,19 +1470,27 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             check(mode in MERGE_MODES, "mode は MERGE_ALL，MERGE_COLUMNS，MERGE_ROWS のいずれかです．")
             span_rows = grid["endRowIndex"] - grid["startRowIndex"]
             span_cols = grid["endColumnIndex"] - grid["startColumnIndex"]
-            check((mode == "MERGE_ALL" and span_rows >= 2 and span_cols >= 2)
-                  or (mode == "MERGE_COLUMNS" and span_rows >= 2)
-                  or (mode == "MERGE_ROWS" and span_cols >= 2),
-                  "結合する範囲が mode に対して小さすぎます．")
-            check(all(not overlaps(other) for other, _ in state.plan_merges.get(gid, [])),
-                  "結合範囲が重複しています．")
+            check(
+                (mode == "MERGE_ALL" and span_rows >= 2 and span_cols >= 2)
+                or (mode == "MERGE_COLUMNS" and span_rows >= 2)
+                or (mode == "MERGE_ROWS" and span_cols >= 2),
+                "結合する範囲が mode に対して小さすぎます．",
+            )
+            check(all(not overlaps(other) for other, _ in state.plan_merges.get(gid, [])), "結合範囲が重複しています．")
             if meta:
-                check(all(not overlaps(other) for other in _sheet_merges(meta, gid)),
-                      "既に結合されている範囲と重なります．", "target_changed")
-            check(not any(sheet == gid and _merge_discards(grid, mode, row, col)
-                          for cells in (state.written, state.noted)
-                          for sheet, row, col in cells),
-                  "結合で同じ変更案の値またはメモが失われます．")
+                check(
+                    all(not overlaps(other) for other in _sheet_merges(meta, gid)),
+                    "既に結合されている範囲と重なります．",
+                    "target_changed",
+                )
+            check(
+                not any(
+                    sheet == gid and _merge_discards(grid, mode, row, col)
+                    for cells in (state.written, state.noted)
+                    for sheet, row, col in cells
+                ),
+                "結合で同じ変更案の値またはメモが失われます．",
+            )
             state.plan_merges.setdefault(gid, []).append((grid, mode))
             return {"mergeCells": {"range": grid, "mergeType": mode}}
         planned = state.plan_merges.get(gid, [])
@@ -1213,24 +1500,30 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             return {"unmergeCells": {"range": grid}}
         check(not planned, "解除する結合がこの変更案の結合と一致しません．")
         if meta:
-            check(any(_merge_rect(other) == rect for other in _sheet_merges(meta, gid)),
-                  "解除する結合範囲が現在の結合と一致しません．", "target_changed")
+            check(
+                any(_merge_rect(other) == rect for other in _sheet_merges(meta, gid)),
+                "解除する結合範囲が現在の結合と一致しません．",
+                "target_changed",
+            )
         return {"unmergeCells": {"range": grid}}
     if op == "note":
         text = item["text"]
         if text is not None:
-            check(isinstance(text, str) and len(text) <= 50000
-                  and all(c.isprintable() or c in "\n\t" for c in text),
-                  "メモの内容を確認してください．")
+            check(
+                isinstance(text, str) and len(text) <= 50000 and all(c.isprintable() or c in "\n\t" for c in text),
+                "メモの内容を確認してください．",
+            )
         for y in range(grid["startRowIndex"], grid["endRowIndex"]):
             for x in range(grid["startColumnIndex"], grid["endColumnIndex"]):
                 check((gid, y, x) not in state.noted, "同じセルへのメモ指定が重複しています．")
                 for merged, mode in state.plan_merges.get(gid, []):
-                    check(not _merge_discards(merged, mode, y, x),
-                          "結合範囲の左上以外のセルへはメモを設定できません．")
+                    check(not _merge_discards(merged, mode, y, x), "結合範囲の左上以外のセルへはメモを設定できません．")
                 if meta:
-                    check(not _existing_merge_non_anchor(meta, gid, y, x),
-                          "既存の結合範囲の左上以外のセルへはメモを設定できません．", "target_changed")
+                    check(
+                        not _existing_merge_non_anchor(meta, gid, y, x),
+                        "既存の結合範囲の左上以外のセルへはメモを設定できません．",
+                        "target_changed",
+                    )
                 state.noted.add((gid, y, x))
         return {"repeatCell": {"range": grid, "cell": {"note": text} if text else {}, "fields": "note"}}
     if op in ("chartUpdate", "chartDelete"):
@@ -1238,13 +1531,18 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         check(integer(chart_id, 0, 2**31 - 1), "グラフのIDを確認してください．")
         chart_key = (gid, chart_id)
         if op == "chartDelete":
-            check(chart_key not in state.chart_deletes and chart_key not in state.chart_updates
-                  and chart_key not in state.chart_position_fields,
-                  "同じグラフの変更と削除を同じ変更案に併用できません．変更案を分けてください．")
+            check(
+                chart_key not in state.chart_deletes
+                and chart_key not in state.chart_updates
+                and chart_key not in state.chart_position_fields,
+                "同じグラフの変更と削除を同じ変更案に併用できません．変更案を分けてください．",
+            )
             state.chart_deletes.add(chart_key)
         else:
-            check(chart_key not in state.chart_updates and chart_key not in state.chart_deletes,
-                  "同じグラフの更新を同じ変更案で複数回指定できません．変更案を分けてください．")
+            check(
+                chart_key not in state.chart_updates and chart_key not in state.chart_deletes,
+                "同じグラフの更新を同じ変更案で複数回指定できません．変更案を分けてください．",
+            )
             state.chart_updates.add(chart_key)
         number, found = (None, None)
         if meta:
@@ -1258,21 +1556,31 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         # Same kinds as creation. The kind of an existing chart cannot be
         # changed here; updateChartSpec without a field mask replaces the
         # whole spec, so unrelated settings are carried over by the merge.
-        check(item["kind"] in ("LINE", "COLUMN", "BAR", "AREA", "SCATTER", "COMBO", "PIE", "HISTOGRAM"),
-              "グラフの更新では種類に LINE，COLUMN，BAR，AREA，SCATTER，COMBO，PIE，HISTOGRAM だけを指定できます．")
-        built = chart(grid, item["kind"], item["title"],
-                      dict(sheetId=gid, startRowIndex=0, startColumnIndex=0))["chart"]["spec"]
+        check(
+            item["kind"] in ("LINE", "COLUMN", "BAR", "AREA", "SCATTER", "COMBO", "PIE", "HISTOGRAM"),
+            "グラフの更新では種類に LINE，COLUMN，BAR，AREA，SCATTER，COMBO，PIE，HISTOGRAM だけを指定できます．",
+        )
+        built = chart(grid, item["kind"], item["title"], dict(sheetId=gid, startRowIndex=0, startColumnIndex=0))[
+            "chart"
+        ]["spec"]
         if found is not None:
             old_spec = found.get("spec", {}) if isinstance(found.get("spec"), dict) else {}
-            check("dataSourceChartProperties" not in old_spec,
-                  "データソースグラフは更新できません．", "manual_review_required")
+            check(
+                "dataSourceChartProperties" not in old_spec,
+                "データソースグラフは更新できません．",
+                "manual_review_required",
+            )
             existing_kind = _existing_chart_kind(old_spec)
-            check(existing_kind is not None,
-                  "既存グラフの種類を確認できません．手動で確認してください．",
-                  "manual_review_required")
-            check(existing_kind == item["kind"],
-                  "グラフの種類をまたぐ変更はできません．種類を変える場合は作り直してください．",
-                  "manual_review_required")
+            check(
+                existing_kind is not None,
+                "既存グラフの種類を確認できません．手動で確認してください．",
+                "manual_review_required",
+            )
+            check(
+                existing_kind == item["kind"],
+                "グラフの種類をまたぐ変更はできません．種類を変える場合は作り直してください．",
+                "manual_review_required",
+            )
             _check_chart_sources_expressible(old_spec, item["kind"], gid)
             spec = _merged_chart_spec(old_spec, built, item["kind"])
             old_kind, old_title, old_range = _chart_before(found)
@@ -1286,10 +1594,8 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             new_count = _chart_series_count(built, kind_key)
             if old_count is not None and new_count is not None and old_count != new_count:
                 if new_count < old_count:
-                    gone = (f"系列 {old_count}" if new_count + 1 == old_count
-                            else f"系列 {new_count + 1}〜{old_count}")
-                    parts.append(f"系列数 {old_count} → {new_count}"
-                                 f"（消える{gone}の設定は保持されません）")
+                    gone = f"系列 {old_count}" if new_count + 1 == old_count else f"系列 {new_count + 1}〜{old_count}"
+                    parts.append(f"系列数 {old_count} → {new_count}（消える{gone}の設定は保持されません）")
                 else:
                     parts.append(f"系列数 {old_count} → {new_count}（追加される系列は既定の設定です）")
             batch.lines[-1] += f"\n    グラフ {number}　" + ("　".join(parts) if parts else "変更なし")
@@ -1300,14 +1606,20 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         chart_id = item["id"]
         check(integer(chart_id, 0, 2**31 - 1), "グラフのIDを確認してください．")
         position_key = (gid, chart_id)
-        check(position_key not in state.chart_deletes,
-              "同じグラフの削除と位置の変更を同じ変更案に併用できません．変更案を分けてください．")
-        specified_fields = [api_name for item_key, api_name in
-                            (("anchor", "anchorCell"), ("width", "widthPixels"),
-                             ("height", "heightPixels")) if item_key in item]
+        check(
+            position_key not in state.chart_deletes,
+            "同じグラフの削除と位置の変更を同じ変更案に併用できません．変更案を分けてください．",
+        )
+        specified_fields = [
+            api_name
+            for item_key, api_name in (("anchor", "anchorCell"), ("width", "widthPixels"), ("height", "heightPixels"))
+            if item_key in item
+        ]
         seen_fields = state.chart_position_fields.setdefault(position_key, set())
-        check(not (set(specified_fields) & seen_fields),
-              "同じグラフの同じ位置項目を同じ変更案で複数回指定できません．変更案を分けてください．")
+        check(
+            not (set(specified_fields) & seen_fields),
+            "同じグラフの同じ位置項目を同じ変更案で複数回指定できません．変更案を分けてください．",
+        )
         seen_fields.update(specified_fields)
         specified_overlay = {}
         number, found = (None, None)
@@ -1318,18 +1630,21 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         old_anchor = old_width = old_height = None
         if found is not None:
             position = found.get("position", {}) if isinstance(found.get("position"), dict) else {}
-            check(not position.get("newSheet"), "新しいタブに置かれたグラフはこの操作で変更できません．",
-                  "manual_review_required")
-            check(position.get("sheetId", gid) == gid,
-                  "グラフの置かれているタブを確認できません．", "target_changed")
-            found_overlay = position.get("overlayPosition") \
-                if isinstance(position.get("overlayPosition"), dict) else {}
+            check(
+                not position.get("newSheet"),
+                "新しいタブに置かれたグラフはこの操作で変更できません．",
+                "manual_review_required",
+            )
+            check(position.get("sheetId", gid) == gid, "グラフの置かれているタブを確認できません．", "target_changed")
+            found_overlay = position.get("overlayPosition") if isinstance(position.get("overlayPosition"), dict) else {}
             if not overlay:
                 overlay = copy.deepcopy(found_overlay)
-            anchor_cell = found_overlay.get("anchorCell") \
-                if isinstance(found_overlay.get("anchorCell"), dict) else {}
-            check(anchor_cell.get("sheetId", gid) == gid,
-                  "別のタブに置かれたグラフの位置は変更できません．", "target_changed")
+            anchor_cell = found_overlay.get("anchorCell") if isinstance(found_overlay.get("anchorCell"), dict) else {}
+            check(
+                anchor_cell.get("sheetId", gid) == gid,
+                "別のタブに置かれたグラフの位置は変更できません．",
+                "target_changed",
+            )
             if type(anchor_cell.get("rowIndex", 0)) is int and type(anchor_cell.get("columnIndex", 0)) is int:
                 old_anchor = cell(anchor_cell.get("rowIndex", 0) + 1, anchor_cell.get("columnIndex", 0) + 1)
             old_width, old_height = found_overlay.get("widthPixels"), found_overlay.get("heightPixels")
@@ -1342,7 +1657,9 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             specified_overlay["anchorCell"] = dict(overlay["anchorCell"])
             if found is not None:
                 new_text = cell(row + 1, col + 1)
-                parts.append(f"位置 {old_anchor or '（不明）'} → {new_text}" if old_anchor != new_text else "位置 変更なし")
+                parts.append(
+                    f"位置 {old_anchor or '（不明）'} → {new_text}" if old_anchor != new_text else "位置 変更なし"
+                )
         for key, label_text in (("width", "幅"), ("height", "高さ")):
             if key in item:
                 check(integer(item[key], 1, 100000), f"{key} は 1〜100000 の整数（px）で指定してください．")
@@ -1351,8 +1668,9 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
                 if found is not None:
                     old_value = old_width if key == "width" else old_height
                     shown = old_value if type(old_value) is int else "既定"
-                    parts.append(f"{label_text} {shown} → {item[key]} px"
-                                 if old_value != item[key] else f"{label_text} 変更なし")
+                    parts.append(
+                        f"{label_text} {shown} → {item[key]} px" if old_value != item[key] else f"{label_text} 変更なし"
+                    )
         state.chart_positions[chart_id] = copy.deepcopy(overlay)
         if found is not None:
             batch.lines[-1] += f"\n    グラフ {number}　" + ("　".join(parts) if parts else "変更なし")
@@ -1363,10 +1681,13 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         # anchorCell.sheetId when the anchor is among the specified parts.
         # Unspecified parts (offsets included) stay as they are on the
         # server, even when this compile did not read the whole position.
-        return {"updateEmbeddedObjectPosition": {
-            "objectId": chart_id,
-            "newPosition": {"overlayPosition": specified_overlay},
-            "fields": ",".join(specified_fields)}}
+        return {
+            "updateEmbeddedObjectPosition": {
+                "objectId": chart_id,
+                "newPosition": {"overlayPosition": specified_overlay},
+                "fields": ",".join(specified_fields),
+            }
+        }
     if op == "spreadsheetProperties":
         check(name in tabs, "スプレッドシートの設定には既存のタブを指定してください．")
         props, fields = {}, []
@@ -1375,59 +1696,80 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
                 continue
             value = item[key]
             if key == "locale":
-                check(isinstance(value, str) and re.fullmatch(r"[A-Za-z]{2,3}(_[A-Za-z]{2})?", value),
-                      "locale は ja_JP のような形式で指定してください．")
+                check(
+                    isinstance(value, str) and re.fullmatch(r"[A-Za-z]{2,3}(_[A-Za-z]{2})?", value),
+                    "locale は ja_JP のような形式で指定してください．",
+                )
             else:
-                check(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_+\-/:]{1,100}", value),
-                      "timeZone は Asia/Tokyo のような形式で指定してください．")
-            check(key not in state.book_properties,
-                  "ブックの設定を同じ変更案で複数回指定できません．変更案を分けてください．")
+                check(
+                    isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_+\-/:]{1,100}", value),
+                    "timeZone は Asia/Tokyo のような形式で指定してください．",
+                )
+            check(
+                key not in state.book_properties,
+                "ブックの設定を同じ変更案で複数回指定できません．変更案を分けてください．",
+            )
             state.book_properties.add(key)
             props[key] = value
             fields.append(key)
         if meta:
             current = meta.get("properties", {}) if isinstance(meta.get("properties"), dict) else {}
             labels = {"locale": "地域", "timeZone": "時刻"}
-            parts = [f"{labels[key]} {current.get(key) or '（未設定）'} → {props[key]}"
-                     for key in fields]
-            batch.lines[-1] += ("\n    ブック全体の日付・数値の解釈が変わります．　"
-                                + "　".join(parts))
+            parts = [f"{labels[key]} {current.get(key) or '（未設定）'} → {props[key]}" for key in fields]
+            batch.lines[-1] += "\n    ブック全体の日付・数値の解釈が変わります．　" + "　".join(parts)
         return {"updateSpreadsheetProperties": {"properties": props, "fields": ",".join(fields)}}
     if op == "textFormatRuns":
         check(name in tabs, "部分書式は既存タブの文字列にだけ設定できます．")
         api_runs = formatting.compile_text_runs(item["runs"])
-        cells = [(gid, y, x) for y in range(grid["startRowIndex"], grid["endRowIndex"])
-                 for x in range(grid["startColumnIndex"], grid["endColumnIndex"])]
-        check(not any(pos in state.written for pos in cells),
-              "値を入力するセルへは同じ変更案で部分書式を設定できません．")
-        check(not any(pos in state.text_runs for pos in cells),
-              "同じセルへの部分書式の指定が重複しています．")
-        check(not any(pos in state.text_formatted for pos in cells),
-              "文字書式を設定したセルへは同じ変更案で部分書式を設定できません．")
+        cells = [
+            (gid, y, x)
+            for y in range(grid["startRowIndex"], grid["endRowIndex"])
+            for x in range(grid["startColumnIndex"], grid["endColumnIndex"])
+        ]
+        check(
+            not any(pos in state.written for pos in cells), "値を入力するセルへは同じ変更案で部分書式を設定できません．"
+        )
+        check(not any(pos in state.text_runs for pos in cells), "同じセルへの部分書式の指定が重複しています．")
+        check(
+            not any(pos in state.text_formatted for pos in cells),
+            "文字書式を設定したセルへは同じ変更案で部分書式を設定できません．",
+        )
         for y, x in ((pos[1], pos[2]) for pos in cells):
             for merged, mode in state.plan_merges.get(gid, []):
-                check(not _merge_discards(merged, mode, y, x),
-                      "結合範囲の左上以外のセルへは部分書式を設定できません．")
+                check(not _merge_discards(merged, mode, y, x), "結合範囲の左上以外のセルへは部分書式を設定できません．")
             if meta:
-                check(not _existing_merge_non_anchor(meta, gid, y, x),
-                      "既存の結合範囲の左上以外のセルへは部分書式を設定できません．", "target_changed")
+                check(
+                    not _existing_merge_non_anchor(meta, gid, y, x),
+                    "既存の結合範囲の左上以外のセルへは部分書式を設定できません．",
+                    "target_changed",
+                )
         state.text_runs.update(cells)
-        rows = [{"values": [{"textFormatRuns": copy.deepcopy(api_runs)} for _ in range(
-            grid["endColumnIndex"] - grid["startColumnIndex"])]}
-            for _ in range(grid["endRowIndex"] - grid["startRowIndex"])]
+        rows = [
+            {
+                "values": [
+                    {"textFormatRuns": copy.deepcopy(api_runs)}
+                    for _ in range(grid["endColumnIndex"] - grid["startColumnIndex"])
+                ]
+            }
+            for _ in range(grid["endRowIndex"] - grid["startRowIndex"])
+        ]
         return {"updateCells": {"range": grid, "rows": rows, "fields": "textFormatRuns"}}
     if op in ("pivotUpdate", "pivotDelete"):
         check(name in tabs, "既存のピボットテーブルだけを更新・削除できます．")
-        check(grid["endRowIndex"] - grid["startRowIndex"] == 1
-              and grid["endColumnIndex"] - grid["startColumnIndex"] == 1,
-              "ピボットテーブルの位置は1セルで指定してください．")
+        check(
+            grid["endRowIndex"] - grid["startRowIndex"] == 1 and grid["endColumnIndex"] - grid["startColumnIndex"] == 1,
+            "ピボットテーブルの位置は1セルで指定してください．",
+        )
         y, x = grid["startRowIndex"], grid["startColumnIndex"]
         check((gid, y, x) not in state.written, "同じセルへの入力が重複しています．")
         if op == "pivotUpdate":
-            check(not any(sheet == gid and row >= y and col >= x
-                          for sheet, row, col in state.written - state.pivot_cells),
-                  "ピボットテーブルの出力範囲に重なるセルへは入力できません．"
-                  "ピボットテーブルを作成する変更案を分けてください．")
+            check(
+                not any(
+                    sheet == gid and row >= y and col >= x for sheet, row, col in state.written - state.pivot_cells
+                ),
+                "ピボットテーブルの出力範囲に重なるセルへは入力できません．"
+                "ピボットテーブルを作成する変更案を分けてください．",
+            )
             state.pivot_outputs.setdefault(gid, []).append((y, x))
         state.pivot_cells.add((gid, y, x))
         state.written.add((gid, y, x))
@@ -1435,8 +1777,10 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         if op == "pivotDelete":
             return {"updateCells": {"start": start, "rows": [{"values": [{}]}], "fields": "pivotTable"}}
         source = item["source"]
-        check(source in tabs and source != name and source not in state.structural,
-              "ピボットの元データには既存のタブを指定してください．")
+        check(
+            source in tabs and source != name and source not in state.structural,
+            "ピボットの元データには既存のタブを指定してください．",
+        )
         pivot = _source_pivot(state, item)
         request = pivot.request(gid)
         request["updateCells"]["start"] = start
@@ -1449,8 +1793,10 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         return request
     if op in ("bandingAdd", "bandingUpdate", "bandingDelete"):
         if op == "bandingAdd":
-            props = {"firstBandColorStyle": formatting.color_style(item["firstBandColor"]),
-                     "secondBandColorStyle": formatting.color_style(item["secondBandColor"])}
+            props = {
+                "firstBandColorStyle": formatting.color_style(item["firstBandColor"]),
+                "secondBandColorStyle": formatting.color_style(item["secondBandColor"]),
+            }
             return {"addBanding": {"bandedRange": {"range": grid, "rowProperties": props}}}
         check(name in tabs, "既存の交互の背景色だけを更新・削除できます．")
         banding_id = item["id"]
@@ -1461,23 +1807,27 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             if found is not None:
                 batch.lines[-1] += f"\n    交互の背景色 {_range_a1(found.get('range'))} を削除します"
             return {"deleteBanding": {"bandedRangeId": banding_id}}
-        props = {"firstBandColorStyle": formatting.color_style(item["firstBandColor"]),
-                 "secondBandColorStyle": formatting.color_style(item["secondBandColor"])}
+        props = {
+            "firstBandColorStyle": formatting.color_style(item["firstBandColor"]),
+            "secondBandColorStyle": formatting.color_style(item["secondBandColor"]),
+        }
         if found is not None:
             old = found.get("rowProperties", {}) if isinstance(found.get("rowProperties"), dict) else {}
             parts = []
             old_range = _range_a1(found.get("range"))
             if old_range != item["range"]:
                 parts.append(f"範囲 {old_range} → {item['range']}")
-            for key, option in (("firstBandColorStyle", "firstBandColor"),
-                                ("secondBandColorStyle", "secondBandColor")):
+            for key, option in (("firstBandColorStyle", "firstBandColor"), ("secondBandColorStyle", "secondBandColor")):
                 old_color = _color_style_text(old.get(key)) if key in old else "なし"
                 if old_color != item[option]:
                     parts.append(f"{LABELS[option]} {old_color} → {item[option]}")
             batch.lines[-1] += "\n    " + ("　".join(parts) if parts else "変更なし")
-        return {"updateBanding": {
-            "bandedRange": {"bandedRangeId": banding_id, "range": grid, "rowProperties": props},
-            "fields": "range,rowProperties.firstBandColorStyle,rowProperties.secondBandColorStyle"}}
+        return {
+            "updateBanding": {
+                "bandedRange": {"bandedRangeId": banding_id, "range": grid, "rowProperties": props},
+                "fields": "range,rowProperties.firstBandColorStyle,rowProperties.secondBandColorStyle",
+            }
+        }
     if op in ("groupAdd", "groupDelete", "groupUpdate"):
         axis, start, count = item["axis"], item["start"], item["count"]
         _, end = state.check_dimension(name, axis, start, count, op)
@@ -1488,9 +1838,10 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             batch.lines[-1] += f"　{span}をグループ化"
             state.plan_groups.add((gid, axis, start, count))
             return {"addDimensionGroup": {"range": dim}}
-        check((gid, axis, start, count) not in state.plan_groups,
-              "同じ変更案でグループ化した範囲は解除・更新できません．"
-              "グループ化を解除する変更案を分けてください．")
+        check(
+            (gid, axis, start, count) not in state.plan_groups,
+            "同じ変更案でグループ化した範囲は解除・更新できません．グループ化を解除する変更案を分けてください．",
+        )
         check(name in tabs, "既存のタブのグループだけを更新・削除できます．")
         found = _find_group(meta, gid, axis, start, count) if meta else None
         check(not meta or found is not None, "対象の行・列グループがありません．", "target_changed")
@@ -1508,9 +1859,11 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             # review time and immediately before sending, so a depth that
             # changed in between also stops the send (payload mismatch).
             depth = found.get("depth") if found is not None else None
-            check(type(depth) is int and depth >= 0,
-                  "対象の行・列グループの深さを確認できません．手動で確認してください．",
-                  "manual_review_required")
+            check(
+                type(depth) is int and depth >= 0,
+                "対象の行・列グループの深さを確認できません．手動で確認してください．",
+                "manual_review_required",
+            )
             group = {"range": dim, "depth": depth, "collapsed": collapsed}
         return {"updateDimensionGroup": {"dimensionGroup": group, "fields": "collapsed"}}
     check(label(item["name"], 250))
@@ -1520,8 +1873,11 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         check(label(item["id"], 256))
         if meta:
             old = next((n for n in meta.get("namedRanges", []) if n["namedRangeId"] == item["id"]), None)
-            check(old and old["name"] == item["name"] and old["range"].get("sheetId", 0) == gid,
-                  "名前付き範囲のID・名前・タブが一致しません．", "target_changed")
+            check(
+                old and old["name"] == item["name"] and old["range"].get("sheetId", 0) == gid,
+                "名前付き範囲のID・名前・タブが一致しません．",
+                "target_changed",
+            )
             batch.lines[-1] += "\n    変更前　" + show(old["range"])
     if op == "unname":
         return {"deleteNamedRange": {"namedRangeId": item["id"]}}
@@ -1552,8 +1908,7 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                 check(label(item["group"]), "承認グループ名を確認してください．")
             option_keys = formatting.check_item_keys(op, item, keys)
             if name in tabs and name.startswith("sheet_id:"):
-                check(op in ID_OPERATIONS,
-                      "この操作にはタブ名が必要です．")
+                check(op in ID_OPERATIONS, "この操作にはタブ名が必要です．")
             else:
                 title(name)
             if op in ("add", "duplicate"):
@@ -1571,11 +1926,15 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                 check(rows * cols <= LOCAL_TAB_CELLS, "新規タブがローカルの安全上限（1,000万セル）を超えます．")
                 state.set_new_size(name, (rows, cols))
             check(name in ids, "既存タブのID指定または新規タブの追加が必要です．")
-            check(name not in copies or op in ("duplicate", "visibility", "tabColor"),
-                  "複製先の内容は複製後に確認し，別の変更案で編集してください．")
+            check(
+                name not in copies or op in ("duplicate", "visibility", "tabColor"),
+                "複製先の内容は複製後に確認し，別の変更案で編集してください．",
+            )
             gid = ids[name]
-            check(append_only.setdefault(name, op == "append") == (op == "append"),
-                  "追記は同じタブの他の操作と分けてください．")
+            check(
+                append_only.setdefault(name, op == "append") == (op == "append"),
+                "追記は同じタブの他の操作と分けてください．",
+            )
             if batch.gid is None and op != "delete":
                 batch.gid = gid
             # Coordinates of an existing sheet must still refer to its reviewed state.
@@ -1589,8 +1948,11 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
             touched.add(name)
             options = {k: item[k] for k in option_keys}
             if op == "conditional":
-                desc = {"add": "条件付き書式を先頭に追加", "update": "条件付き書式を更新",
-                        "delete": "条件付き書式を削除"}[item.get("action", "add")]
+                desc = {
+                    "add": "条件付き書式を先頭に追加",
+                    "update": "条件付き書式を更新",
+                    "delete": "条件付き書式を削除",
+                }[item.get("action", "add")]
             if op == "validation" and item.get("clear"):
                 desc = "入力規則を解除"
             line = f"変更 {number}．{desc}　{show(name)}"
@@ -1607,23 +1969,38 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
             if "range" in item:
                 grid = area(gid, item["range"], sizes[name])
                 line += "  " + options.pop("range")
-                if name in tabs and op in ("format", "validation", "sort", "note", "merge",
-                                           "pivotUpdate", "pivotDelete", "textFormatRuns"):
+                if name in tabs and op in (
+                    "format",
+                    "validation",
+                    "sort",
+                    "note",
+                    "merge",
+                    "pivotUpdate",
+                    "pivotDelete",
+                    "textFormatRuns",
+                ):
                     batch.observations.append((index, name, grid, item))
                 if op == "conditional" and item.get("action", "add") != "add":
                     check(name in tabs, "既存タブのルールだけを更新・削除できます．")
                 if name in tabs and op == "conditional" and meta:
                     sheet = next(s for s in meta["sheets"] if s["properties"]["sheetId"] == gid)
                     rules = sheet.get("conditionalFormats", [])
-                    check(isinstance(rules, list) and len(canonical(rules)) <= 100_000,
-                          "既存ルールを確認できません．", "manual_review_required")
+                    check(
+                        isinstance(rules, list) and len(canonical(rules)) <= 100_000,
+                        "既存ルールを確認できません．",
+                        "manual_review_required",
+                    )
                     if item.get("action", "add") != "add":
                         idx = item["index"]
                         check(integer(idx, 0, len(rules) - 1), "対象の条件付き書式がありません．", "target_changed")
                         expected = rules[idx].get("ranges")
-                        check(isinstance(expected, list) and len(expected) == 1
-                              and all(expected[0].get(k, 0) == v for k, v in grid.items()),
-                              "対象の条件付き書式の範囲が一致しません．", "target_changed")
+                        check(
+                            isinstance(expected, list)
+                            and len(expected) == 1
+                            and all(expected[0].get(k, 0) == v for k, v in grid.items()),
+                            "対象の条件付き書式の範囲が一致しません．",
+                            "target_changed",
+                        )
                     batch.rules[index] = rules
             if op in ("write", "append"):
                 options.pop("values")
@@ -1655,7 +2032,11 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                 line += "　メモを消去" if not text else f"　メモ {_note_display(text)}"
             if op == "textFormatRuns":
                 runs = options.pop("runs")
-                line += "　部分書式をすべて解除" if not runs or _text_runs_all_empty(item) else f"　部分書式 {len(runs)} 件（UTF-16位置）"
+                line += (
+                    "　部分書式をすべて解除"
+                    if not runs or _text_runs_all_empty(item)
+                    else f"　部分書式 {len(runs)} 件（UTF-16位置）"
+                )
             if options:
                 line += "　" + describe_options(options)
             batch.lines.append(line)
@@ -1674,9 +2055,14 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             text = str(exc) if isinstance(exc, ReviewError) else "変更の種類と指定値を確認してください．"
             raise ReviewError(f"変更 {number}：{text}", reason=getattr(exc, "reason", "request_invalid")) from None
-    check(sum((g["endRowIndex"] - g["startRowIndex"]) * (g["endColumnIndex"] - g["startColumnIndex"])
-              for _, _, g, _ in batch.observations) <= 5000,
-          "照合・設定・並べ替えは合計5,000セル以内に分割してください．")
+    check(
+        sum(
+            (g["endRowIndex"] - g["startRowIndex"]) * (g["endColumnIndex"] - g["startColumnIndex"])
+            for _, _, g, _ in batch.observations
+        )
+        <= 5000,
+        "照合・設定・並べ替えは合計5,000セル以内に分割してください．",
+    )
     # A formula evaluated before the tab it names is created cannot resolve
     # during the send. Only sheets named directly, without dynamic calls or
     # parse warnings, certainly resolve to a tab this plan creates.
@@ -1697,8 +2083,9 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
             if not any(target > position for target in created.values()):
                 continue
             for expression, analysis in analyzed_expressions(item, analyses):
-                if analysis.warnings or any(token.upper() in ("INDIRECT", "OFFSET", "IMPORTRANGE")
-                                             for token, _ in analysis.calls):
+                if analysis.warnings or any(
+                    token.upper() in ("INDIRECT", "OFFSET", "IMPORTRANGE") for token, _ in analysis.calls
+                ):
                     continue
                 for _token, role, key in roles(analysis):
                     if role != "sheet" or not isinstance(key, str):
@@ -1708,15 +2095,18 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                         raise ReviewError(
                             f"変更 {position + 1}：数式が参照するタブ {show(key)} は変更 {target + 1} で作成されます．"
                             "タブを作成する変更を先に置いてください．",
-                            reason="request_invalid")
+                            reason="request_invalid",
+                        )
     named_changes = [item for item in changes if item["op"] in ("name", "redefine", "unname")]
     if named_changes:
         from spsheet_get.formula import normalized_name
 
         names = {normalized_name(item["name"]) for item in named_changes}
         ids = [item["id"] for item in named_changes if "id" in item]
-        check(len(names) == len(named_changes) and len(set(ids)) == len(ids),
-              "同じ名前付き範囲を複数回変更する案は分けてください．")
+        check(
+            len(names) == len(named_changes) and len(set(ids)) == len(ids),
+            "同じ名前付き範囲を複数回変更する案は分けてください．",
+        )
         named_changes = [item for item in named_changes if item["op"] != "name"]
     if named_changes and batch.formulas:
         from spsheet_get.formula import bind, roles
@@ -1733,11 +2123,16 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                 for token, role, _ in roles(analysis):
                     if role in ("name", "function", "unknown"):
                         referenced_names.add(normalized_name(token))
-        check(not uncertain and not changed_names & referenced_names,
-              "名前付き範囲の変更と数式入力が競合するため，別の変更案に分けてください．")
+        check(
+            not uncertain and not changed_names & referenced_names,
+            "名前付き範囲の変更と数式入力が競合するため，別の変更案に分けてください．",
+        )
     # The initial catalog cannot bind references across coordinate changes.
-    check(not batch.formulas or not any(i["op"] in ("delete", "rename", "insert", "remove", "move", "sort") for i in changes),
-          "位置やタブ名の変更と数式の入力は別の変更案に分け，変更後の参照を確認してください．")
+    check(
+        not batch.formulas
+        or not any(i["op"] in ("delete", "rename", "insert", "remove", "move", "sort") for i in changes),
+        "位置やタブ名の変更と数式の入力は別の変更案に分け，変更後の参照を確認してください．",
+    )
     if meta is None:
         # Existing cells can be unchanged. Limit input separately from the final sparse payload.
         check(len(show({"changes": changes}).encode()) <= LIMIT, "変更案が 2,000,000 B を超えています．")
@@ -1755,8 +2150,12 @@ class ChangePlan:
     checks: list = field(default_factory=list)
 
     def __post_init__(self):
-        check(isinstance(self.spreadsheet_id, str) and ID.fullmatch(self.spreadsheet_id)
-              and len(self.spreadsheet_id) <= 200 and label(self.purpose, 300))
+        check(
+            isinstance(self.spreadsheet_id, str)
+            and ID.fullmatch(self.spreadsheet_id)
+            and len(self.spreadsheet_id) <= 200
+            and label(self.purpose, 300)
+        )
         batch = compile_changes(self)
         _COMPILED_BATCHES[id(self)] = batch
         weakref.finalize(self, _COMPILED_BATCHES.pop, id(self), None)
@@ -1798,7 +2197,7 @@ def check_batch_budget(batch):
             continue
         # Large writes are rectangular. Stream only the rows in bounded chunks;
         # all other fields keep canonical key order, including ranges or starts.
-        kind, = request
+        (kind,) = request
         add(b"{" + canonical(kind) + b":{")
         for i, (key, value) in enumerate(sorted(update.items())):
             add((b"," if i else b"") + canonical(key) + b":")
@@ -1810,7 +2209,7 @@ def check_batch_budget(batch):
             for start in range(0, len(rows), step):
                 if start:
                     add(b",")
-                add(canonical(rows[start:start + step])[1:-1])
+                add(canonical(rows[start : start + step])[1:-1])
             add(b"]")
         add(b"}}")
     body.extend(b"]}")
@@ -1825,7 +2224,7 @@ def unique(pairs):
 
 def load_plan(path):
     with path.open("rb") as f:
-        raw = f.read(LIMIT+1)
+        raw = f.read(LIMIT + 1)
     return parse_plan(raw)
 
 
@@ -1834,9 +2233,10 @@ def plan_from_obj(obj):
     try:
         if "edits" in obj:
             from .gas import GasPlan
+
             return GasPlan(**obj)
         return ChangePlan(**obj)
-    except (TypeError, RecursionError):
+    except TypeError, RecursionError:
         raise ReviewError("提案ファイルの形式を確認してください．", reason="request_invalid") from None
 
 
@@ -1845,7 +2245,7 @@ def parse_plan(raw):
     try:
         obj = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
         return plan_from_obj(obj)
-    except (TypeError, UnicodeError, RecursionError, json.JSONDecodeError):
+    except TypeError, UnicodeError, RecursionError, json.JSONDecodeError:
         raise ReviewError("提案ファイルの形式を確認してください．", reason="request_invalid") from None
 
 
@@ -1879,7 +2279,7 @@ def _utf16_boundary_ok(text, index):
 def _utf16_slice(text, start, end=None):
     units = text.encode("utf-16-le")
     stop = None if end is None else end * 2
-    return units[start * 2:stop].decode("utf-16-le")
+    return units[start * 2 : stop].decode("utf-16-le")
 
 
 def _run_format_text(fmt):
@@ -1903,8 +2303,7 @@ def _existing_runs_text(runs, text):
         segment = run.get("text")
         if not isinstance(segment, str) and isinstance(text, str):
             start = run.get("startIndex", 0)
-            nxt = runs[pos + 1].get("startIndex") if pos + 1 < len(runs) \
-                and isinstance(runs[pos + 1], dict) else None
+            nxt = runs[pos + 1].get("startIndex") if pos + 1 < len(runs) and isinstance(runs[pos + 1], dict) else None
             if _utf16_boundary_ok(text, start) and (nxt is None or _utf16_boundary_ok(text, nxt)):
                 segment = _utf16_slice(text, start, nxt)
         shown = show(segment) if isinstance(segment, str) else "?"
@@ -1952,22 +2351,34 @@ def shared_observation(book, ref):
     from spsheet_get.cell_exports import verify_shared
 
     try:
-        _, digest, doc = verify_shared(projects.project(ref["project"]), ref["locator"].split("/")[1],
-                                       book, kind=ref["scope"])
+        _, digest, doc = verify_shared(
+            projects.project(ref["project"]), ref["locator"].split("/")[1], book, kind=ref["scope"]
+        )
         if digest == ref["sha256"]:
             return {(c["sheet_id"], c["cell"]): c for c in doc["cells"] if "sheet_id" in c}
-    except (OSError, ValueError, KeyError, TypeError):
+    except OSError, ValueError, KeyError, TypeError:
         pass
     raise ReviewError("共有記録と照合できません．", reason="observation_changed")
 
 
 FORMAT_LABELS = {
-    "textFormat.bold": "太字", "textFormat.italic": "斜体", "textFormat.underline": "下線",
-    "textFormat.strikethrough": "取り消し線", "textFormat.fontFamily": "フォント",
-    "textFormat.fontSize": "文字サイズ", "textFormat.foregroundColorStyle": "文字色",
-    "backgroundColorStyle": "背景色", "numberFormat": "表示形式", "borders": "罫線",
-    "borders.top": "上罫線", "borders.bottom": "下罫線", "borders.left": "左罫線", "borders.right": "右罫線",
-    "horizontalAlignment": "水平配置", "verticalAlignment": "垂直配置", "wrapStrategy": "折り返し",
+    "textFormat.bold": "太字",
+    "textFormat.italic": "斜体",
+    "textFormat.underline": "下線",
+    "textFormat.strikethrough": "取り消し線",
+    "textFormat.fontFamily": "フォント",
+    "textFormat.fontSize": "文字サイズ",
+    "textFormat.foregroundColorStyle": "文字色",
+    "backgroundColorStyle": "背景色",
+    "numberFormat": "表示形式",
+    "borders": "罫線",
+    "borders.top": "上罫線",
+    "borders.bottom": "下罫線",
+    "borders.left": "左罫線",
+    "borders.right": "右罫線",
+    "horizontalAlignment": "水平配置",
+    "verticalAlignment": "垂直配置",
+    "wrapStrategy": "折り返し",
 }
 
 
@@ -1995,7 +2406,7 @@ def format_diff(before, after, fields):
     parts = []
     for path in fields.split(","):
         path = path.removeprefix("userEnteredFormat.")
-        for path in ([f"borders.{edge}" for edge in formatting.CELL_BORDER_EDGES] if path == "borders" else [path]):
+        for path in [f"borders.{edge}" for edge in formatting.CELL_BORDER_EDGES] if path == "borders" else [path]:
             old, new = before, after
             for key in path.split("."):
                 old = old.get(key) if isinstance(old, dict) else None
@@ -2041,19 +2452,37 @@ def border_diff(previous, request, y, x):
 
 
 _CONDITION_LABELS = {
-    "CUSTOM_FORMULA": "数式", "NUMBER_GREATER": "数値が次の値より大きい", "NUMBER_GREATER_THAN_EQ": "数値が次の値以上",
-    "NUMBER_LESS": "数値が次の値より小さい", "NUMBER_LESS_THAN_EQ": "数値が次の値以下",
-    "NUMBER_EQ": "数値が次の値と等しい", "NUMBER_NOT_EQ": "数値が次の値と等しくない",
-    "NUMBER_BETWEEN": "数値が次の範囲内", "NUMBER_NOT_BETWEEN": "数値が次の範囲外",
-    "TEXT_CONTAINS": "テキストを含む", "TEXT_NOT_CONTAINS": "テキストを含まない",
-    "TEXT_STARTS_WITH": "テキストで始まる", "TEXT_ENDS_WITH": "テキストで終わる",
-    "TEXT_EQ": "テキストが次と等しい", "TEXT_NOT_EQ": "テキストが次と等しくない",
-    "TEXT_IS_EMAIL": "メールアドレス", "TEXT_IS_URL": "URL", "DATE_EQ": "日付が次と等しい",
-    "DATE_NOT_EQ": "日付が次と等しくない", "DATE_BEFORE": "日付が次より前", "DATE_AFTER": "日付が次より後",
-    "DATE_ON_OR_BEFORE": "日付が次以前", "DATE_ON_OR_AFTER": "日付が次以降",
-    "DATE_BETWEEN": "日付が次の範囲内", "DATE_NOT_BETWEEN": "日付が次の範囲外",
-    "DATE_IS_VALID": "有効な日付", "ONE_OF_RANGE": "次の範囲のいずれか", "ONE_OF_LIST": "次のいずれか",
-    "BLANK": "空白", "NOT_BLANK": "空白でない", "BOOLEAN": "チェックボックス",
+    "CUSTOM_FORMULA": "数式",
+    "NUMBER_GREATER": "数値が次の値より大きい",
+    "NUMBER_GREATER_THAN_EQ": "数値が次の値以上",
+    "NUMBER_LESS": "数値が次の値より小さい",
+    "NUMBER_LESS_THAN_EQ": "数値が次の値以下",
+    "NUMBER_EQ": "数値が次の値と等しい",
+    "NUMBER_NOT_EQ": "数値が次の値と等しくない",
+    "NUMBER_BETWEEN": "数値が次の範囲内",
+    "NUMBER_NOT_BETWEEN": "数値が次の範囲外",
+    "TEXT_CONTAINS": "テキストを含む",
+    "TEXT_NOT_CONTAINS": "テキストを含まない",
+    "TEXT_STARTS_WITH": "テキストで始まる",
+    "TEXT_ENDS_WITH": "テキストで終わる",
+    "TEXT_EQ": "テキストが次と等しい",
+    "TEXT_NOT_EQ": "テキストが次と等しくない",
+    "TEXT_IS_EMAIL": "メールアドレス",
+    "TEXT_IS_URL": "URL",
+    "DATE_EQ": "日付が次と等しい",
+    "DATE_NOT_EQ": "日付が次と等しくない",
+    "DATE_BEFORE": "日付が次より前",
+    "DATE_AFTER": "日付が次より後",
+    "DATE_ON_OR_BEFORE": "日付が次以前",
+    "DATE_ON_OR_AFTER": "日付が次以降",
+    "DATE_BETWEEN": "日付が次の範囲内",
+    "DATE_NOT_BETWEEN": "日付が次の範囲外",
+    "DATE_IS_VALID": "有効な日付",
+    "ONE_OF_RANGE": "次の範囲のいずれか",
+    "ONE_OF_LIST": "次のいずれか",
+    "BLANK": "空白",
+    "NOT_BLANK": "空白でない",
+    "BOOLEAN": "チェックボックス",
 }
 
 
@@ -2076,8 +2505,11 @@ def _condition_text(condition):
 def _api_color_text(color):
     if isinstance(color, dict) and isinstance(color.get("rgbColor"), dict):
         color = color["rgbColor"]
-    if isinstance(color, dict) and set(color) <= {"red", "green", "blue", "alpha"} \
-            and all(type(color.get(k, 0)) in (int, float) for k in ("red", "green", "blue")):
+    if (
+        isinstance(color, dict)
+        and set(color) <= {"red", "green", "blue", "alpha"}
+        and all(type(color.get(k, 0)) in (int, float) for k in ("red", "green", "blue"))
+    ):
         return "#" + "".join(f"{round(float(color.get(k, 0)) * 255):02x}" for k in ("red", "green", "blue"))
     if isinstance(color, dict) and isinstance(color.get("themeColor"), str):
         return color["themeColor"]
@@ -2133,8 +2565,14 @@ def _rule_text(rule, names):
     elif "booleanRule" in rule:
         parts.append(show(boolean))
     if "gradientRule" in rule:
-        parts.append("グラデーション " + (_gradient_rule_text(rule["gradientRule"])
-                                          if isinstance(rule["gradientRule"], dict) else show(rule["gradientRule"])))
+        parts.append(
+            "グラデーション "
+            + (
+                _gradient_rule_text(rule["gradientRule"])
+                if isinstance(rule["gradientRule"], dict)
+                else show(rule["gradientRule"])
+            )
+        )
     rest = {k: v for k, v in rule.items() if k not in ("ranges", "booleanRule", "gradientRule")}
     if rest:
         parts.append(show(rest))
@@ -2154,13 +2592,20 @@ def _pivot_definition_text(pivot, names):
     groups = []
     for row in pivot.get("rows", []) if isinstance(pivot.get("rows"), list) else []:
         offset = row.get("sourceColumnOffset") if isinstance(row, dict) else None
-        groups.append(f"{column(left + offset + 1)}列"
-                      if type(offset) is int and offset >= 0 and type(left) is int and left >= 0
-                      else show(row))
+        groups.append(
+            f"{column(left + offset + 1)}列"
+            if type(offset) is int and offset >= 0 and type(left) is int and left >= 0
+            else show(row)
+        )
     metrics = []
     for value in pivot.get("values", []) if isinstance(pivot.get("values"), list) else []:
-        if not isinstance(value, dict) or type(value.get("sourceColumnOffset")) is not int \
-                or value["sourceColumnOffset"] < 0 or type(left) is not int or left < 0:
+        if (
+            not isinstance(value, dict)
+            or type(value.get("sourceColumnOffset")) is not int
+            or value["sourceColumnOffset"] < 0
+            or type(left) is not int
+            or left < 0
+        ):
             metrics.append(show(value))
             continue
         col = f"{column(left + value['sourceColumnOffset'] + 1)}列"
@@ -2177,8 +2622,10 @@ def _pivot_proposal_text(item, names, plan):
     metrics = []
     for entry in item["metrics"]:
         metrics.append(f"{entry[2]}（{entry[1]}列の{FUNCTIONS[entry[0]]}）")
-    return (f"元データ {show(source_name)}!{item['area']}，分類 {_describe_groups(item['groups'])}，"
-            f"集計 {'，'.join(metrics)}")
+    return (
+        f"元データ {show(source_name)}!{item['area']}，分類 {_describe_groups(item['groups'])}，"
+        f"集計 {'，'.join(metrics)}"
+    )
 
 
 def _pivot_after_definition_text(item, names, plan, batch, number, old_pivot, gid):
@@ -2194,15 +2641,16 @@ def _pivot_after_definition_text(item, names, plan, batch, number, old_pivot, gi
     if isinstance(request, dict):
         try:
             candidate = request["updateCells"]["rows"][0]["values"][0]["pivotTable"]
-        except (KeyError, IndexError, TypeError):
+        except KeyError, IndexError, TypeError:
             candidate = None
         if isinstance(candidate, dict):
             pivot = candidate
     if pivot is None:
         try:
-            pivot = Pivot(plan.tabs[item["source"]], item["area"], item["groups"],
-                          item["metrics"]).request(gid)["updateCells"]["rows"][0]["values"][0]["pivotTable"]
-        except (ValueError, TypeError, KeyError, IndexError):
+            pivot = Pivot(plan.tabs[item["source"]], item["area"], item["groups"], item["metrics"]).request(gid)[
+                "updateCells"
+            ]["rows"][0]["values"][0]["pivotTable"]
+        except ValueError, TypeError, KeyError, IndexError:
             return _pivot_proposal_text(item, names, plan)
     if isinstance(old_pivot, dict):
         pivot = _merged_pivot_table(old_pivot, pivot)[0]
@@ -2212,18 +2660,26 @@ def _pivot_after_definition_text(item, names, plan, batch, number, old_pivot, gi
 def _pivot_core_changed(pivot, item, source_gid):
     try:
         new = Pivot(source_gid, item["area"], item["groups"], item["metrics"])
-    except (ValueError, TypeError, KeyError):
+    except ValueError, TypeError, KeyError:
         return True
     if not isinstance(pivot, dict):
         return True
     source = pivot.get("source", {}) if isinstance(pivot.get("source"), dict) else {}
     left, top, right, bottom = new.bounds
     old_core = (
-        (source.get("sheetId", 0), source.get("startRowIndex", 0), source.get("startColumnIndex", 0),
-         source.get("endRowIndex"), source.get("endColumnIndex")),
+        (
+            source.get("sheetId", 0),
+            source.get("startRowIndex", 0),
+            source.get("startColumnIndex", 0),
+            source.get("endRowIndex"),
+            source.get("endColumnIndex"),
+        ),
         tuple(row.get("sourceColumnOffset") for row in pivot.get("rows", []) if isinstance(row, dict)),
-        tuple((v.get("sourceColumnOffset"), v.get("summarizeFunction"))
-              for v in pivot.get("values", []) if isinstance(v, dict)),
+        tuple(
+            (v.get("sourceColumnOffset"), v.get("summarizeFunction"))
+            for v in pivot.get("values", [])
+            if isinstance(v, dict)
+        ),
     )
     new_core = (
         (source_gid, top - 1, left, bottom, right),
@@ -2242,10 +2698,14 @@ def _pivot_extra_text(pivot):
     parts = []
     columns = pivot.get("columns")
     if isinstance(columns, list) and columns:
-        letters = [f"{column(left + entry['sourceColumnOffset'] + 1)}列"
-                   for entry in columns
-                   if isinstance(entry, dict) and type(entry.get("sourceColumnOffset")) is int
-                   and entry["sourceColumnOffset"] >= 0 and left >= 0]
+        letters = [
+            f"{column(left + entry['sourceColumnOffset'] + 1)}列"
+            for entry in columns
+            if isinstance(entry, dict)
+            and type(entry.get("sourceColumnOffset")) is int
+            and entry["sourceColumnOffset"] >= 0
+            and left >= 0
+        ]
         if len(letters) == len(columns):
             parts.append(f"列分類 {'，'.join(letters)}")
         else:
@@ -2264,12 +2724,18 @@ def _pivot_extra_text(pivot):
                     displays.append(value[key])
     if displays:
         parts.append("集計表示 " + "，".join(displays))
-    sorts = {entry.get("sortOrder") for entry in pivot.get("rows", [])
-             if isinstance(entry, dict) and entry.get("sortOrder") not in (None, "ASCENDING")}
+    sorts = {
+        entry.get("sortOrder")
+        for entry in pivot.get("rows", [])
+        if isinstance(entry, dict) and entry.get("sortOrder") not in (None, "ASCENDING")
+    }
     if sorts:
         parts.append("並び " + "，".join(sorted(str(sort) for sort in sorts)))
-    if any(isinstance(entry, dict) and entry.get("showTotals") is False
-           for entry in pivot.get("rows", []) if isinstance(pivot.get("rows"), list)):
+    if any(
+        isinstance(entry, dict) and entry.get("showTotals") is False
+        for entry in pivot.get("rows", [])
+        if isinstance(pivot.get("rows"), list)
+    ):
         parts.append("総計なしの分類あり")
     return "，".join(parts)
 
@@ -2292,13 +2758,15 @@ def _merged_pivot_table(old, new):
         return copy.deepcopy(new), []
     error = "既存ピボットテーブルの設定を確認できません．手動で確認してください．"
     check(isinstance(old, dict), error, "manual_review_required")
-    check("dataSourceId" not in old,
-          "外部データソースのピボットは更新できません．手動で確認してください．", "manual_review_required")
+    check(
+        "dataSourceId" not in old,
+        "外部データソースのピボットは更新できません．手動で確認してください．",
+        "manual_review_required",
+    )
     old_source = old.get("source")
     check(isinstance(old_source, dict), error, "manual_review_required")
     for key in ("sheetId", "startColumnIndex"):
-        check(type(old_source.get(key, 0)) is int and old_source.get(key, 0) >= 0,
-              error, "manual_review_required")
+        check(type(old_source.get(key, 0)) is int and old_source.get(key, 0) >= 0, error, "manual_review_required")
     new_source = new["source"]
     old_left = old_source.get("startColumnIndex", 0)
     new_left, new_right = new_source["startColumnIndex"], new_source["endColumnIndex"]
@@ -2320,11 +2788,17 @@ def _merged_pivot_table(old, new):
         elif key not in new:
             notes.append(f"{key} を保持")
     old_rows = old.get("rows", [])
-    check(isinstance(old_rows, list) and all(isinstance(entry, dict) for entry in old_rows),
-          error, "manual_review_required")
+    check(
+        isinstance(old_rows, list) and all(isinstance(entry, dict) for entry in old_rows),
+        error,
+        "manual_review_required",
+    )
     old_values = old.get("values", [])
-    check(isinstance(old_values, list) and all(isinstance(entry, dict) for entry in old_values),
-          error, "manual_review_required")
+    check(
+        isinstance(old_values, list) and all(isinstance(entry, dict) for entry in old_values),
+        error,
+        "manual_review_required",
+    )
     new_values = result.get("values", [])
     if not isinstance(new_values, list):
         new_values = []
@@ -2336,17 +2810,25 @@ def _merged_pivot_table(old, new):
     ambiguous_values = set()
     for position, old_value in enumerate(old_values):
         converted = remap(old_value.get("sourceColumnOffset"))
-        candidates = [] if converted is None else [
-            new_position for new_position, new_value in enumerate(new_values)
-            if isinstance(new_value, dict)
-            and new_value.get("sourceColumnOffset") == converted
-            and new_value.get("summarizeFunction") == old_value.get("summarizeFunction")
-            and ("formula" not in old_value or new_value.get("formula") == old_value.get("formula"))]
+        candidates = (
+            []
+            if converted is None
+            else [
+                new_position
+                for new_position, new_value in enumerate(new_values)
+                if isinstance(new_value, dict)
+                and new_value.get("sourceColumnOffset") == converted
+                and new_value.get("summarizeFunction") == old_value.get("summarizeFunction")
+                and ("formula" not in old_value or new_value.get("formula") == old_value.get("formula"))
+            ]
+        )
         if len(candidates) > 1:
             old_name = old_value.get("name")
-            named = [new_position for new_position in candidates
-                     if isinstance(old_name, str) and old_name
-                     and new_values[new_position].get("name") == old_name]
+            named = [
+                new_position
+                for new_position in candidates
+                if isinstance(old_name, str) and old_name and new_values[new_position].get("name") == old_name
+            ]
             if len(named) == 1:
                 candidates = named
             else:
@@ -2361,10 +2843,13 @@ def _merged_pivot_table(old, new):
         if len(claimants) == 1:
             continue
         new_name = new_values[new_position].get("name")
-        named = [position for position in claimants
-                 if isinstance(old_values[position].get("name"), str)
-                 and old_values[position]["name"]
-                 and old_values[position]["name"] == new_name]
+        named = [
+            position
+            for position in claimants
+            if isinstance(old_values[position].get("name"), str)
+            and old_values[position]["name"]
+            and old_values[position]["name"] == new_name
+        ]
         if len(named) == 1:
             for position in claimants:
                 if position != named[0]:
@@ -2384,16 +2869,22 @@ def _merged_pivot_table(old, new):
             check(not bucket, value_reference_error, "manual_review_required")
             return
         index = bucket["valuesIndex"]
-        check(type(index) is int and 0 <= index < len(old_values)
-              and index not in ambiguous_values and value_map.get(index) is not None,
-              value_reference_error, "manual_review_required")
+        check(
+            type(index) is int
+            and 0 <= index < len(old_values)
+            and index not in ambiguous_values
+            and value_map.get(index) is not None,
+            value_reference_error,
+            "manual_review_required",
+        )
         bucket["valuesIndex"] = value_map[index]
 
     matched_rows = set()
     for new_row in result.get("rows", []):
         for position, old_row in enumerate(old_rows):
-            if position not in matched_rows and \
-                    remap(old_row.get("sourceColumnOffset")) == new_row.get("sourceColumnOffset"):
+            if position not in matched_rows and remap(old_row.get("sourceColumnOffset")) == new_row.get(
+                "sourceColumnOffset"
+            ):
                 matched_rows.add(position)
                 for key, value in old_row.items():
                     if key != "sourceColumnOffset":
@@ -2403,10 +2894,13 @@ def _merged_pivot_table(old, new):
     for position, old_row in enumerate(old_rows):
         if position in matched_rows:
             continue
-        extras = {key: value for key, value in old_row.items()
-                  if key != "sourceColumnOffset"
-                  and not (key == "showTotals" and value is True)
-                  and not (key == "sortOrder" and value == "ASCENDING")}
+        extras = {
+            key: value
+            for key, value in old_row.items()
+            if key != "sourceColumnOffset"
+            and not (key == "showTotals" and value is True)
+            and not (key == "sortOrder" and value == "ASCENDING")
+        }
         if not extras:
             continue
         # A missing or malformed offset cannot show the group is gone, so
@@ -2415,8 +2909,11 @@ def _merged_pivot_table(old, new):
         check(type(offset) is int and offset >= 0, error, "manual_review_required")
         notes.append("消える分類の設定は保持されません")
         break
-    mapped_old_by_new = {new_position: position for position, new_position in value_map.items()
-                         if new_position is not None and position not in ambiguous_values}
+    mapped_old_by_new = {
+        new_position: position
+        for position, new_position in value_map.items()
+        if new_position is not None and position not in ambiguous_values
+    }
     for new_position, new_value in enumerate(new_values):
         position = mapped_old_by_new.get(new_position)
         if position is None or not isinstance(new_value, dict):
@@ -2429,14 +2926,16 @@ def _merged_pivot_table(old, new):
         # A calculated (formula) value cannot be expressed by a proposal, so
         # one that no new value carries over must stop the update instead of
         # being dropped without a word.
-        check(not ("formula" in old_value and value_map.get(position) is None),
-              "既存ピボットに計算式の集計項目があり，変更案で表せません．手動で確認してください．",
-              "manual_review_required")
+        check(
+            not ("formula" in old_value and value_map.get(position) is None),
+            "既存ピボットに計算式の集計項目があり，変更案で表せません．手動で確認してください．",
+            "manual_review_required",
+        )
         extras = set(old_value) - {"sourceColumnOffset", "summarizeFunction", "name", "formula"}
         if position in ambiguous_values:
-            check(not extras,
-                  "既存ピボットの集計項目を確認できません．手動で確認してください．",
-                  "manual_review_required")
+            check(
+                not extras, "既存ピボットの集計項目を確認できません．手動で確認してください．", "manual_review_required"
+            )
             continue
         if value_map.get(position) is not None:
             continue
@@ -2448,14 +2947,19 @@ def _merged_pivot_table(old, new):
     if lost_value:
         notes.append("消える集計の設定は保持されません")
     if old.get("columns"):
-        check(isinstance(old["columns"], list)
-              and all(isinstance(entry, dict) for entry in old["columns"]), error, "manual_review_required")
+        check(
+            isinstance(old["columns"], list) and all(isinstance(entry, dict) for entry in old["columns"]),
+            error,
+            "manual_review_required",
+        )
         columns = []
         for entry in old["columns"]:
             converted = remap(entry.get("sourceColumnOffset"))
-            check(converted is not None,
-                  "既存ピボットの列分類は新しい元範囲で表せません．手動で確認してください．",
-                  "manual_review_required")
+            check(
+                converted is not None,
+                "既存ピボットの列分類は新しい元範囲で表せません．手動で確認してください．",
+                "manual_review_required",
+            )
             copied = copy.deepcopy(entry)
             copied["sourceColumnOffset"] = converted
             remap_value_bucket(copied)
@@ -2463,30 +2967,38 @@ def _merged_pivot_table(old, new):
         result["columns"] = columns
         notes.append("列分類を保持")
     if old.get("filterSpecs"):
-        check(isinstance(old["filterSpecs"], list)
-              and all(isinstance(entry, dict) for entry in old["filterSpecs"]),
-              error, "manual_review_required")
+        check(
+            isinstance(old["filterSpecs"], list) and all(isinstance(entry, dict) for entry in old["filterSpecs"]),
+            error,
+            "manual_review_required",
+        )
         filters = []
         for entry in old["filterSpecs"]:
             converted = remap(entry.get("columnOffsetIndex"))
-            check(converted is not None,
-                  "既存ピボットのフィルタは新しい元範囲で表せません．手動で確認してください．",
-                  "manual_review_required")
+            check(
+                converted is not None,
+                "既存ピボットのフィルタは新しい元範囲で表せません．手動で確認してください．",
+                "manual_review_required",
+            )
             copied = copy.deepcopy(entry)
             copied["columnOffsetIndex"] = converted
             filters.append(copied)
         result["filterSpecs"] = filters
         notes.append("フィルタを保持")
     if "criteria" in old:
-        check(isinstance(old["criteria"], dict),
-              "既存ピボットのフィルタを確認できません．手動で確認してください．",
-              "manual_review_required")
+        check(
+            isinstance(old["criteria"], dict),
+            "既存ピボットのフィルタを確認できません．手動で確認してください．",
+            "manual_review_required",
+        )
         if old["criteria"]:
             criteria = {}
             for key, entry in old["criteria"].items():
-                check(isinstance(entry, dict),
-                      "既存ピボットのフィルタを確認できません．手動で確認してください．",
-                      "manual_review_required")
+                check(
+                    isinstance(entry, dict),
+                    "既存ピボットのフィルタを確認できません．手動で確認してください．",
+                    "manual_review_required",
+                )
                 if type(key) is int and key >= 0:
                     offset = key
                 elif isinstance(key, str) and key and all(char in "0123456789" for char in key):
@@ -2494,9 +3006,11 @@ def _merged_pivot_table(old, new):
                 else:
                     offset = None
                 converted = remap(offset) if offset is not None else None
-                check(converted is not None,
-                      "既存ピボットのフィルタは新しい元範囲で表せません．手動で確認してください．",
-                      "manual_review_required")
+                check(
+                    converted is not None,
+                    "既存ピボットのフィルタは新しい元範囲で表せません．手動で確認してください．",
+                    "manual_review_required",
+                )
                 criteria[str(converted)] = copy.deepcopy(entry)
             result["criteria"] = criteria
             if "フィルタを保持" not in notes:
@@ -2506,9 +3020,11 @@ def _merged_pivot_table(old, new):
         notes.append("並びを保持")
     if any(entry.get("showTotals") is False for entry in merged_rows):
         notes.append("総計の設定を保持")
-    if any(isinstance(entry, dict)
-           and set(entry) - {"sourceColumnOffset", "summarizeFunction", "name", "formula"}
-           for entry in result.get("values", []) if isinstance(result.get("values", []), list)):
+    if any(
+        isinstance(entry, dict) and set(entry) - {"sourceColumnOffset", "summarizeFunction", "name", "formula"}
+        for entry in result.get("values", [])
+        if isinstance(result.get("values", []), list)
+    ):
         notes.append("集計表示の設定を保持")
     return result, list(dict.fromkeys(notes))
 
@@ -2546,8 +3062,9 @@ def _protect_pivot_updates(batch, previous):
             continue
         gid = grid["sheetId"]
         y, x = grid["startRowIndex"], grid["startColumnIndex"]
-        old = previous.get((gid, y, x), {}).get("pivotTable") \
-            if isinstance(previous.get((gid, y, x), {}), dict) else None
+        old = (
+            previous.get((gid, y, x), {}).get("pivotTable") if isinstance(previous.get((gid, y, x), {}), dict) else None
+        )
         if old is None:
             continue
         request = batch.compiled.get(number)
@@ -2565,12 +3082,17 @@ def observed_rows(plan, batch, previous):
     for number, name, grid, item in batch.observations:
         op = item.get("op")
         gid = grid["sheetId"]
-        caption = {"format": "変更前の直接書式", "validation": "変更前の入力規則",
-                   "sort": "並べ替え前", "note": "メモの変更（変更前 → 変更後）",
-                   "merge": "結合前の値（各結合の左上以外の値とメモは失われます）",
-                   "textFormatRuns": "部分書式の変更（変更前 → 変更後）",
-                   "pivotUpdate": "変更前のピボットテーブル",
-                   "pivotDelete": "変更前のピボットテーブル", None: "照合のみ"}[op]
+        caption = {
+            "format": "変更前の直接書式",
+            "validation": "変更前の入力規則",
+            "sort": "並べ替え前",
+            "note": "メモの変更（変更前 → 変更後）",
+            "merge": "結合前の値（各結合の左上以外の値とメモは失われます）",
+            "textFormatRuns": "部分書式の変更（変更前 → 変更後）",
+            "pivotUpdate": "変更前のピボットテーブル",
+            "pivotDelete": "変更前のピボットテーブル",
+            None: "照合のみ",
+        }[op]
         if "artifact" in item:
             ref = item["artifact"]
             key = canonical(ref)
@@ -2583,10 +3105,17 @@ def observed_rows(plan, batch, previous):
         if op == "format":
             request = batch.compiled.get(number) or formatting.compile_format(grid, item["style"])
             repeat, borders = request.get("repeatCell"), request.get("updateBorders")
-            after = ("指定の項目を反映 " + show(repeat["cell"]["userEnteredFormat"]) if repeat
-                     else "範囲の罫線を設定 " + show({k: v for k, v in borders.items() if k != "range"}))
-            caption = caption.replace("変更前の直接書式", "直接書式の変更（変更前 → 変更後）" if repeat else
-                                      "罫線の変更（変更前 → 変更後．範囲外の隣接セルは取得していません）")
+            after = (
+                "指定の項目を反映 " + show(repeat["cell"]["userEnteredFormat"])
+                if repeat
+                else "範囲の罫線を設定 " + show({k: v for k, v in borders.items() if k != "range"})
+            )
+            caption = caption.replace(
+                "変更前の直接書式",
+                "直接書式の変更（変更前 → 変更後）"
+                if repeat
+                else "罫線の変更（変更前 → 変更後．範囲外の隣接セルは取得していません）",
+            )
         elif op == "validation":
             request = batch.compiled.get(number) or formatting.compile_validation(grid, item)[0]
             rule = request["setDataValidation"].get("rule")
@@ -2596,8 +3125,9 @@ def observed_rows(plan, batch, previous):
             for x in range(left, grid["endColumnIndex"]):
                 data = previous.get((gid, y, x), {})
                 if repeat:
-                    text = format_diff(data.get("userEnteredFormat", {}), repeat["cell"]["userEnteredFormat"],
-                                       repeat["fields"])
+                    text = format_diff(
+                        data.get("userEnteredFormat", {}), repeat["cell"]["userEnteredFormat"], repeat["fields"]
+                    )
                 elif borders:
                     text = border_diff(previous, borders, y, x)
                 elif op == "validation":
@@ -2605,32 +3135,42 @@ def observed_rows(plan, batch, previous):
                     text = "変更なし　" + before if data.get("dataValidation") == rule else f"{before} → {after}"
                 elif op == "textFormatRuns":
                     request = batch.compiled.get(number)
-                    api_runs = request["updateCells"]["rows"][y - top][
-                        "values"][x - left].get("textFormatRuns", []) if request else \
-                        formatting.compile_text_runs(item.get("runs") or [])
-                    entered_value = data.get("userEnteredValue", {}) \
-                        if isinstance(data.get("userEnteredValue"), dict) else {}
-                    cell_text = entered_value.get("stringValue") \
-                        if isinstance(entered_value.get("stringValue"), str) else None
+                    api_runs = (
+                        request["updateCells"]["rows"][y - top]["values"][x - left].get("textFormatRuns", [])
+                        if request
+                        else formatting.compile_text_runs(item.get("runs") or [])
+                    )
+                    entered_value = (
+                        data.get("userEnteredValue", {}) if isinstance(data.get("userEnteredValue"), dict) else {}
+                    )
+                    cell_text = (
+                        entered_value.get("stringValue") if isinstance(entered_value.get("stringValue"), str) else None
+                    )
                     before_runs = _existing_runs_text(data.get("textFormatRuns"), cell_text)
-                    normalized = [{"startIndex": run.get("startIndex"),
-                                   "format": run.get("format", {})}
-                                  for run in data.get("textFormatRuns", [])
-                                  if isinstance(run, dict)] \
-                        if isinstance(data.get("textFormatRuns"), list) else []
+                    normalized = (
+                        [
+                            {"startIndex": run.get("startIndex"), "format": run.get("format", {})}
+                            for run in data.get("textFormatRuns", [])
+                            if isinstance(run, dict)
+                        ]
+                        if isinstance(data.get("textFormatRuns"), list)
+                        else []
+                    )
                     if normalized == api_runs:
                         text = f"変更なし　{show(cell_text) if cell_text is not None else display_observation(data)}　部分書式 {before_runs}"
                     else:
                         shown_text = show(cell_text) if cell_text is not None else display_observation(data)
-                        text = (f"{shown_text}　部分書式 {before_runs} → "
-                                f"{_proposed_runs_text(api_runs, cell_text)}")
+                        text = f"{shown_text}　部分書式 {before_runs} → {_proposed_runs_text(api_runs, cell_text)}"
                     if data.get("chipRuns"):
                         text += "　スマートチップがあります"
                 elif op == "note":
                     old_note = data.get("note") or None
                     new_note = item.get("text") or None
-                    text = (f"変更なし　{_note_display(old_note)}" if old_note == new_note
-                            else f"{_note_display(old_note)} → {_note_display(new_note)}")
+                    text = (
+                        f"変更なし　{_note_display(old_note)}"
+                        if old_note == new_note
+                        else f"{_note_display(old_note)} → {_note_display(new_note)}"
+                    )
                 elif op == "merge":
                     text = display_observation(data)
                     if "note" in data:
@@ -2645,24 +3185,38 @@ def observed_rows(plan, batch, previous):
                         text = f"{before} → 削除（集計結果も削除されます）"
                     else:
                         after_text = _pivot_after_definition_text(
-                            item, batch.names, plan, batch, number, data.get("pivotTable"), gid)
+                            item, batch.names, plan, batch, number, data.get("pivotTable"), gid
+                        )
                         text = f"{before} → {after_text}"
                         if _pivot_core_changed(data.get("pivotTable"), item, plan.tabs[item["source"]]):
                             text += "　集計結果が変わります"
                 else:
                     raw, effective = data.get("userEnteredValue"), data.get("effectiveValue")
                     if "artifact" in item:
-                        target = shared.get((gid, cell(y+1, x+1)))
-                        source = ("formula" if raw and "formulaValue" in raw else "input" if raw
-                                  else "calculated" if effective else "blank")
-                        check(target and target["source"] == source and not target.get("masked")
-                              and (effective or raw or {}) == entered(target["value"]),
-                              "共有した観測と照合できません．", "observation_changed")
+                        target = shared.get((gid, cell(y + 1, x + 1)))
+                        source = (
+                            "formula"
+                            if raw and "formulaValue" in raw
+                            else "input"
+                            if raw
+                            else "calculated"
+                            if effective
+                            else "blank"
+                        )
+                        check(
+                            target
+                            and target["source"] == source
+                            and not target.get("masked")
+                            and (effective or raw or {}) == entered(target["value"]),
+                            "共有した観測と照合できません．",
+                            "observation_changed",
+                        )
                     text = display_observation(data)
                     if op == "sort":
-                        text += "　" + show({k: v for k, v in data.items()
-                                             if k not in ("userEnteredValue", "effectiveValue")})
-                yield number, f"    {cell(y+1, x+1)}　{text}"
+                        text += "　" + show(
+                            {k: v for k, v in data.items() if k not in ("userEnteredValue", "effectiveValue")}
+                        )
+                yield number, f"    {cell(y + 1, x + 1)}　{text}"
         if op == "format":
             yield number, f"変更を指定した書式　{after}"
     for number, rules in batch.rules.items():
@@ -2679,7 +3233,10 @@ def observed_rows(plan, batch, previous):
                 request, _ = formatting.compile_conditional(gid, grid, item, {})
             new = _rule_text(next(iter(request.values()))["rule"], batch.names)
             if action == "update":
-                yield number, f"更新するルール　[{item['index']}]　変更前 {_rule_text(rules[item['index']], batch.names)}"
+                yield (
+                    number,
+                    f"更新するルール　[{item['index']}]　変更前 {_rule_text(rules[item['index']], batch.names)}",
+                )
                 yield number, f"    変更後 {new}"
             else:
                 yield number, f"追加するルール　[0] {new}"
@@ -2741,29 +3298,36 @@ def review_rows(plan, batch, previous=None, removed=()):
                     risk, after = "danger", "消去（空白）"
                 else:
                     risk, after = "", "空白"
-                notes.append((f"    {cell(y+1, x+1)}　{prefix}{after}", risk))
+                notes.append((f"    {cell(y + 1, x + 1)}　{prefix}{after}", risk))
         details[number] = notes or [("    値の変更なし", "")]
     if batch.rich:
         yield ReviewRow("部分書式やリンク，スマートチップが失われる可能性があります．", "warn")
         for ref in batch.rich:
             yield ReviewRow("    " + ref, "warn")
     if any(item["op"] == "spreadsheetProperties" for item in plan.changes):
-        yield ReviewRow("スプレッドシート全体の地域・時刻の設定が変わります．"
-                        "ブック全体の日付・数値の解釈に影響します．", "warn")
+        yield ReviewRow(
+            "スプレッドシート全体の地域・時刻の設定が変わります．ブック全体の日付・数値の解釈に影響します．", "warn"
+        )
     counts = {number: count for number, count, _ in removed}
     if batch.removals:
-        yield ReviewRow("通常書式や他のセル・ファイルからの参照は未確認です．削除すると書式や参照先が失われる場合があります．", "danger")
+        yield ReviewRow(
+            "通常書式や他のセル・ファイルからの参照は未確認です．削除すると書式や参照先が失われる場合があります．",
+            "danger",
+        )
     for number, name, size, item in batch.removals:
         gid = plan.tabs[name]
         top, left, bottom, right = removal_bounds(size, item)
-        cells = [(y, x, data) for (sheet_id, y, x), data in previous.items()
-                 if sheet_id == gid and top <= y+1 <= bottom and left <= x+1 <= right]
+        cells = [
+            (y, x, data)
+            for (sheet_id, y, x), data in previous.items()
+            if sheet_id == gid and top <= y + 1 <= bottom and left <= x + 1 <= right
+        ]
         cells.sort(key=lambda entry: (entry[0], entry[1]))
         notes = []
         for y, x, data in cells[:SHOWN_REMOVED]:
             value = display_observation(data)
             note = "　メモ " + show(data["note"]) if "note" in data else ""
-            notes.append(f"    {cell(y+1, x+1)}　{value}{note}")
+            notes.append(f"    {cell(y + 1, x + 1)}　{value}{note}")
         omitted = counts.get(number, len(notes)) - len(notes)
         if omitted:
             notes.append(f"    ほか {omitted} セル")
@@ -2788,6 +3352,7 @@ def review_rows(plan, batch, previous=None, removed=()):
 
 class Reviewed(NamedTuple):
     """Snapshot of the spreadsheet at review time."""
+
     title: str
     meta: Any
     previous: dict | None = None
@@ -2864,27 +3429,41 @@ SHOWN_REMOVED = 200
 RANGE_QUERY_BYTES = 12_000
 
 _CATALOG = "spreadsheetId,properties(title),namedRanges(namedRangeId,name,range),"
-_TAB = ("properties(sheetId,title,index,sheetType,hidden,tabColorStyle,"
-        "gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount))")
+_TAB = (
+    "properties(sheetId,title,index,sheetType,hidden,tabColorStyle,"
+    "gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount))"
+)
 FIELDS = _CATALOG + f"sheets({_TAB})"
 _PIVOT_DATA = ",data(startRow,startColumn,rowData(values(pivotTable(source,dataSourceId))))"
-REMOVAL_FIELDS = (_CATALOG + "commentsViewMode,"
-                  f"sheets({_TAB},merges,conditionalFormats,filterViews,protectedRanges,basicFilter,"
-                  "charts,bandedRanges,tables,slicers,drawings,embeddedImages,commentAnchors,"
-                  f"rowGroups,columnGroups,developerMetadata{_PIVOT_DATA})")
+REMOVAL_FIELDS = (
+    _CATALOG + "commentsViewMode,"
+    f"sheets({_TAB},merges,conditionalFormats,filterViews,protectedRanges,basicFilter,"
+    "charts,bandedRanges,tables,slicers,drawings,embeddedImages,commentAnchors,"
+    f"rowGroups,columnGroups,developerMetadata{_PIVOT_DATA})"
+)
 _CELL_FIELDS = "userEnteredValue,effectiveValue,textFormatRuns,chipRuns,note,dataValidation,pivotTable,dataSourceTable"
-_DIMENSIONS = ("rowMetadata(developerMetadata(metadataId)),columnMetadata(developerMetadata(metadataId))")
+_DIMENSIONS = "rowMetadata(developerMetadata(metadataId)),columnMetadata(developerMetadata(metadataId))"
 INCLUDED = "COMMENTS_VIEW_MODE_INCLUDED"
 
 
-def observe(http, spreadsheet_id, *, removing=False, ranges=None, rules=False, objects=False,
-            cell_fields=_CELL_FIELDS, merges=False, dimensions=False, book=False):
+def observe(
+    http,
+    spreadsheet_id,
+    *,
+    removing=False,
+    ranges=None,
+    rules=False,
+    objects=False,
+    cell_fields=_CELL_FIELDS,
+    merges=False,
+    dimensions=False,
+    book=False,
+):
     """Bind the projection and comment permission check to one spreadsheets.get call."""
     if ranges is None:
         params = {"fields": REMOVAL_FIELDS if removing else FIELDS}
         if book and removing:
-            params["fields"] = params["fields"].replace(
-                "properties(title)", "properties(title,locale,timeZone)", 1)
+            params["fields"] = params["fields"].replace("properties(title)", "properties(title,locale,timeZone)", 1)
         if (rules or merges or objects or book) and not removing:
             sections = [_TAB]
             if merges:
@@ -2893,19 +3472,24 @@ def observe(http, spreadsheet_id, *, removing=False, ranges=None, rules=False, o
                 sections.append("conditionalFormats")
             if objects:
                 sections.append("charts,bandedRanges,rowGroups,columnGroups")
-            catalog = ("spreadsheetId,properties(title,locale,timeZone),namedRanges(namedRangeId,name,range),"
-                       if book else _CATALOG)
+            catalog = (
+                "spreadsheetId,properties(title,locale,timeZone),namedRanges(namedRangeId,name,range),"
+                if book
+                else _CATALOG
+            )
             params["fields"] = catalog + f"sheets({','.join(sections)})"
     else:
         grid = f"startRow,startColumn,rowData(values({cell_fields}))"
         tab = "properties(sheetId,title,sheetType)"
         if dimensions:
-            dim_grid = ("startRow,startColumn,rowMetadata(pixelSize,hiddenByUser),"
-                        "columnMetadata(pixelSize,hiddenByUser)")
+            dim_grid = "startRow,startColumn,rowMetadata(pixelSize,hiddenByUser),columnMetadata(pixelSize,hiddenByUser)"
             fields = f"spreadsheetId,sheets({tab},data({dim_grid}))"
         else:
-            fields = (f"spreadsheetId,commentsViewMode,sheets({tab},commentAnchors,data({grid},{_DIMENSIONS}))"
-                      if removing else f"spreadsheetId,sheets({tab},data({grid}))")
+            fields = (
+                f"spreadsheetId,commentsViewMode,sheets({tab},commentAnchors,data({grid},{_DIMENSIONS}))"
+                if removing
+                else f"spreadsheetId,sheets({tab},data({grid}))"
+            )
         params = {"fields": fields, "ranges": ranges}
     if removing:
         params["commentsViewMode"] = INCLUDED
@@ -2921,8 +3505,11 @@ def observe(http, spreadsheet_id, *, removing=False, ranges=None, rules=False, o
         raise ReviewError("対象ファイルとタブを確認できません．変更を適用しません．", reason="target_changed") from None
     check(sheets, "対象タブを確認できません．変更を適用しません．", "target_changed")
     if removing:
-        check(result.get("commentsViewMode") == INCLUDED,
-              "コメントを含む削除対象を確認できません．変更を適用しません．", "manual_review_required")
+        check(
+            result.get("commentsViewMode") == INCLUDED,
+            "コメントを含む削除対象を確認できません．変更を適用しません．",
+            "manual_review_required",
+        )
     for sheet in result["sheets"]:
         props = sheet["properties"]
         # A missing zero-valued ID can be normalized only after checking the book,
@@ -2935,8 +3522,9 @@ def observe(http, spreadsheet_id, *, removing=False, ranges=None, rules=False, o
 def _observe_by_tab(http, spreadsheet_id, params):
     """Read the whole-book pivot scan one tab at a time after the single read was too large."""
     # shortcut: a single tab too large to read in one request still stops; split it by rows if that occurs.
-    result = http.fetch_sheet_metadata(spreadsheet_id, params=params | {
-        "fields": params["fields"].replace(_PIVOT_DATA, "")})
+    result = http.fetch_sheet_metadata(
+        spreadsheet_id, params=params | {"fields": params["fields"].replace(_PIVOT_DATA, "")}
+    )
     try:
         sheets = metadata_sheets(result, spreadsheet_id)
     except ValueError:
@@ -2945,28 +3533,42 @@ def _observe_by_tab(http, spreadsheet_id, params):
         props = sheet["properties"]
         if props.get("sheetType", "GRID") != "GRID":  # object sheets have no cells to hold a pivot
             continue
-        part = http.fetch_sheet_metadata(spreadsheet_id, params={
-            "fields": "spreadsheetId,sheets(properties(sheetId,title)" + _PIVOT_DATA + ")",
-            "ranges": quote_sheet(props["title"])})
+        part = http.fetch_sheet_metadata(
+            spreadsheet_id,
+            params={
+                "fields": "spreadsheetId,sheets(properties(sheetId,title)" + _PIVOT_DATA + ")",
+                "ranges": quote_sheet(props["title"]),
+            },
+        )
         try:
             found = metadata_sheets(part, spreadsheet_id)
         except ValueError:
             found = []
-        check(len(found) == 1 and found[0]["properties"]["sheetId"] == props["sheetId"]
-              and found[0]["properties"]["title"] == props["title"],
-              "確認中にタブが変わりました．", "target_changed")
+        check(
+            len(found) == 1
+            and found[0]["properties"]["sheetId"] == props["sheetId"]
+            and found[0]["properties"]["title"] == props["title"],
+            "確認中にタブが変わりました．",
+            "target_changed",
+        )
         sheet["data"] = found[0].get("data", [])
     return result | {"sheets": sheets}
 
 
 def snapshot(http, plan, *, allocations=None):
     removing = any(item["op"] in ("delete", "remove") for item in plan.changes)
-    meta = observe(http, plan.spreadsheet_id, removing=removing,
-                   rules=any(i["op"] == "conditional" and i["sheet"] in plan.tabs for i in plan.changes),
-                   merges=any(i["op"] in ("merge", "unmerge", "write", "note", "textFormatRuns", "sort")
-                            and i["sheet"] in plan.tabs for i in plan.changes),
-                   book=any(i["op"] == "spreadsheetProperties" for i in plan.changes),
-                   objects=any(i["op"] in OBJECT_OPERATIONS for i in plan.changes))
+    meta = observe(
+        http,
+        plan.spreadsheet_id,
+        removing=removing,
+        rules=any(i["op"] == "conditional" and i["sheet"] in plan.tabs for i in plan.changes),
+        merges=any(
+            i["op"] in ("merge", "unmerge", "write", "note", "textFormatRuns", "sort") and i["sheet"] in plan.tabs
+            for i in plan.changes
+        ),
+        book=any(i["op"] == "spreadsheetProperties" for i in plan.changes),
+        objects=any(i["op"] in OBJECT_OPERATIONS for i in plan.changes),
+    )
     batch = compile_changes(plan, meta, allocations=allocations)
     impacts = []
     validate_destructive_structure(meta, batch, impacts=impacts)
@@ -2974,29 +3576,56 @@ def snapshot(http, plan, *, allocations=None):
     # (tab, A1, (first row, first column) as 0-based, cell count, removal number or None)
     ranges = []
     block_kinds = {}
+
     def bands(name, top, left, bottom, right, number, original=None, kind=None):
         width = right - left + 1
         step = max(1, RANGE_CELLS // width)
         for first in range(top, bottom + 1, step):
             last = min(bottom, first + step - 1)
-            a1 = original if original and first == top and last == bottom else (
-                cell(first, left) + ":" + cell(last, right))
+            a1 = (
+                original
+                if original and first == top and last == bottom
+                else (cell(first, left) + ":" + cell(last, right))
+            )
             ranges.append((name, a1, (first - 1, left - 1), (last - first + 1) * width, number, width))
             block_kinds.setdefault((plan.tabs[name], first - 1, left - 1), set()).add(kind)
 
     for _, name, grid, _, a1 in batch.writes:
         if name in plan.tabs:
-            bands(name, grid["startRowIndex"] + 1, grid["startColumnIndex"] + 1,
-                  grid["endRowIndex"], grid["endColumnIndex"], None, a1, "write")
+            bands(
+                name,
+                grid["startRowIndex"] + 1,
+                grid["startColumnIndex"] + 1,
+                grid["endRowIndex"],
+                grid["endColumnIndex"],
+                None,
+                a1,
+                "write",
+            )
     for _, name, grid, item in batch.observations:
-        bands(name, grid["startRowIndex"] + 1, grid["startColumnIndex"] + 1,
-              grid["endRowIndex"], grid["endColumnIndex"], None, item["range"], item.get("op"))
+        bands(
+            name,
+            grid["startRowIndex"] + 1,
+            grid["startColumnIndex"] + 1,
+            grid["endRowIndex"],
+            grid["endColumnIndex"],
+            None,
+            item["range"],
+            item.get("op"),
+        )
     for number, name, size, item in batch.removals:
         bands(name, *removal_bounds(size, item), number, kind="remove")
     removed = {number: [0, {}] for number, *_ in batch.removals}
-    dimensions = {number: (("rowMetadata", "columnMetadata") if item["op"] == "delete" else
-                           ("rowMetadata",) if item["axis"] == "ROWS" else ("columnMetadata",))
-                  for number, _, _, item in batch.removals}
+    dimensions = {
+        number: (
+            ("rowMetadata", "columnMetadata")
+            if item["op"] == "delete"
+            else ("rowMetadata",)
+            if item["axis"] == "ROWS"
+            else ("columnMetadata",)
+        )
+        for number, _, _, item in batch.removals
+    }
     # One response block per origin. Combine equal reads, separate different extents.
     ranges = list(dict.fromkeys((batch.names[plan.tabs[name]], *rest) for name, *rest in ranges))
     by_title = {title: gid for gid, title in batch.names.items()}
@@ -3042,11 +3671,15 @@ def snapshot(http, plan, *, allocations=None):
         chunk = ranges[start:end]
         start = end
         removed_tabs = {r[0] for r in chunk if r[4] is not None}
-        result = observe(http, plan.spreadsheet_id, removing=bool(removed_tabs), ranges=requested,
-                         cell_fields=",".join(fields))
+        result = observe(
+            http, plan.spreadsheet_id, removing=bool(removed_tabs), ranges=requested, cell_fields=",".join(fields)
+        )
         expected = {name for name, *_ in chunk}
-        check({sheet["properties"]["title"] for sheet in result["sheets"]} == expected,
-              "入力対象をすべて確認できませんでした．", "target_changed")
+        check(
+            {sheet["properties"]["title"] for sheet in result["sheets"]} == expected,
+            "入力対象をすべて確認できませんでした．",
+            "target_changed",
+        )
         for sheet in result["sheets"]:
             props = sheet["properties"]
             gid = by_title[props["title"]]
@@ -3055,31 +3688,55 @@ def snapshot(http, plan, *, allocations=None):
             if props["title"] in removed_tabs:
                 anchors = sheet.get("commentAnchors", [])
                 known = next(s for s in meta["sheets"] if s["properties"]["sheetId"] == gid)
-                check(isinstance(anchors, list) and all(a in known.get("commentAnchors", [])
-                                                       and a["range"].get("sheetId", gid) == gid for a in anchors),
-                      "削除範囲のコメントが変わりました．変更を適用しません．", "manual_review_required")
-            owners = {pos: (number, size // width, width)
-                      for name, _, pos, size, number, width in chunk if name == props["title"]}
+                check(
+                    isinstance(anchors, list)
+                    and all(
+                        a in known.get("commentAnchors", []) and a["range"].get("sheetId", gid) == gid for a in anchors
+                    ),
+                    "削除範囲のコメントが変わりました．変更を適用しません．",
+                    "manual_review_required",
+                )
+            owners = {
+                pos: (number, size // width, width)
+                for name, _, pos, size, number, width in chunk
+                if name == props["title"]
+            }
             starts = [(b.get("startRow", 0), b.get("startColumn", 0)) for b in sheet.get("data", [])]
-            check(sorted(starts) == sorted(owners), "対象範囲の取得が不完全です．変更は適用しません．", "target_changed")
+            check(
+                sorted(starts) == sorted(owners), "対象範囲の取得が不完全です．変更は適用しません．", "target_changed"
+            )
             for block in sorted(sheet["data"], key=lambda b: (b.get("startRow", 0), b.get("startColumn", 0))):
                 origin = (block.get("startRow", 0), block.get("startColumn", 0))
                 number, height, width = owners[origin]
                 if number is not None:
                     for key in dimensions[number]:
-                        check(all(d.get("developerMetadata", []) == [] for d in block.get(key, [])),
-                              "削除対象の行・列に開発者メタデータがあります．手動で確認してください．", "manual_review_required")
-                check(all(type(v) is int for v in origin) and isinstance(block.get("rowData", []), list)
-                      and len(block.get("rowData", [])) <= height,
-                      "対象範囲外の行が返されました．変更は適用しません．", "target_changed")
+                        check(
+                            all(d.get("developerMetadata", []) == [] for d in block.get(key, [])),
+                            "削除対象の行・列に開発者メタデータがあります．手動で確認してください．",
+                            "manual_review_required",
+                        )
+                check(
+                    all(type(v) is int for v in origin)
+                    and isinstance(block.get("rowData", []), list)
+                    and len(block.get("rowData", [])) <= height,
+                    "対象範囲外の行が返されました．変更は適用しません．",
+                    "target_changed",
+                )
                 digest = hashlib.sha256()
                 found_pivot = False
                 cell_kinds = block_kinds.get((gid, origin[0], origin[1]), set())
                 for y, row in enumerate(block.get("rowData", []), origin[0]):
-                    check(isinstance(row.get("values", []), list) and len(row.get("values", [])) <= width,
-                          "対象範囲外の列が返されました．変更は適用しません．", "target_changed")
+                    check(
+                        isinstance(row.get("values", []), list) and len(row.get("values", [])) <= width,
+                        "対象範囲外の列が返されました．変更は適用しません．",
+                        "target_changed",
+                    )
                     for x, value in enumerate(row.get("values", []), origin[1]):
-                        check(isinstance(value, dict), "対象セルの内容を確認できません．変更は適用しません．", "target_changed")
+                        check(
+                            isinstance(value, dict),
+                            "対象セルの内容を確認できません．変更は適用しません．",
+                            "target_changed",
+                        )
                         if not value:
                             continue
                         found_pivot |= "pivotTable" in value
@@ -3089,13 +3746,18 @@ def snapshot(http, plan, *, allocations=None):
                         if number is not None and "pivotTable" in value:
                             source = _pivot_source(value["pivotTable"])
                             check(source is not None, "外部ピボットの影響を確認できません．", "manual_review_required")
-                            _impact(impacts, number, f"ピボット本体 {cell(y+1, x+1)} を削除")
+                            _impact(impacts, number, f"ピボット本体 {cell(y + 1, x + 1)} を削除")
                         if number is not None and "dataValidation" in value:
                             rule = value["dataValidation"]
                             condition = rule.get("condition") if isinstance(rule, dict) else None
-                            check(isinstance(condition, dict) and label(condition.get("type")),
-                                  "入力規則の種類を確認できません．", "manual_review_required")
-                            _impact(impacts, number, f"入力規則 {cell(y+1, x+1)}（{show(condition['type'])}）を削除")
+                            check(
+                                isinstance(condition, dict) and label(condition.get("type")),
+                                "入力規則の種類を確認できません．",
+                                "manual_review_required",
+                            )
+                            _impact(
+                                impacts, number, f"入力規則 {cell(y + 1, x + 1)}（{show(condition['type'])}）を削除"
+                            )
                         if number is None:
                             _store_cell(previous, (gid, y, x), _kept_cell(value, cell_kinds))
                             continue
@@ -3112,27 +3774,33 @@ def snapshot(http, plan, *, allocations=None):
     for index, item in enumerate(plan.changes, 1):
         if item["op"] == "freeze" and item["sheet"] in plan.tabs:
             gid = plan.tabs[item["sheet"]]
-            gp = next(s["properties"]["gridProperties"] for s in meta["sheets"]
-                      if s["properties"].get("sheetId", 0) == gid)
-            batch.before_lines[index] = (f"固定　行 {gp.get('frozenRowCount', 0)} → {item['frozenRows']}，"
-                                         f"列 {gp.get('frozenColumnCount', 0)} → {item['frozenCols']}")
+            gp = next(
+                s["properties"]["gridProperties"] for s in meta["sheets"] if s["properties"].get("sheetId", 0) == gid
+            )
+            batch.before_lines[index] = (
+                f"固定　行 {gp.get('frozenRowCount', 0)} → {item['frozenRows']}，"
+                f"列 {gp.get('frozenColumnCount', 0)} → {item['frozenCols']}"
+            )
         elif item["op"] == "unmerge" and item["sheet"] in plan.tabs:
             batch.before_lines[index] = f"結合範囲 {item['range']} を解除"
         elif item["op"] == "dimension" and item["sheet"] in plan.tabs:
             name = item["sheet"]
             gid = plan.tabs[name]
-            gp = next(s["properties"]["gridProperties"] for s in meta["sheets"]
-                      if s["properties"].get("sheetId", 0) == gid)
+            gp = next(
+                s["properties"]["gridProperties"] for s in meta["sheets"] if s["properties"].get("sheetId", 0) == gid
+            )
             axis, start, count = item["axis"], item["start"], item["count"]
             if axis == "ROWS":
                 a1 = f"{cell(start, 1)}:{cell(start + count - 1, gp['columnCount'])}"
             else:
                 a1 = f"{cell(1, start)}:{cell(gp['rowCount'], start + count - 1)}"
-            result = observe(http, plan.spreadsheet_id,
-                             ranges=[quote_sheet(name) + "!" + a1], dimensions=True)
-            check({s["properties"]["title"] for s in result["sheets"]} == {name}
-                  and result["sheets"][0]["properties"].get("sheetId", 0) == gid,
-                  "行・列の寸法を確認できませんでした．", "target_changed")
+            result = observe(http, plan.spreadsheet_id, ranges=[quote_sheet(name) + "!" + a1], dimensions=True)
+            check(
+                {s["properties"]["title"] for s in result["sheets"]} == {name}
+                and result["sheets"][0]["properties"].get("sheetId", 0) == gid,
+                "行・列の寸法を確認できませんでした．",
+                "target_changed",
+            )
             blocks = result["sheets"][0].get("data", [])
             block = blocks[0] if blocks else {}
             origin = block.get("startRow", 0) if axis == "ROWS" else block.get("startColumn", 0)
@@ -3143,14 +3811,16 @@ def snapshot(http, plan, *, allocations=None):
                 entry = entry if isinstance(entry, dict) else {}
                 before[(axis, origin + offset + 1)] = {
                     "pixelSize": entry.get("pixelSize"),
-                    "hiddenByUser": entry.get("hiddenByUser") is True}
+                    "hiddenByUser": entry.get("hiddenByUser") is True,
+                }
             for i in range(start, start + count):
                 before.setdefault((axis, i), {"pixelSize": None, "hiddenByUser": False})
             batch.dimensions[index] = before
             batch.before_lines[index] = _dimension_before(item, before)
-            dimension_digest.extend((index, axis, i, before[(axis, i)]["pixelSize"],
-                                     before[(axis, i)]["hiddenByUser"])
-                                    for i in range(start, start + count))
+            dimension_digest.extend(
+                (index, axis, i, before[(axis, i)]["pixelSize"], before[(axis, i)]["hiddenByUser"])
+                for i in range(start, start + count)
+            )
     for number, name, grid, item in batch.observations:
         if item.get("op") != "merge":
             continue
@@ -3172,48 +3842,77 @@ def snapshot(http, plan, *, allocations=None):
             continue
         gid = grid["sheetId"]
         request = batch.compiled.get(number)
-        api_runs = request["updateCells"]["rows"][0]["values"][0].get("textFormatRuns", []) \
-            if request else formatting.compile_text_runs(item.get("runs") or [])
+        api_runs = (
+            request["updateCells"]["rows"][0]["values"][0].get("textFormatRuns", [])
+            if request
+            else formatting.compile_text_runs(item.get("runs") or [])
+        )
         for y in range(grid["startRowIndex"], grid["endRowIndex"]):
             for x in range(grid["startColumnIndex"], grid["endColumnIndex"]):
                 data = previous.get((gid, y, x), {})
-                entered_value = data.get("userEnteredValue", {}) \
-                    if isinstance(data.get("userEnteredValue"), dict) else {}
-                check(isinstance(entered_value.get("stringValue"), str),
-                      "部分書式は文字列のセルにだけ設定できます．数式・数値・空白のセルは対象外です．",
-                      "target_changed")
+                entered_value = (
+                    data.get("userEnteredValue", {}) if isinstance(data.get("userEnteredValue"), dict) else {}
+                )
+                check(
+                    isinstance(entered_value.get("stringValue"), str),
+                    "部分書式は文字列のセルにだけ設定できます．数式・数値・空白のセルは対象外です．",
+                    "target_changed",
+                )
                 text = entered_value["stringValue"]
                 total = _utf16_length(text)
                 for run in api_runs:
                     start = run["startIndex"]
-                    check(start < total and _utf16_boundary_ok(text, start),
-                          "部分書式の位置が文字列の境界（UTF-16単位）として不正です．",
-                          "target_changed")
+                    check(
+                        start < total and _utf16_boundary_ok(text, start),
+                        "部分書式の位置が文字列の境界（UTF-16単位）として不正です．",
+                        "target_changed",
+                    )
                 if data.get("textFormatRuns") or data.get("chipRuns"):
                     batch.rich.append(f"{show(name)}!{cell(y + 1, x + 1)}")
     omit_unchanged(plan, batch, previous)
-    summary = tuple((number, count, hashlib.sha256("\n".join(
-        f"{row},{col}:{value}" for (row, col), value in sorted(parts.items())).encode()).hexdigest())
-        for number, (count, parts) in sorted(removed.items()))
+    summary = tuple(
+        (
+            number,
+            count,
+            hashlib.sha256(
+                "\n".join(f"{row},{col}:{value}" for (row, col), value in sorted(parts.items())).encode()
+            ).hexdigest(),
+        )
+        for number, (count, parts) in sorted(removed.items())
+    )
     observed = hashlib.sha256()
     observed.update(canonical([meta["properties"]["title"], meta, summary]) + b"\n")
     for gid, origin, height, width, value in sorted(block_digests):
         observed.update(canonical([gid, origin, height, width, value]) + b"\n")
     if dimension_digest:
         observed.update(canonical(["dimensions", sorted(dimension_digest)]) + b"\n")
-    return Reviewed(meta["properties"]["title"], meta, previous, batch, summary,
-                    impacts=tuple(impacts), observed_digest=observed.digest())
+    return Reviewed(
+        meta["properties"]["title"],
+        meta,
+        previous,
+        batch,
+        summary,
+        impacts=tuple(impacts),
+        observed_digest=observed.digest(),
+    )
 
 
 def _bounds(a, size):
-    if not isinstance(a, dict) or a.keys() - {"sheetId", "startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"}:
+    if not isinstance(a, dict) or a.keys() - {
+        "sheetId",
+        "startRowIndex",
+        "endRowIndex",
+        "startColumnIndex",
+        "endColumnIndex",
+    }:
         raise ReviewError("構成物の影響範囲を判定できません．手動で確認してください．", reason="manual_review_required")
     top = a.get("startRowIndex", 0)
     left = a.get("startColumnIndex", 0)
     bottom = a.get("endRowIndex", size[0])
     right = a.get("endColumnIndex", size[1])
-    if any(isinstance(value, bool) or not isinstance(value, int) or value < 0
-           for value in (top, left, bottom, right)) or not (top < bottom <= size[0] and left < right <= size[1]):
+    if any(
+        isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in (top, left, bottom, right)
+    ) or not (top < bottom <= size[0] and left < right <= size[1]):
         raise ReviewError("構成物の影響範囲を判定できません．手動で確認してください．", reason="manual_review_required")
     return top, left, bottom, right
 
@@ -3230,12 +3929,14 @@ def _pivot_source(pivot):
     error = "ピボットの参照元を確認できません．"
     check(isinstance(pivot, dict), error, "manual_review_required")
     if "dataSourceId" in pivot:
-        check("source" not in pivot and isinstance(pivot["dataSourceId"], str) and pivot["dataSourceId"],
-              error, "manual_review_required")
+        check(
+            "source" not in pivot and isinstance(pivot["dataSourceId"], str) and pivot["dataSourceId"],
+            error,
+            "manual_review_required",
+        )
         return None
     source = pivot.get("source")
-    check(isinstance(source, dict) and integer(source.get("sheetId", 0), 0, 2**31-1),
-          error, "manual_review_required")
+    check(isinstance(source, dict) and integer(source.get("sheetId", 0), 0, 2**31 - 1), error, "manual_review_required")
     return source
 
 
@@ -3256,20 +3957,30 @@ def _pivot_references(sheet):
                     source = _pivot_source(entry["pivotTable"])
                     if source is not None:
                         grid = props.get("gridProperties", {})
-                        check(integer(grid.get("rowCount"), y + 1) and integer(grid.get("columnCount"), x + 1),
-                              error, "manual_review_required")
-                        yield f"ピボット {show(props['title'])}!{cell(y+1, x+1)} の参照範囲", source
+                        check(
+                            integer(grid.get("rowCount"), y + 1) and integer(grid.get("columnCount"), x + 1),
+                            error,
+                            "manual_review_required",
+                        )
+                        yield f"ピボット {show(props['title'])}!{cell(y + 1, x + 1)} の参照範囲", source
 
 
 def _anchor_range(item, gid):
     anchor = item.get("position", {}).get("overlayPosition", {}).get("anchorCell")
     if not isinstance(anchor, dict):
         return None
-    check(integer(anchor.get("rowIndex", 0), 0) and integer(anchor.get("columnIndex", 0), 0),
-          "構成物の位置を判定できません．", "manual_review_required")
-    return {"sheetId": anchor.get("sheetId", gid),
-            "startRowIndex": anchor.get("rowIndex", 0), "endRowIndex": anchor.get("rowIndex", 0) + 1,
-            "startColumnIndex": anchor.get("columnIndex", 0), "endColumnIndex": anchor.get("columnIndex", 0) + 1}
+    check(
+        integer(anchor.get("rowIndex", 0), 0) and integer(anchor.get("columnIndex", 0), 0),
+        "構成物の位置を判定できません．",
+        "manual_review_required",
+    )
+    return {
+        "sheetId": anchor.get("sheetId", gid),
+        "startRowIndex": anchor.get("rowIndex", 0),
+        "endRowIndex": anchor.get("rowIndex", 0) + 1,
+        "startColumnIndex": anchor.get("columnIndex", 0),
+        "endColumnIndex": anchor.get("columnIndex", 0) + 1,
+    }
 
 
 def _chart_sources(value):
@@ -3281,7 +3992,11 @@ def _chart_sources(value):
         for key, child in value.items():
             if key == "sourceRange":
                 sources = child.get("sources") if isinstance(child, dict) else None
-                check(isinstance(sources, list) and sources, "グラフの参照範囲を判定できません．", "manual_review_required")
+                check(
+                    isinstance(sources, list) and sources,
+                    "グラフの参照範囲を判定できません．",
+                    "manual_review_required",
+                )
                 yield from sources
             else:
                 yield from _chart_sources(child)
@@ -3299,7 +4014,11 @@ def _referenced_ranges(meta):
         for i, chart in enumerate(sheet.get("charts", []), 1):
             spec = chart.get("spec", {})
             sources = list(_chart_sources(spec))
-            check(sources or "dataSourceChartProperties" in spec, "グラフの参照範囲を判定できません．", "manual_review_required")
+            check(
+                sources or "dataSourceChartProperties" in spec,
+                "グラフの参照範囲を判定できません．",
+                "manual_review_required",
+            )
             for source in sources:
                 yield f"グラフ {owner} #{i} の参照範囲", source
 
@@ -3308,21 +4027,43 @@ def validate_destructive_structure(meta, batch, *, impacts=None):
     """Only fully located impacts can be submitted for additional human approval."""
     if not batch.removals:
         return
-    arrays = ("merges", "conditionalFormats", "filterViews", "protectedRanges", "charts",
-              "bandedRanges", "tables", "slicers", "drawings", "embeddedImages",
-              "commentAnchors", "rowGroups", "columnGroups", "developerMetadata")
+    arrays = (
+        "merges",
+        "conditionalFormats",
+        "filterViews",
+        "protectedRanges",
+        "charts",
+        "bandedRanges",
+        "tables",
+        "slicers",
+        "drawings",
+        "embeddedImages",
+        "commentAnchors",
+        "rowGroups",
+        "columnGroups",
+        "developerMetadata",
+    )
     references = {}
     for kind, area in _referenced_ranges(meta):
-        check(isinstance(area, dict) and integer(area.get("sheetId", 0), 0, 2**31 - 1)
-              and area.get("sheetId", 0) in batch.names,
-              "参照先のタブを判定できません．手動で確認してください．", "manual_review_required")
+        check(
+            isinstance(area, dict)
+            and integer(area.get("sheetId", 0), 0, 2**31 - 1)
+            and area.get("sheetId", 0) in batch.names,
+            "参照先のタブを判定できません．手動で確認してください．",
+            "manual_review_required",
+        )
         references.setdefault(area.get("sheetId", 0), []).append((kind, area))
     for number, name, (height, width), item in batch.removals:
         sheet = next((s for s in meta["sheets"] if s["properties"]["title"] == name), None)
-        check(sheet is not None and all(isinstance(sheet.get(key, []), list) for key in arrays),
-              "削除対象の構成を取得できませんでした．", "manual_review_required")
+        check(
+            sheet is not None and all(isinstance(sheet.get(key, []), list) for key in arrays),
+            "削除対象の構成を取得できませんでした．",
+            "manual_review_required",
+        )
         sheet_id = sheet["properties"].get("sheetId", 0)
-        check(not sheet.get("developerMetadata"), "削除対象タブに開発者メタデータがあります．", "manual_review_required")
+        check(
+            not sheet.get("developerMetadata"), "削除対象タブに開発者メタデータがあります．", "manual_review_required"
+        )
         axis = item.get("axis")
         start = item.get("start", 1) - 1
         end = start + item.get("count", 0)
@@ -3330,8 +4071,13 @@ def validate_destructive_structure(meta, batch, *, impacts=None):
         for rule in sheet.get("conditionalFormats", []):
             check(rule.get("ranges"), "条件付き書式の影響範囲を判定できません．", "manual_review_required")
             structures.extend(("条件付き書式", r) for r in rule["ranges"])
-        for key, kind in (("filterViews", "フィルタ"), ("protectedRanges", "保護範囲"),
-                          ("bandedRanges", "バンディング"), ("tables", "表"), ("commentAnchors", "コメント")):
+        for key, kind in (
+            ("filterViews", "フィルタ"),
+            ("protectedRanges", "保護範囲"),
+            ("bandedRanges", "バンディング"),
+            ("tables", "表"),
+            ("commentAnchors", "コメント"),
+        ):
             structures.extend((kind, obj.get("range")) for obj in sheet.get(key, []))
         if "basicFilter" in sheet:
             structures.append(("フィルタ", sheet["basicFilter"].get("range")))
@@ -3339,8 +4085,7 @@ def validate_destructive_structure(meta, batch, *, impacts=None):
         for obj in sheet.get("charts", []):
             chart_anchors.append(_anchor_range(obj, sheet_id))
         structures.extend(("グラフ", area) for area in chart_anchors)
-        for key, kind in (("slicers", "スライサー"),
-                          ("drawings", "図形"), ("embeddedImages", "画像")):
+        for key, kind in (("slicers", "スライサー"), ("drawings", "図形"), ("embeddedImages", "画像")):
             structures.extend((kind, _anchor_range(obj, sheet_id)) for obj in sheet.get(key, []))
         for dim, key, extent, unit in (("ROWS", "rowGroups", height, "行"), ("COLUMNS", "columnGroups", width, "列")):
             if axis and axis != dim:
@@ -3348,15 +4093,23 @@ def validate_destructive_structure(meta, batch, *, impacts=None):
             for group in sheet.get(key, []):
                 span = group.get("range", {})
                 first, last = span.get("startIndex", 0), span.get("endIndex", extent)
-                check(span.get("dimension") == dim and span.get("sheetId", sheet_id) == sheet_id
-                      and integer(first, 0, extent) and integer(last, first + 1, extent),
-                      "行・列グループの影響範囲を判定できません．", "manual_review_required")
+                check(
+                    span.get("dimension") == dim
+                    and span.get("sheetId", sheet_id) == sheet_id
+                    and integer(first, 0, extent)
+                    and integer(last, first + 1, extent),
+                    "行・列グループの影響範囲を判定できません．",
+                    "manual_review_required",
+                )
                 if not axis or (first < end and start < last):
-                    _impact(impacts, number, f"{unit}グループ {first+1}～{last} {unit}目")
+                    _impact(impacts, number, f"{unit}グループ {first + 1}～{last} {unit}目")
         structures.extend(references.get(sheet_id, ()))
         for kind, area in structures:
-            check(isinstance(area, dict) and integer(area.get("sheetId", sheet_id), 0, 2**31 - 1),
-                  "構成物の影響範囲を判定できません．", "manual_review_required")
+            check(
+                isinstance(area, dict) and integer(area.get("sheetId", sheet_id), 0, 2**31 - 1),
+                "構成物の影響範囲を判定できません．",
+                "manual_review_required",
+            )
             if area.get("sheetId", sheet_id) != sheet_id:
                 continue
             top, left, bottom, right = _bounds(area, (height, width))
@@ -3364,7 +4117,7 @@ def validate_destructive_structure(meta, batch, *, impacts=None):
                 continue
             if axis == "COLUMNS" and (right <= start or end <= left):
                 continue
-            _impact(impacts, number, f"{kind}　{show(name)}!{cell(top+1, left+1)}:{cell(bottom, right)}")
+            _impact(impacts, number, f"{kind}　{show(name)}!{cell(top + 1, left + 1)}:{cell(bottom, right)}")
         # A chart body extends past its anchor cell by an amount the fetched
         # row heights / column widths do not bound here, so deleting at or
         # after the anchor on its axis can move or resize it. Deletions
@@ -3378,8 +4131,10 @@ def validate_destructive_structure(meta, batch, *, impacts=None):
                     continue  # the anchor cell itself already reported above
                 if start < coord:
                     continue
-                text = (f"グラフ　{show(name)}!{cell(area['startRowIndex'] + 1, area['startColumnIndex'] + 1)}"
-                        " の位置や大きさが変わる可能性")
+                text = (
+                    f"グラフ　{show(name)}!{cell(area['startRowIndex'] + 1, area['startColumnIndex'] + 1)}"
+                    " の位置や大きさが変わる可能性"
+                )
                 if impacts is not None and (number, text) in impacts:
                     continue
                 _impact(impacts, number, text)
@@ -3394,9 +4149,15 @@ def changed_runs(update, previous, name, batch):
         for x, entry in enumerate(row["values"], grid["startColumnIndex"]):
             old = previous.get((gid, y, x), {})
             value = entry.get("userEnteredValue", {})
-            check(not ("pivotTable" in old or "dataSourceTable" in old
-                       or ("effectiveValue" in old and not old.get("userEnteredValue"))),
-                  "計算結果・ピボット・データソース表のセルです．生成元を確認してください．", "manual_review_required")
+            check(
+                not (
+                    "pivotTable" in old
+                    or "dataSourceTable" in old
+                    or ("effectiveValue" in old and not old.get("userEnteredValue"))
+                ),
+                "計算結果・ピボット・データソース表のセルです．生成元を確認してください．",
+                "manual_review_required",
+            )
             changed = old.get("userEnteredValue", {}) != value
             if changed:
                 if not run:
@@ -3404,17 +4165,25 @@ def changed_runs(update, previous, name, batch):
                 run.append(entry)
                 batch.overwrites += bool(old.get("userEnteredValue"))
                 if old.get("textFormatRuns") or old.get("chipRuns"):
-                    batch.rich.append(f"{show(name)}!{cell(y+1, x+1)}")
+                    batch.rich.append(f"{show(name)}!{cell(y + 1, x + 1)}")
                 if not value:
-                    batch.deletions.append(f"{show(name)}!{cell(y+1, x+1)} の値を消去")
+                    batch.deletions.append(f"{show(name)}!{cell(y + 1, x + 1)} の値を消去")
                 if "formulaValue" in value:
                     batch.formulas = True
-            if run and (x+1 == grid["endColumnIndex"] or not changed):
-                yield {"updateCells": {
-                    "range": dict(sheetId=gid, startRowIndex=y, endRowIndex=y+1,
-                                  startColumnIndex=start, endColumnIndex=start+len(run)),
-                    "rows": [{"values": run}], "fields": "userEnteredValue",
-                }}
+            if run and (x + 1 == grid["endColumnIndex"] or not changed):
+                yield {
+                    "updateCells": {
+                        "range": dict(
+                            sheetId=gid,
+                            startRowIndex=y,
+                            endRowIndex=y + 1,
+                            startColumnIndex=start,
+                            endColumnIndex=start + len(run),
+                        ),
+                        "rows": [{"values": run}],
+                        "fields": "userEnteredValue",
+                    }
+                }
                 run = []
 
 
@@ -3446,42 +4215,68 @@ def omit_unchanged(plan, batch, previous):
                         rectangle["range"]["endRowIndex"] = row + 1
                         rectangle["rows"].extend(current["rows"])
                     else:
-                        check(len(requests) < MAX_REQUESTS, "一括変更の操作数が安全な上限を超えています．分割して提案してください．")
+                        check(
+                            len(requests) < MAX_REQUESTS,
+                            "一括変更の操作数が安全な上限を超えています．分割して提案してください．",
+                        )
                         requests.append(part)
                         rectangle = current
                     active[key] = rectangle
                 continue
-            batch.formulas |= any("formulaValue" in v.get("userEnteredValue", {})
-                                  for row in update["rows"] for v in row["values"])
+            batch.formulas |= any(
+                "formulaValue" in v.get("userEnteredValue", {}) for row in update["rows"] for v in row["values"]
+            )
         elif formula_expressions(item):
             batch.formulas = True
         requests.append(request)
         if item["op"] == "duplicate":
             # Keep one entry per proposal until the final batch expansion.
-            requests.append({"updateSheetProperties": {"fields": "hidden", "properties": {
-                "sheetId": request["duplicateSheet"]["newSheetId"], "hidden": item.get("hidden", False)}}})
+            requests.append(
+                {
+                    "updateSheetProperties": {
+                        "fields": "hidden",
+                        "properties": {
+                            "sheetId": request["duplicateSheet"]["newSheetId"],
+                            "hidden": item.get("hidden", False),
+                        },
+                    }
+                }
+            )
     batch.requests = requests
     batch.payload = check_batch_budget(batch)
 
 
 def _text_runs_all_empty(item):
     runs = item.get("runs")
-    return (isinstance(runs, list) and bool(runs)
-            and all(isinstance(run, dict) and isinstance(run.get("style"), dict)
-                    and all(value is None for value in run["style"].values())
-                    for run in runs))
+    return (
+        isinstance(runs, list)
+        and bool(runs)
+        and all(
+            isinstance(run, dict)
+            and isinstance(run.get("style"), dict)
+            and all(value is None for value in run["style"].values())
+            for run in runs
+        )
+    )
 
 
 def destructive(item, existing_tabs=None):
-    return (item["op"] in ("delete", "remove", "unname", "chartDelete", "pivotDelete",
-                           "bandingDelete", "groupDelete")
-            or item.get("action") == "delete" or item.get("clear") is True
-            or (item["op"] == "write" and (existing_tabs is None or item["sheet"] in existing_tabs)
-                and any(v is None or v == "" for row in item["values"] for v in row))
-            or (item["op"] == "note" and not item.get("text")
-                and (existing_tabs is None or item["sheet"] in existing_tabs))
-            or (item["op"] == "textFormatRuns" and (not item.get("runs") or _text_runs_all_empty(item))
-                and (existing_tabs is None or item["sheet"] in existing_tabs)))
+    return (
+        item["op"] in ("delete", "remove", "unname", "chartDelete", "pivotDelete", "bandingDelete", "groupDelete")
+        or item.get("action") == "delete"
+        or item.get("clear") is True
+        or (
+            item["op"] == "write"
+            and (existing_tabs is None or item["sheet"] in existing_tabs)
+            and any(v is None or v == "" for row in item["values"] for v in row)
+        )
+        or (item["op"] == "note" and not item.get("text") and (existing_tabs is None or item["sheet"] in existing_tabs))
+        or (
+            item["op"] == "textFormatRuns"
+            and (not item.get("runs") or _text_runs_all_empty(item))
+            and (existing_tabs is None or item["sheet"] in existing_tabs)
+        )
+    )
 
 
 def definition_links(changes, members, analyses=None):
@@ -3583,14 +4378,14 @@ def default_choices(plan, groups, merge_losses=None):
     such loss keeps the usual selected default.
     """
     lost = set(merge_loss_indices(plan, merge_losses))
-    return [not any(destructive(plan.changes[i], plan.tabs) or i in lost
-                    for i in group) for group in groups]
+    return [not any(destructive(plan.changes[i], plan.tabs) or i in lost for i in group) for group in groups]
 
 
 def selected_plan(plan, groups, selected, *, _analysis_cache=None):
-    check(groups == approval_groups(plan, _analysis_cache=_analysis_cache)
-          and all(type(on) is bool for on in selected),
-          "選択肢が元の提案と一致しません．")
+    check(
+        groups == approval_groups(plan, _analysis_cache=_analysis_cache) and all(type(on) is bool for on in selected),
+        "選択肢が元の提案と一致しません．",
+    )
     indices = {i for group, on in zip(groups, selected, strict=True) if on for i in group}
     changes = [item for i, item in enumerate(plan.changes) if i in indices]
     check(changes, "適用する変更を選んでください．")

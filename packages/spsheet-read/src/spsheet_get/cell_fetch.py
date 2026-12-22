@@ -4,6 +4,7 @@ Automatic header approval and other headless paths import this module so they
 do not load Tk. ``review_cells`` imports ``fetch_book_sheets`` and
 ``fetch_candidates`` from here for its own processing.
 """
+
 from __future__ import annotations
 
 import math
@@ -18,7 +19,9 @@ FIELDS = (
     "userEnteredValue(stringValue,numberValue,boolValue,formulaValue),"
     "effectiveValue(stringValue,numberValue,boolValue,errorValue(type)),formattedValue))))"
 )
-SHEET_FIELDS = "properties(title),sheets(properties(sheetId,title,hidden,sheetType,gridProperties(rowCount,columnCount)))"
+SHEET_FIELDS = (
+    "properties(title),sheets(properties(sheetId,title,hidden,sheetType,gridProperties(rowCount,columnCount)))"
+)
 
 
 def typed_value(value: dict) -> tuple[str, str | float | bool | None]:
@@ -29,9 +32,11 @@ def typed_value(value: dict) -> tuple[str, str | float | bool | None]:
     ):
         if key in value:
             item = value[key]
-            if ((type_name == "number" and (type(item) not in (int, float) or not math.isfinite(item)))
-                    or (type_name == "string" and not isinstance(item, str))
-                    or (type_name == "boolean" and type(item) is not bool)):
+            if (
+                (type_name == "number" and (type(item) not in (int, float) or not math.isfinite(item)))
+                or (type_name == "string" and not isinstance(item, str))
+                or (type_name == "boolean" and type(item) is not bool)
+            ):
                 return "unsupported", None
             return type_name, item
     return ("unsupported" if value else "blank"), None
@@ -54,8 +59,15 @@ def candidates_from_response(response: dict, requested: CellRange, expected_gid:
             entered = data.get("userEnteredValue", {})
             effective = data.get("effectiveValue", {})
             error = effective.get("errorValue")
-            source = ("formula" if "formulaValue" in entered else "input" if entered
-                      else "calculated" if effective else "blank")
+            source = (
+                "formula"
+                if "formulaValue" in entered
+                else "input"
+                if entered
+                else "calculated"
+                if effective
+                else "blank"
+            )
             if error is not None:
                 value_type, value, error_type = "error", None, error.get("type", "ERROR_TYPE_UNSPECIFIED")
             else:
@@ -75,26 +87,40 @@ def candidates_from_response(response: dict, requested: CellRange, expected_gid:
 def fetch_candidates(client, spreadsheet_id: str, requested: CellRange, *, expected_gid, epoch: str) -> list[Candidate]:
     if requested.size > MAX_FETCH_CELLS:
         raise ValueError(f"一度に取得できる上限は{MAX_FETCH_CELLS:,}セルです")
-    spec = GridReadSpec(spreadsheet_id, expected_gid, requested.sheet,
-                        (requested.first_row - 1, requested.first_col - 1,
-                         requested.last_row, requested.last_col),
-                        ("userEnteredValue", "effectiveValue", "formattedValue"), epoch)
+    spec = GridReadSpec(
+        spreadsheet_id,
+        expected_gid,
+        requested.sheet,
+        (requested.first_row - 1, requested.first_col - 1, requested.last_row, requested.last_col),
+        ("userEnteredValue", "effectiveValue", "formattedValue"),
+        epoch,
+    )
     response = client.http_client.fetch_sheet_metadata(
-        spreadsheet_id, params={"ranges": requested.a1, "includeGridData": True, "fields": FIELDS},
+        spreadsheet_id,
+        params={"ranges": requested.a1, "includeGridData": True, "fields": FIELDS},
     )
     return candidates_from_response(validate_grid_response(spec, response), requested, expected_gid)
 
 
 def _sheets_from_response(response: dict, spreadsheet_id: str) -> list[SheetInfo]:
-    return [SheetInfo(title=tab["name"], rows=tab["rows"], cols=tab["columns"],
-                      hidden=tab["hidden"], has_grid=tab["has_grid"], id=tab["id"])
-            for tab in parse_tabs(response, spreadsheet_id)]
+    return [
+        SheetInfo(
+            title=tab["name"],
+            rows=tab["rows"],
+            cols=tab["columns"],
+            hidden=tab["hidden"],
+            has_grid=tab["has_grid"],
+            id=tab["id"],
+        )
+        for tab in parse_tabs(response, spreadsheet_id)
+    ]
 
 
 def fetch_book_sheets(client, spreadsheet_id: str) -> tuple[str, list[SheetInfo]]:
     """Fetch spreadsheet title and sheet list in one lightweight metadata call."""
     response = client.http_client.fetch_sheet_metadata(
-        spreadsheet_id, params={"fields": "spreadsheetId," + SHEET_FIELDS})
+        spreadsheet_id, params={"fields": "spreadsheetId," + SHEET_FIELDS}
+    )
     title = response.get("properties", {}).get("title", "")
     if not isinstance(title, str):
         title = ""

@@ -17,10 +17,7 @@ class FormulaParserTest(unittest.TestCase):
         expected_dependencies = ([], [], ["Data"], [])
         for family, make_formula in enumerate(families):
             with self.subTest(family=family):
-                normalized = {
-                    formula.normalize_formula(make_formula(row), row, 5)
-                    for row in range(1, 201)
-                }
+                normalized = {formula.normalize_formula(make_formula(row), row, 5) for row in range(1, 201)}
                 self.assertEqual(len(normalized), 1)
                 for row in (1, 27, 200):
                     deps = formula.dependencies(make_formula(row))
@@ -28,7 +25,7 @@ class FormulaParserTest(unittest.TestCase):
                     self.assertEqual(deps["sheets"], expected_dependencies[family])
 
     def test_quoted_tab_is_not_a_string_or_function(self):
-        tab = '''売上"旧" INDIRECT(OFFSET(IMPORTRANGE('''
+        tab = """売上"旧" INDIRECT(OFFSET(IMPORTRANGE("""
         source = f"""='{tab}'!A1&"text" """
         deps = formula.dependencies(source)
         self.assertEqual(deps["sheets"], [tab])
@@ -54,9 +51,9 @@ class FormulaParserTest(unittest.TestCase):
                 self.assertEqual(deps["sheets"], sheets)
                 if sheets:
                     self.assertEqual(formula.bind(source).resolution, formula.Resolution.UNRESOLVED)
-                catalog = formula.workbook_catalog({"sheets": [
-                    {"properties": {"sheetId": 1, "title": title}} for title in sheets
-                ]})
+                catalog = formula.workbook_catalog(
+                    {"sheets": [{"properties": {"sheetId": 1, "title": title}} for title in sheets]}
+                )
                 self.assertEqual(formula.bind(source, catalog=catalog).sheet_dependencies, tuple(sheets))
         for source in ('=INDIRECT("A"&1)', '=INDIRECT("A1")+INDIRECT(B1)', '=INDIRECT(IF(A1,"B1","C1"))'):
             self.assertEqual(formula.dependencies(source)["dynamic_references"], ["INDIRECT"])
@@ -89,7 +86,7 @@ class FormulaParserTest(unittest.TestCase):
         self.assertIn("'集計 表'!R[1]C2", result)
         self.assertIn('"x""y"', result)
         self.assertIn('"Sheet1!A1"', result)
-        self.assertEqual(formula.dependencies("='O''Brien'!A1")['sheets'], ["O'Brien"])
+        self.assertEqual(formula.dependencies("='O''Brien'!A1")["sheets"], ["O'Brien"])
 
     def test_sheet_names_japanese_and_named_ranges(self):
         deps = formula.dependencies("=合格者!A1+売上合計+LET(rate,0.1,rate*B2)")
@@ -125,7 +122,7 @@ class FormulaParserTest(unittest.TestCase):
         b = formula.normalize_formula("=A1+#SPILL!", 3, 2)
         self.assertNotEqual(a, b)
         self.assertTrue(a.startswith("UNPARSED@R2C2:"))
-        dep = formula.dependencies("=IF(A1,\"unterminated)")
+        dep = formula.dependencies('=IF(A1,"unterminated)')
         self.assertTrue(dep["unparsed"])
         self.assertIn("unbalanced_double_quote", dep["parse_warnings"])
         self.assertNotIn("unterminated", str(dep))
@@ -177,9 +174,7 @@ class FormulaLimitsTest(unittest.TestCase):
         self.assertEqual(deps["parse_warnings"], ["formula_too_long"])
         self.assertEqual(deps["sheets"], [])
         self.assertTrue(formula.normalize_formula(too_long, 2, 3).startswith("UNPARSED@R2C3:"))
-        self.assertNotEqual(
-            formula.normalize_formula(too_long, 2, 3), formula.normalize_formula(too_long, 3, 3)
-        )
+        self.assertNotEqual(formula.normalize_formula(too_long, 2, 3), formula.normalize_formula(too_long, 3, 3))
 
     def test_sheet_name_length_bound_follows_the_sheets_limit(self):
         name = "a" * 100
@@ -193,10 +188,13 @@ class FormulaLimitsTest(unittest.TestCase):
 
 class FormulaBindingTest(unittest.TestCase):
     def test_table_indirect_and_let_references_keep_conservative_meaning(self):
-        meta = {"sheets": [
-            {"properties": {"sheetId": 0, "title": "Main"}},
-            {"properties": {"sheetId": 8, "title": "Sales"}, "tables": [{"name": "orders"}]},
-        ], "namedRanges": [{"name": "Tax", "namedRangeId": "tax", "range": {"sheetId": 8}}]}
+        meta = {
+            "sheets": [
+                {"properties": {"sheetId": 0, "title": "Main"}},
+                {"properties": {"sheetId": 8, "title": "Sales"}, "tables": [{"name": "orders"}]},
+            ],
+            "namedRanges": [{"name": "Tax", "namedRangeId": "tax", "range": {"sheetId": 8}}],
+        }
         catalog, names = formula.workbook_catalog(meta), formula.workbook_names(meta)
         table = formula.bind("=SUM(orders)", catalog=catalog, names=names, sheet_id=0)
         self.assertEqual(table.resolution, formula.Resolution.RESOLVED)
@@ -206,48 +204,69 @@ class FormulaBindingTest(unittest.TestCase):
         missing = formula.bind('=INDIRECT("Missing!A1")', catalog=catalog, names=names, sheet_id=0)
         self.assertEqual(missing.resolution, formula.Resolution.UNRESOLVED)
         self.assertIsNone(missing.normal_form)
-        mixed = formula.bind('=INDIRECT("Sales!A1")+INDIRECT("Missing!A1")',
-                             catalog=catalog, names=names, sheet_id=0)
+        mixed = formula.bind('=INDIRECT("Sales!A1")+INDIRECT("Missing!A1")', catalog=catalog, names=names, sheet_id=0)
         self.assertEqual(mixed.resolution, formula.Resolution.UNRESOLVED)
-        self.assertEqual([ref.resolution for ref in mixed.references if ref.kind == "dynamic"],
-                         [formula.Resolution.UNRESOLVED])
+        self.assertEqual(
+            [ref.resolution for ref in mixed.references if ref.kind == "dynamic"], [formula.Resolution.UNRESOLVED]
+        )
         local = formula.bind("=LET(Tax,B2,SUM(A1:Tax))", catalog=catalog, names=names, sheet_id=0)
         self.assertEqual(local.resolution, formula.Resolution.RESOLVED)
         self.assertEqual(local.sheet_dependencies, ())
-        collision_meta = {**meta, "namedRanges": [
-            {"name": "orders", "namedRangeId": "nr-orders", "range": {"sheetId": 0}},
-        ]}
-        collision = formula.bind("=orders", catalog=formula.workbook_catalog(collision_meta),
-                                 names=formula.workbook_names(collision_meta), sheet_id=0)
+        collision_meta = {
+            **meta,
+            "namedRanges": [
+                {"name": "orders", "namedRangeId": "nr-orders", "range": {"sheetId": 0}},
+            ],
+        }
+        collision = formula.bind(
+            "=orders",
+            catalog=formula.workbook_catalog(collision_meta),
+            names=formula.workbook_names(collision_meta),
+            sheet_id=0,
+        )
         self.assertEqual(collision.resolution, formula.Resolution.AMBIGUOUS)
-        missing_sheet = {**meta, "namedRanges": [
-            {"name": "Tax", "namedRangeId": "tax", "range": {"sheetId": 77}},
-        ]}
-        unresolved = formula.bind("=Tax", catalog=formula.workbook_catalog(missing_sheet),
-                                  names=formula.workbook_names(missing_sheet), sheet_id=0)
+        missing_sheet = {
+            **meta,
+            "namedRanges": [
+                {"name": "Tax", "namedRangeId": "tax", "range": {"sheetId": 77}},
+            ],
+        }
+        unresolved = formula.bind(
+            "=Tax",
+            catalog=formula.workbook_catalog(missing_sheet),
+            names=formula.workbook_names(missing_sheet),
+            sheet_id=0,
+        )
         self.assertEqual(unresolved.resolution, formula.Resolution.UNRESOLVED)
 
     def test_formula_groups_include_bound_reference_identity(self):
         from spsheet_get import structure
 
-        meta = {"sheets": [{"properties": {"sheetId": 0, "title": "Main"}}],
-                "namedRanges": [
-                    {"name": "Tax", "namedRangeId": "one", "range": {"sheetId": 0}},
-                    {"name": "Tay", "namedRangeId": "two", "range": {"sheetId": 0}},
-                ]}
+        meta = {
+            "sheets": [{"properties": {"sheetId": 0, "title": "Main"}}],
+            "namedRanges": [
+                {"name": "Tax", "namedRangeId": "one", "range": {"sheetId": 0}},
+                {"name": "Tay", "namedRangeId": "two", "range": {"sheetId": 0}},
+            ],
+        }
         formulas = [(1, 2, "=SUM(A1:Tax)"), (1, 3, "=SUM(B1:Tay)")]
         sheet = {}
-        structure.formula_groups(sheet, formulas, formula.workbook_names(meta),
-                                 catalog=formula.workbook_catalog(meta), sheet_id=0)
+        structure.formula_groups(
+            sheet, formulas, formula.workbook_names(meta), catalog=formula.workbook_catalog(meta), sheet_id=0
+        )
         self.assertEqual([item["count"] for item in sheet["formulas"]], [1, 1])
 
     def test_catalog_index_is_reused_without_cross_catalog_name_leakage(self):
         def catalog(sid):
-            return formula.workbook_catalog({
-                "sheets": [{"properties": {"sheetId": sid, "title": f"Book{sid}"}}],
-                "namedRanges": [{"name": f"Range{i}", "namedRangeId": f"{sid}-{i}",
-                                 "range": {"sheetId": sid}} for i in range(500)],
-            })
+            return formula.workbook_catalog(
+                {
+                    "sheets": [{"properties": {"sheetId": sid, "title": f"Book{sid}"}}],
+                    "namedRanges": [
+                        {"name": f"Range{i}", "namedRangeId": f"{sid}-{i}", "range": {"sheetId": sid}}
+                        for i in range(500)
+                    ],
+                }
+            )
 
         formula.catalog_index.cache_clear()
         first, second = catalog(1), catalog(2)
@@ -258,14 +277,17 @@ class FormulaBindingTest(unittest.TestCase):
         self.assertEqual((info.misses, info.hits), (2, 1))
 
     def test_bind_with_shared_index_matches_bind_without_one(self):
-        meta = {"sheets": [
-            {"properties": {"sheetId": 3, "title": "Rates"}},
-            {"properties": {"sheetId": 8, "title": "Sales"}, "tables": [{"name": "orders"}]},
-        ], "namedRanges": [{"namedRangeId": "nr-rate", "name": "Rate", "range": {"sheetId": 3}}]}
+        meta = {
+            "sheets": [
+                {"properties": {"sheetId": 3, "title": "Rates"}},
+                {"properties": {"sheetId": 8, "title": "Sales"}, "tables": [{"name": "orders"}]},
+            ],
+            "namedRanges": [{"namedRangeId": "nr-rate", "name": "Rate", "range": {"sheetId": 3}}],
+        }
         catalog = formula.workbook_catalog(meta)
         names = formula.workbook_names(meta)
         index = formula.catalog_index(catalog)
-        for source in ("=Rate+A1+Sales!B3+orders[amount]", "=SUM(A:A,1:1,$B$2)", "=Missing+INDIRECT(\"Sales!A1\")"):
+        for source in ("=Rate+A1+Sales!B3+orders[amount]", "=SUM(A:A,1:1,$B$2)", '=Missing+INDIRECT("Sales!A1")'):
             plain = formula.bind(source, 2, 2, sheet_id=8, names=names, catalog=catalog)
             shared = formula.bind(source, 2, 2, sheet_id=8, names=names, catalog=catalog, _index=index)
             self.assertEqual(shared.normal_form, plain.normal_form)
@@ -294,8 +316,10 @@ class FormulaBindingTest(unittest.TestCase):
                 self.assertEqual(formula.normalize_formula(source, 2, 3), expected)
 
     def test_resolved_named_range_endpoints_stay_named_in_bound_normal_form(self):
-        meta = {"sheets": [{"properties": {"sheetId": 0, "title": "Main"}}],
-                "namedRanges": [{"name": "ABC", "namedRangeId": "nr-abc", "range": {"sheetId": 0}}]}
+        meta = {
+            "sheets": [{"properties": {"sheetId": 0, "title": "Main"}}],
+            "namedRanges": [{"name": "ABC", "namedRangeId": "nr-abc", "range": {"sheetId": 0}}],
+        }
         catalog, names = formula.workbook_catalog(meta), formula.workbook_names(meta)
         bound = formula.bind("=SUM(A1:ABC)", 2, 3, sheet_id=0, names=names, catalog=catalog)
         self.assertEqual(bound.resolution, formula.Resolution.RESOLVED)
@@ -320,10 +344,15 @@ class FormulaBindingTest(unittest.TestCase):
         standalone = formula.bind("=ABC+A1", 2, 3, sheet_id=0, names=names, catalog=catalog)
         self.assertEqual(standalone.normal_form, "=ABC+R[-1]C[-2]")
         # An ambiguous name endpoint stays ambiguous with no normal form.
-        ambiguous = formula.workbook_catalog({"sheets": meta["sheets"], "namedRanges": [
-            {"name": "ABC", "namedRangeId": "one", "range": {"sheetId": 0}},
-            {"name": "ABC", "namedRangeId": "two", "range": {"sheetId": 0}},
-        ]})
+        ambiguous = formula.workbook_catalog(
+            {
+                "sheets": meta["sheets"],
+                "namedRanges": [
+                    {"name": "ABC", "namedRangeId": "one", "range": {"sheetId": 0}},
+                    {"name": "ABC", "namedRangeId": "two", "range": {"sheetId": 0}},
+                ],
+            }
+        )
         unresolved = formula.bind("=SUM(A1:ABC)", 2, 3, sheet_id=0, catalog=ambiguous)
         self.assertEqual(unresolved.resolution, formula.Resolution.AMBIGUOUS)
         self.assertIsNone(unresolved.normal_form)
@@ -339,12 +368,21 @@ class FormulaBindingTest(unittest.TestCase):
         self.assertEqual(formula.normalize_formula("=Unknown+A1", 2, 3), "=Unknown+R[-1]C[-2]")
 
     def test_binding_uses_sheet_and_named_range_ids_and_relative_anchors(self):
-        meta = {"sheets": [
-            {"properties": {"sheetId": 3, "title": "Rates"}},
-            {"properties": {"sheetId": 8, "title": "Sales"}, "tables": [{"name": "orders"}]},
-        ], "namedRanges": [{"namedRangeId": "nr-rate", "name": "Rate", "range": {"sheetId": 3}}]}
-        bound = formula.bind("=Rate+A1+Sales!B3+orders[amount]", 2, 2, sheet_id=8,
-                             names=formula.workbook_names(meta), catalog=formula.workbook_catalog(meta))
+        meta = {
+            "sheets": [
+                {"properties": {"sheetId": 3, "title": "Rates"}},
+                {"properties": {"sheetId": 8, "title": "Sales"}, "tables": [{"name": "orders"}]},
+            ],
+            "namedRanges": [{"namedRangeId": "nr-rate", "name": "Rate", "range": {"sheetId": 3}}],
+        }
+        bound = formula.bind(
+            "=Rate+A1+Sales!B3+orders[amount]",
+            2,
+            2,
+            sheet_id=8,
+            names=formula.workbook_names(meta),
+            catalog=formula.workbook_catalog(meta),
+        )
         self.assertEqual(bound.resolution, formula.Resolution.RESOLVED)
         self.assertEqual(bound.normal_form, "=Rate+R[-1]C[-1]+Sales!R[1]C[0]+orders[amount]")
         self.assertIn(("named_range", "nr-rate"), [item.identity for item in bound.references])
@@ -353,14 +391,21 @@ class FormulaBindingTest(unittest.TestCase):
         self.assertIn((-1, -1), [item.relative_anchor for item in bound.references])
         self.assertEqual(formula.derive(bound)["sheets"], ["Rates", "Sales"])
         cells = formula.bind("=Sales!B3:C4+A1", 2, 2, sheet_id=3, catalog=formula.workbook_catalog(meta))
-        self.assertEqual([item.identity for item in cells.references if item.kind == "cell"],
-                         [("sheet", 8), ("sheet", 8), ("sheet", 3)])
+        self.assertEqual(
+            [item.identity for item in cells.references if item.kind == "cell"],
+            [("sheet", 8), ("sheet", 8), ("sheet", 3)],
+        )
 
     def test_ambiguous_unresolved_and_dynamic_references_do_not_get_normal_forms(self):
-        ambiguous = formula.workbook_catalog({"sheets": [], "namedRanges": [
-            {"namedRangeId": "one", "name": "Tax", "range": {"sheetId": 1}},
-            {"namedRangeId": "two", "name": "Tax", "range": {"sheetId": 2}},
-        ]})
+        ambiguous = formula.workbook_catalog(
+            {
+                "sheets": [],
+                "namedRanges": [
+                    {"namedRangeId": "one", "name": "Tax", "range": {"sheetId": 1}},
+                    {"namedRangeId": "two", "name": "Tax", "range": {"sheetId": 2}},
+                ],
+            }
+        )
         bound = formula.bind("=Tax+A1", 1, 1, catalog=ambiguous)
         self.assertEqual(bound.resolution, formula.Resolution.AMBIGUOUS)
         self.assertIsNone(bound.normal_form)
@@ -370,19 +415,26 @@ class FormulaBindingTest(unittest.TestCase):
         dynamic = formula.bind("=OFFSET(A1,1,0)")
         self.assertEqual(dynamic.resolution, formula.Resolution.DYNAMIC)
         self.assertIsNone(dynamic.normal_form)
-        column_name_catalog = formula.workbook_catalog({"sheets": [], "namedRanges": [
-            {"namedRangeId": "column-or-name", "name": "A", "range": {"sheetId": 1}},
-        ]})
+        column_name_catalog = formula.workbook_catalog(
+            {
+                "sheets": [],
+                "namedRanges": [
+                    {"namedRangeId": "column-or-name", "name": "A", "range": {"sheetId": 1}},
+                ],
+            }
+        )
         column_name = formula.bind("=A:A", catalog=column_name_catalog)
         self.assertEqual(column_name.resolution, formula.Resolution.AMBIGUOUS)
         # Ambiguous syntax must not be reported as a runtime-dynamic reference.
         self.assertEqual(formula.derive(column_name)["dynamic_references"], [])
         self.assertIsNone(column_name.normal_form)
         # Sheet-qualified column range is unambiguously a column reference, not the named range "A".
-        qualified_catalog = formula.workbook_catalog({
-            "sheets": [{"properties": {"sheetId": 1, "title": "Sheet1"}}],
-            "namedRanges": [{"namedRangeId": "col-a", "name": "A", "range": {"sheetId": 1}}],
-        })
+        qualified_catalog = formula.workbook_catalog(
+            {
+                "sheets": [{"properties": {"sheetId": 1, "title": "Sheet1"}}],
+                "namedRanges": [{"namedRangeId": "col-a", "name": "A", "range": {"sheetId": 1}}],
+            }
+        )
         qualified = formula.bind("=SUM(Sheet1!A:B)", catalog=qualified_catalog)
         self.assertEqual(qualified.resolution, formula.Resolution.RESOLVED)
 
@@ -432,8 +484,7 @@ class FormulaBindingTest(unittest.TestCase):
             "namedRanges": [{"namedRangeId": "nr-zero", "name": "Rate", "range": {}}],
         }
         catalog = formula.workbook_catalog(meta)
-        bound = formula.bind("=Rate+A1", 2, 2, sheet_id=0,
-                             names=formula.workbook_names(meta), catalog=catalog)
+        bound = formula.bind("=Rate+A1", 2, 2, sheet_id=0, names=formula.workbook_names(meta), catalog=catalog)
         self.assertEqual(bound.resolution, formula.Resolution.RESOLVED)
         self.assertIn(("named_range", "nr-zero"), [item.identity for item in bound.references])
         self.assertEqual(formula.derive(bound)["sheets"], ["First"])

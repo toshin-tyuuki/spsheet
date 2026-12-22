@@ -1,7 +1,9 @@
 """Human-readable parsing and metadata lookup for automatic read and append scopes."""
+
 import re
 
 from . import MAX_COLUMN, column, column_number, google
+
 _TABS = "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))"
 TAB_FIELDS = "spreadsheetId," + _TABS
 BOOK_FIELDS = "spreadsheetId,properties(title)," + _TABS
@@ -43,17 +45,26 @@ def parse_tabs(response, spreadsheet_id, *, grids_only=False, sort_by_name=False
         has_grid = props.get("sheetType") == "GRID" and rows > 0
         if grids_only and not has_grid:
             continue
-        tabs.append({"id": props["sheetId"], "name": props["title"],
-                     "rows": rows, "columns": columns,
-                     "hidden": bool(props.get("hidden", False)), "has_grid": has_grid})
+        tabs.append(
+            {
+                "id": props["sheetId"],
+                "name": props["title"],
+                "rows": rows,
+                "columns": columns,
+                "hidden": bool(props.get("hidden", False)),
+                "has_grid": has_grid,
+            }
+        )
     if sort_by_name:
         tabs.sort(key=lambda tab: (tab["name"].casefold(), tab["id"]))
     return tabs
 
 
 def _grantable_tabs(response, spreadsheet_id):
-    return [{"id": tab["id"], "name": tab["name"], "rows": tab["rows"], "columns": tab["columns"]}
-            for tab in parse_tabs(response, spreadsheet_id, grids_only=True, sort_by_name=True)]
+    return [
+        {"id": tab["id"], "name": tab["name"], "rows": tab["rows"], "columns": tab["columns"]}
+        for tab in parse_tabs(response, spreadsheet_id, grids_only=True, sort_by_name=True)
+    ]
 
 
 def fetch_tabs(spreadsheet_id):

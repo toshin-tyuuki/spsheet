@@ -1,16 +1,19 @@
 """Human-controlled access settings shared by management and write review UIs."""
+
 import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import access
-from . import access_scopes
+from . import access, access_scopes, task_shell
 from . import review_style as ui
-from . import task_shell
 from .review_style import ThreadWorker
 
 ACTIONS, READS, STATES, ALWAYS_REVIEWED, states = (
-    access.ACTIONS, access.READS, access.STATES, access.ALWAYS_REVIEWED, access.states
+    access.ACTIONS,
+    access.READS,
+    access.STATES,
+    access.ALWAYS_REVIEWED,
+    access.states,
 )
 LABELS = {**READS, **ACTIONS}
 DURATIONS = {"1日": 1, "7日": 7, "30日": 30, "無期限": 0}
@@ -19,12 +22,16 @@ DURATIONS = {"1日": 1, "7日": 7, "30日": 30, "無期限": 0}
 def duration_hint_text(choice):
     """What the chosen expiry does, stated as its result for the person."""
     if choice == "既存の期限を維持":
-        return ("すでに許可している操作の期限は変わりません．新しく許可する操作は30日で切れます．"
-                "期限が切れると，その操作は毎回確認に戻ります．")
+        return (
+            "すでに許可している操作の期限は変わりません．新しく許可する操作は30日で切れます．"
+            "期限が切れると，その操作は毎回確認に戻ります．"
+        )
     if choice == "無期限":
         return "この画面で「許可」を選んだ操作は，取り消すまで確認なしで実行します．"
-    return (f"この画面で「許可」を選んだ操作は{choice}で切れ，その後は毎回確認に戻ります．"
-            "すでに許可している操作を延長するには，その操作の「許可」を選び直してください．")
+    return (
+        f"この画面で「許可」を選んだ操作は{choice}で切れ，その後は毎回確認に戻ります．"
+        "すでに許可している操作を延長するには，その操作の「許可」を選び直してください．"
+    )
 
 
 def duration_short_hint(choice):
@@ -56,8 +63,7 @@ def parse_numeric_header_range(row_text, first_col_text, last_col_text=""):
     return row, first, last
 
 
-def resolve_header_scope_input(*, input_mode, tab, a1_text="", row_text="",
-                               first_col_text="", last_col_text=""):
+def resolve_header_scope_input(*, input_mode, tab, a1_text="", row_text="", first_col_text="", last_col_text=""):
     """Parse and bounds-check one header-range input against *tab*."""
     if tab is None:
         raise ValueError("タブ一覧が読み込まれていません．「タブ名を取得」を押して対象タブを選んでください．")
@@ -68,9 +74,7 @@ def resolve_header_scope_input(*, input_mode, tab, a1_text="", row_text="",
     else:
         raise ValueError("入力方法を確認してください．")
     if row > tab["rows"] or last > tab["columns"]:
-        raise ValueError(
-            f"指定範囲が「{tab['name']}」の大きさ（{tab['rows']}行×{tab['columns']}列）を超えています．"
-        )
+        raise ValueError(f"指定範囲が「{tab['name']}」の大きさ（{tab['rows']}行×{tab['columns']}列）を超えています．")
     return tab["id"], row, first, last
 
 
@@ -80,8 +84,10 @@ def header_scope_interpretation(tab, row, first, last):
     last_label = access_scopes.column_label(last)
     if first == last:
         return f"「{tab['name']}」（タブID {tab['id']}）の {row} 行目・{first} 列目（{first_label} 列 / {first_label}{row}）"
-    return (f"「{tab['name']}」（タブID {tab['id']}）の {row} 行目・{first}〜{last} 列目"
-            f"（{first_label} 列〜{last_label} 列 / {first_label}{row}:{last_label}{row}）")
+    return (
+        f"「{tab['name']}」（タブID {tab['id']}）の {row} 行目・{first}〜{last} 列目"
+        f"（{first_label} 列〜{last_label} 列 / {first_label}{row}:{last_label}{row}）"
+    )
 
 
 def scope_add_ready(resolved, confirmed_target):
@@ -110,13 +116,20 @@ def _disclosure_code(label):
     return "full" if label == DISCLOSURE_FULL else "limited"
 
 
-def scope_dialog_unsaved_items(initial_headers, current_headers,
-                               initial_appends, current_appends, *,
-                               range_text="", row_text="", first_col_text="", last_col_text=""):
+def scope_dialog_unsaved_items(
+    initial_headers,
+    current_headers,
+    initial_appends,
+    current_appends,
+    *,
+    range_text="",
+    row_text="",
+    first_col_text="",
+    last_col_text="",
+):
     """Return labels of scope-dialog edits that closing without applying would discard."""
-    changed = (
-        task_shell.selection_differs(set(initial_headers), set(current_headers))
-        or task_shell.selection_differs(set(initial_appends), set(current_appends))
+    changed = task_shell.selection_differs(set(initial_headers), set(current_headers)) or task_shell.selection_differs(
+        set(initial_appends), set(current_appends)
     )
     has_text = any(text.strip() for text in (range_text, row_text, first_col_text, last_col_text))
     return task_shell.unsaved_items(selection_changed=changed, input_text="1" if has_text else "")
@@ -139,14 +152,20 @@ def _shown_mode(action, mode, until, *, now=None):
 
 def _loaded_modes(rules, *, now=None):
     current = time.time() if now is None else now
-    return {
-        action: _shown_mode(action, *rules.get(action, ("確認", 0)), now=current)
-        for action in LABELS
-    }
+    return {action: _shown_mode(action, *rules.get(action, ("確認", 0)), now=current) for action in LABELS}
 
 
-def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tabs=None,
-                       auto_load=True, on_tabs_loaded=None, structure_auto_full=False):
+def edit_scopes_dialog(
+    parent,
+    book,
+    header_values,
+    append_values,
+    *,
+    cached_tabs=None,
+    auto_load=True,
+    on_tabs_loaded=None,
+    structure_auto_full=False,
+):
     """Modal dialog to edit auto-allowed header ranges and append tabs.
 
     Returns (headers_set, appends_set, tab_names_dict) if saved, or None if
@@ -172,7 +191,8 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     header_hint = ttk.Label(
         outer,
         text="登録した行範囲は確認なしでセル値が渡ります．",
-        style="Hint.TLabel", wraplength=600,
+        style="Hint.TLabel",
+        wraplength=600,
     )
     header_hint.pack(anchor="w", pady=(2, 8))
     ui.wrap_to(header_hint, outer, 40)
@@ -190,10 +210,16 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     state = {"resolved": None, "confirmed": None}
 
     table_frame = ttk.Frame(outer)
-    tree = ui.treeview(table_frame, (
-        ("type", "操作", 205, False),
-        ("target", "タブと範囲", 390, True),
-    ), name="scope_tree", height=4, scroll="y")
+    tree = ui.treeview(
+        table_frame,
+        (
+            ("type", "操作", 205, False),
+            ("target", "タブと範囲", 390, True),
+        ),
+        name="scope_tree",
+        height=4,
+        scroll="y",
+    )
 
     table_actions = ttk.Frame(outer)
 
@@ -205,10 +231,14 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
         tree.delete(*tree.get_children())
         rows.clear()
         for gid, row, first, last in sorted(scope_headers):
-            key = tree.insert("", "end", values=(
-                "登録した範囲を確認なしで取得",
-                f"{tab_label(gid)}　{access_scopes.column_label(first)}{row}:{access_scopes.column_label(last)}{row}",
-            ))
+            key = tree.insert(
+                "",
+                "end",
+                values=(
+                    "登録した範囲を確認なしで取得",
+                    f"{tab_label(gid)}　{access_scopes.column_label(first)}{row}:{access_scopes.column_label(last)}{row}",
+                ),
+            )
             rows[key] = ("header", (gid, row, first, last))
         for gid in sorted(scope_appends):
             key = tree.insert("", "end", values=("末尾への追記", tab_label(gid)))
@@ -278,8 +308,10 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     load_button = ttk.Button(load_row, name="scope_load", text="タブ名を取得", command=load_tabs)
     load_button.pack(side="left")
     initial_status = (
-        f"{len(tabs)} 個のタブを読み込み済みです．" if tabs
-        else "タブ一覧を自動で読み込みます．" if auto_load
+        f"{len(tabs)} 個のタブを読み込み済みです．"
+        if tabs
+        else "タブ一覧を自動で読み込みます．"
+        if auto_load
         else "「タブ名を取得」でGoogleからタブ一覧を読み込みます．"
     )
     load_status = tk.StringVar(scope, value=initial_status)
@@ -299,7 +331,9 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     input_row.pack(fill="x")
     input_mode = tk.StringVar(scope, value="numeric")
     mode_group, mode_buttons = ui.segmented_choice(
-        input_row, input_mode, (("数値で指定", "numeric"), ("A1形式", "a1")),
+        input_row,
+        input_mode,
+        (("数値で指定", "numeric"), ("A1形式", "a1")),
         name="scope_input_mode",
     )
     mode_group.pack(side="left")
@@ -330,8 +364,9 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     ui.tooltip(range_entry, "例：B42:D42（1行分のみ）．入力後，解釈を確認して追加します．")
 
     preview_var = tk.StringVar(scope, value="")
-    preview_label = ttk.Label(range_box, name="scope_preview", textvariable=preview_var,
-                              style="Hint.TLabel", wraplength=600, justify="left")
+    preview_label = ttk.Label(
+        range_box, name="scope_preview", textvariable=preview_var, style="Hint.TLabel", wraplength=600, justify="left"
+    )
     preview_label.pack(anchor="w", pady=(6, 4))
     ui.wrap_to(preview_label, range_box, 28)
 
@@ -339,8 +374,11 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     confirm_row.pack(fill="x")
     confirm_var = tk.BooleanVar(scope, value=False)
     confirm_check = ttk.Checkbutton(
-        confirm_row, name="scope_confirm", text="解釈を確認した",
-        variable=confirm_var, state="disabled",
+        confirm_row,
+        name="scope_confirm",
+        text="解釈を確認した",
+        variable=confirm_var,
+        state="disabled",
     )
     confirm_check.pack(side="left")
     ui.tooltip(confirm_check, "上の解釈が意図した範囲か確かめてからチェックを入れます．入力を変えると外れます．")
@@ -390,8 +428,11 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
 
         try:
             resolved = resolve_header_scope_input(
-                input_mode=mode, tab=tab, a1_text=range_var.get(),
-                row_text=row_var.get(), first_col_text=first_col_var.get(),
+                input_mode=mode,
+                tab=tab,
+                a1_text=range_var.get(),
+                row_text=row_var.get(),
+                first_col_text=first_col_var.get(),
                 last_col_text=last_col_var.get(),
             )
         except ValueError as exc:
@@ -472,8 +513,9 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
     confirm_check.configure(command=on_confirm_toggle)
     add_button.configure(command=add_header)
     append_button.configure(command=add_append)
-    remove_button = ttk.Button(table_actions, name="scope_remove", text="選択した許可を削除",
-                               command=lambda: remove_scopes(tree.selection()))
+    remove_button = ttk.Button(
+        table_actions, name="scope_remove", text="選択した許可を削除", command=lambda: remove_scopes(tree.selection())
+    )
     remove_button.pack(side="right")
 
     for var in (tab_var, input_mode, row_var, first_col_var, last_col_var, range_var):
@@ -483,9 +525,9 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
 
     tab_name_hint = ttk.Label(
         outer,
-        text="タブ名は構造の自動承認に従います（現在："
-             + ("渡す" if structure_auto_full else "伏せる") + "）．",
-        style="Hint.TLabel", wraplength=600,
+        text="タブ名は構造の自動承認に従います（現在：" + ("渡す" if structure_auto_full else "伏せる") + "）．",
+        style="Hint.TLabel",
+        wraplength=600,
     )
     ui.wrap_to(tab_name_hint, outer, 40)
     ui.tooltip(
@@ -516,8 +558,10 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
         if committed or not scope.winfo_exists():
             return True
         items = scope_dialog_unsaved_items(
-            initial_headers, scope_headers,
-            initial_appends, scope_appends,
+            initial_headers,
+            scope_headers,
+            initial_appends,
+            scope_appends,
             range_text=range_entry.get(),
             row_text=row_var.get(),
             first_col_text=first_col_var.get(),
@@ -544,12 +588,15 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
         scope.destroy()
 
     ttk.Button(footer, name="scope_cancel", text="キャンセル", command=request_close).pack(side="left")
-    apply_button = ttk.Button(footer, name="scope_apply", text="下書きに反映", style="Primary.TButton", command=save_scopes)
+    apply_button = ttk.Button(
+        footer, name="scope_apply", text="下書きに反映", style="Primary.TButton", command=save_scopes
+    )
     apply_button.pack(side="right")
     footer_hint = ttk.Label(
         footer,
         text="親画面で保存するまで未反映",
-        style="Hint.TLabel", wraplength=380,
+        style="Hint.TLabel",
+        wraplength=380,
     )
     footer_hint.pack(side="left", fill="x", expand=True, padx=(10, 10))
     ui.wrap_to(footer_hint, footer, 230)
@@ -565,9 +612,24 @@ def edit_scopes_dialog(parent, book, header_values, append_values, *, cached_tab
 class PermissionEditor(ttk.Frame):
     """Reusable permission, disclosure and scope editor (embeddable or inside a modal dialog)."""
 
-    def __init__(self, parent, book, rules, *, future=False, store=None, title="",
-                 cached_tabs=None, on_tabs_loaded=None, on_saved=None, on_cancel=None, on_reset=None,
-                 embedded=False, confirm_before_save=True, auto_load_scopes=True):
+    def __init__(
+        self,
+        parent,
+        book,
+        rules,
+        *,
+        future=False,
+        store=None,
+        title="",
+        cached_tabs=None,
+        on_tabs_loaded=None,
+        on_saved=None,
+        on_cancel=None,
+        on_reset=None,
+        embedded=False,
+        confirm_before_save=True,
+        auto_load_scopes=True,
+    ):
         super().__init__(parent)
         self.book = book
         self.future = future
@@ -632,7 +694,9 @@ class PermissionEditor(ttk.Frame):
         ui.divider(self, side="bottom", pady=(8, 0))
 
         self.status_box = ttk.Frame(self, padding=(0, 0))
-        self.status_label = ttk.Label(self.status_box, textvariable=self.status_var, style="Hint.TLabel", wraplength=540)
+        self.status_label = ttk.Label(
+            self.status_box, textvariable=self.status_var, style="Hint.TLabel", wraplength=540
+        )
         self.status_label.pack(anchor="w")
         ui.wrap_to(self.status_label, self.status_box, 24)
         self.status_var.trace_add("write", self._sync_status_style)
@@ -641,13 +705,18 @@ class PermissionEditor(ttk.Frame):
             ttk.Button(footer, name="permissions_cancel", text="キャンセル", command=self._cancel).pack(side="left")
         else:
             ttk.Button(footer, text="変更を戻す", command=self.reset_draft).pack(side="left")
-            self.conflict_button = ttk.Button(footer, text="競合の内容", command=self.show_conflict_details, state="disabled")
+            self.conflict_button = ttk.Button(
+                footer, text="競合の内容", command=self.show_conflict_details, state="disabled"
+            )
             self.conflict_button.pack(side="left", padx=6)
         if not self.future:
-            ttk.Button(footer, text="許可をすべて取り消す", style="Danger.TButton",
-                       command=lambda: self.save(True)).pack(side="left", padx=6)
+            ttk.Button(
+                footer, text="許可をすべて取り消す", style="Danger.TButton", command=lambda: self.save(True)
+            ).pack(side="left", padx=6)
         save_label = "変更を保存" if self.embedded else "設定を確認"
-        self.save_button = ttk.Button(footer, name="permissions_save", text=save_label, command=self.save, style="Primary.TButton")
+        self.save_button = ttk.Button(
+            footer, name="permissions_save", text=save_label, command=self.save, style="Primary.TButton"
+        )
         self.save_button.pack(side="right")
 
         scroller = ui.ScrollableFrame(self)
@@ -671,7 +740,8 @@ class PermissionEditor(ttk.Frame):
         notice = ttk.Label(
             header,
             text="全案件に共通の設定です．禁止が1つでもある依頼は実行しません．",
-            style="CardHint.TLabel", wraplength=540,
+            style="CardHint.TLabel",
+            wraplength=540,
         )
         ui.tooltip(notice, "数式入力・上書き・削除・任意セルの値・GASの共有／変更は毎回人が確認します．")
         if self.embedded:
@@ -691,12 +761,15 @@ class PermissionEditor(ttk.Frame):
             scope_row.pack(fill="x")
             self.scope_summary_var = tk.StringVar(self)
             ttk.Label(scope_row, textvariable=self.scope_summary_var).pack(side="left")
-            scope_button = ttk.Button(scope_row, name="edit_scopes", text="取得・追記できる範囲を設定", command=self.edit_scopes)
+            scope_button = ttk.Button(
+                scope_row, name="edit_scopes", text="取得・追記できる範囲を設定", command=self.edit_scopes
+            )
             scope_button.pack(side="right")
             ui.tooltip(scope_button, "確認なしで取得する行範囲や，末尾への追記を許可するタブを登録します．")
             self.scope_detail_var = tk.StringVar(self)
-            scope_detail = ttk.Label(scope_box, textvariable=self.scope_detail_var, style="Hint.TLabel",
-                                     wraplength=530, justify="left")
+            scope_detail = ttk.Label(
+                scope_box, textvariable=self.scope_detail_var, style="Hint.TLabel", wraplength=530, justify="left"
+            )
             scope_detail.pack(anchor="w", pady=(4, 0))
             ui.wrap_to(scope_detail, scope_box, 28)
             self._refresh_scope_summary()
@@ -734,7 +807,9 @@ class PermissionEditor(ttk.Frame):
                 )
                 state_label.pack(side="left", padx=(0, 8))
                 checkbox = ttk.Checkbutton(
-                    group, text="禁止する", variable=deny_var,
+                    group,
+                    text="禁止する",
+                    variable=deny_var,
                     command=lambda name=action: self._on_always_reviewed_toggled(name),
                 )
                 checkbox.pack(side="left")
@@ -745,9 +820,12 @@ class PermissionEditor(ttk.Frame):
                 var.trace_add("write", lambda *_args, name=action: self._sync_always_reviewed(name))
             else:
                 group, buttons = ui.segmented_choice(
-                    row, var, choices,
+                    row,
+                    var,
+                    choices,
                     command=lambda name=action: self._on_rule_selected(name),
-                    name=f"rule_{action}", danger=("禁止",),
+                    name=f"rule_{action}",
+                    danger=("禁止",),
                 )
                 if locked:
                     for button in buttons.values():
@@ -765,8 +843,11 @@ class PermissionEditor(ttk.Frame):
                 ttk.Label(auto_row, text="自動承認する内容", style="Hint.TLabel").pack(side="left")
                 self.auto_disclosure_choice = tk.StringVar(self, value=_disclosure_label(self.policy_snapshot.auto))
                 self.auto_disclosure_control, self.auto_disclosure_buttons = ui.segmented_choice(
-                    auto_row, self.auto_disclosure_choice, (DISCLOSURE_LIMITED, DISCLOSURE_FULL),
-                    command=self._sync_disclosure_ui, name="auto_disclosure_control",
+                    auto_row,
+                    self.auto_disclosure_choice,
+                    (DISCLOSURE_LIMITED, DISCLOSURE_FULL),
+                    command=self._sync_disclosure_ui,
+                    name="auto_disclosure_control",
                 )
                 self.auto_disclosure_control.pack(side="right")
                 self.disclosure_hint = ttk.Label(panel, style="Hint.TLabel", wraplength=510)
@@ -785,7 +866,10 @@ class PermissionEditor(ttk.Frame):
         hint_var = tk.StringVar(self, value=duration_short_hint(self.duration.get()))
         self.duration.trace_add("write", lambda *_: hint_var.set(duration_short_hint(self.duration.get())))
         self.duration_control, self.duration_buttons = ui.segmented_choice(
-            dur_box, self.duration, ("既存の期限を維持", *DURATIONS), name="duration_choice",
+            dur_box,
+            self.duration,
+            ("既存の期限を維持", *DURATIONS),
+            name="duration_choice",
         )
         self.duration_control.pack(side="right")
         dur_short = ttk.Label(box, textvariable=hint_var, style="Hint.TLabel", wraplength=540)
@@ -856,13 +940,9 @@ class PermissionEditor(ttk.Frame):
             button.configure(state="normal")
         if self.disclosure_hint is not None:
             if _disclosure_code(self.auto_disclosure_choice.get()) == "full":
-                self.disclosure_hint.configure(
-                    text="シート名・数式内の文字列・設定値も渡します．"
-                )
+                self.disclosure_hint.configure(text="シート名・数式内の文字列・設定値も渡します．")
             else:
-                self.disclosure_hint.configure(
-                    text="シート名や文字を伏せます．"
-                )
+                self.disclosure_hint.configure(text="シート名や文字を伏せます．")
         self._refresh_scope_summary()
 
     def _refresh_scope_summary(self):
@@ -874,12 +954,17 @@ class PermissionEditor(ttk.Frame):
         lines = []
         for gid, row, first, last in sorted(self.header_values or ())[:3]:
             name = self.scope_names.get(gid, f"タブID {gid}")
-            lines.append(f"指定した行範囲：{name} {access_scopes.column_label(first)}{row}:{access_scopes.column_label(last)}{row} のセル値が渡ります")
+            lines.append(
+                f"指定した行範囲：{name} {access_scopes.column_label(first)}{row}:{access_scopes.column_label(last)}{row} のセル値が渡ります"
+            )
         if h_count > 3:
             lines.append(f"  ほか指定した行範囲 {h_count - 3} 件")
         if h_count:
-            lines.append("登録した行範囲のタブ名：構造の自動承認に従う（現在："
-                         + ("含める" if self._structure_auto_full() else "伏せる") + "）")
+            lines.append(
+                "登録した行範囲のタブ名：構造の自動承認に従う（現在："
+                + ("含める" if self._structure_auto_full() else "伏せる")
+                + "）"
+            )
         for gid in sorted(self.append_values or ())[:3]:
             name = self.scope_names.get(gid, f"タブID {gid}")
             lines.append(f"追記：{name}")
@@ -900,7 +985,10 @@ class PermissionEditor(ttk.Frame):
 
     def edit_scopes(self):
         updated = edit_scopes_dialog(
-            self, self.book, self.header_values, self.append_values,
+            self,
+            self.book,
+            self.header_values,
+            self.append_values,
             cached_tabs=self.cached_tabs,
             auto_load=self.auto_load_scopes,
             on_tabs_loaded=self._handle_tabs_loaded,
@@ -1007,8 +1095,10 @@ class PermissionEditor(ttk.Frame):
         if self.embedded:
             self.conflict_button.configure(state="normal")
         if expired:
-            self.status_var.set("期限が切れた許可は保存していません．延長する操作で「許可」を選び直し，期限を指定してください．"
-                                "下書きは保持しています．")
+            self.status_var.set(
+                "期限が切れた許可は保存していません．延長する操作で「許可」を選び直し，期限を指定してください．"
+                "下書きは保持しています．"
+            )
             return
         self.status_var.set(
             "この画面を開いた後に，別の画面で設定が保存されたため保存していません．"
@@ -1021,7 +1111,9 @@ class PermissionEditor(ttk.Frame):
         base, current = self.policy_snapshot, self.conflict_snapshot
         before, after = base.rule_map(), current.rule_map()
         changes = [name for name in sorted(before.keys() | after.keys()) if before.get(name) != after.get(name)]
-        details = "変更された許可項目　" + ("，".join(LABELS.get(name, name) for name in changes) if changes else "なし")
+        details = "変更された許可項目　" + (
+            "，".join(LABELS.get(name, name) for name in changes) if changes else "なし"
+        )
         if base.auto != current.auto:
             details += f"\n自動承認する内容　{_disclosure_label(base.auto)} → {_disclosure_label(current.auto)}"
         if base.header_ranges != current.header_ranges:
@@ -1073,7 +1165,9 @@ class PermissionEditor(ttk.Frame):
         if not proposed and not changed:
             if self.embedded:
                 if not revoke and self.duration.get() != ("既存の期限を維持" if self.rules else "30日"):
-                    self.status_var.set("期限だけでは保存しません．延長する操作で「許可」を選び直してから保存してください．")
+                    self.status_var.set(
+                        "期限だけでは保存しません．延長する操作で「許可」を選び直してから保存してください．"
+                    )
                     return True
                 if not revoke:
                     self.reset_draft()
@@ -1086,28 +1180,36 @@ class PermissionEditor(ttk.Frame):
 
         # Confirm on modal dialogs, or when revoking all grants.
         if self.confirm_before_save or revoke:
-            lines = [f"{LABELS[k]}　{v} " + (date(t) if t else "無期限" if v == "許可" else "")
-                     for k, (v, t) in proposed.items()]
+            lines = [
+                f"{LABELS[k]}　{v} " + (date(t) if t else "無期限" if v == "許可" else "")
+                for k, (v, t) in proposed.items()
+            ]
             header_granted = proposed.get("header", (None,))[0] == "許可"
             if scopes_changed or header_granted:
+
                 def tab_name(gid):
                     return self.scope_names.get(gid, "タブ名未取得")
+
                 if self.header_values:
                     lines.append("指定した行範囲のセル値が渡ります")
                     lines.extend(
                         f"  {tab_name(gid)}（タブID {gid}） {access_scopes.column_label(first)}{row}:{access_scopes.column_label(last)}{row}"
                         for gid, row, first, last in sorted(self.header_values)
                     )
-                    lines.append("登録した行範囲のタブ名　構造の自動承認に従う（現在："
-                                 + ("含める" if self._structure_auto_full() else "伏せる") + "）")
+                    lines.append(
+                        "登録した行範囲のタブ名　構造の自動承認に従う（現在："
+                        + ("含める" if self._structure_auto_full() else "伏せる")
+                        + "）"
+                    )
                 if scopes_changed:
                     lines.append("追記タブ")
                     lines.extend(f"  {tab_name(gid)}（タブID {gid}）" for gid in sorted(self.append_values))
             if "auto_disclosure" in changed:
                 lines.append(f"自動承認する内容　{_disclosure_label(changed['auto_disclosure'])}")
             prompt = "今回の適用に成功した後，次の設定を保存しますか？" if self.future else "次の設定を保存しますか？"
-            if not messagebox.askyesno("設定の確認", prompt + "\n\n" + "\n".join(lines),
-                                       parent=self.winfo_toplevel(), default="no"):
+            if not messagebox.askyesno(
+                "設定の確認", prompt + "\n\n" + "\n".join(lines), parent=self.winfo_toplevel(), default="no"
+            ):
                 return False
 
         # The draft is only the edit-start snapshot plus the changed values:
@@ -1124,8 +1226,7 @@ class PermissionEditor(ttk.Frame):
         return True
 
 
-def permissions(parent, book, rules, *, future=False, store=None, title="", cached_tabs=None,
-                auto_load_scopes=True):
+def permissions(parent, book, rules, *, future=False, store=None, title="", cached_tabs=None, auto_load_scopes=True):
     """Modal dialog wrapper around PermissionEditor (compatible with write review & tests)."""
     dialog = ui.modal_dialog(parent, name="permissions_dialog", title="許可の設定")
     ui.fit_window(dialog, 660, 680, min_width=560, min_height=460)
@@ -1148,7 +1249,9 @@ def permissions(parent, book, rules, *, future=False, store=None, title="", cach
         if committed or not dialog.winfo_exists():
             return True
         return task_shell.confirm_discard(
-            dialog, permissions_dialog_unsaved_items(editor.is_dirty()), title="入力を破棄",
+            dialog,
+            permissions_dialog_unsaved_items(editor.is_dirty()),
+            title="入力を破棄",
         )
 
     def request_close():
@@ -1164,9 +1267,18 @@ def permissions(parent, book, rules, *, future=False, store=None, title="", cach
             closing = False
 
     editor = PermissionEditor(
-        box, book, rules, future=future, store=store, title=title,
-        cached_tabs=cached_tabs, on_saved=saved, on_cancel=request_close,
-        embedded=False, confirm_before_save=True, auto_load_scopes=auto_load_scopes,
+        box,
+        book,
+        rules,
+        future=future,
+        store=store,
+        title=title,
+        cached_tabs=cached_tabs,
+        on_saved=saved,
+        on_cancel=request_close,
+        embedded=False,
+        confirm_before_save=True,
+        auto_load_scopes=auto_load_scopes,
     )
     editor.pack(fill="both", expand=True)
     dialog.protocol("WM_DELETE_WINDOW", request_close)

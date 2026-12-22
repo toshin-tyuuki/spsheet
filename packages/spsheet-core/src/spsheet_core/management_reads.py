@@ -1,6 +1,7 @@
 """Batched read models for the management dashboard."""
-from dataclasses import dataclass
+
 import time
+from dataclasses import dataclass
 
 from . import access
 
@@ -36,11 +37,9 @@ def overview(store):
     for book, action, mode, expires in db.execute("SELECT book,action,mode,expires FROM rules"):
         rules.setdefault(book, []).append((action, mode, expires))
     levels = {}
-    for book, value in db.execute(
-            "SELECT book,auto_level FROM disclosure_prefs"):
+    for book, value in db.execute("SELECT book,auto_level FROM disclosure_prefs"):
         levels[book] = value
-    setting_names = [name for name, in db.execute(
-        "SELECT name FROM settings WHERE value=1")]
+    setting_names = [name for (name,) in db.execute("SELECT name FROM settings WHERE value=1")]
     paused = "paused" in setting_names
     now = int(time.time())
     policies = {}
@@ -48,13 +47,20 @@ def overview(store):
         preference = levels.get(book)
         auto = access._auto_disclosure(preference)
         policies[book] = access.PolicySnapshot(
-            book, 0, 0, now, auto, preference, paused,
-            tuple(sorted(rules.get(book, ()))), (), (),
+            book,
+            0,
+            0,
+            now,
+            auto,
+            preference,
+            paused,
+            tuple(sorted(rules.get(book, ()))),
+            (),
+            (),
         )
     return Overview(books, titles, policies, paused)
 
 
 def vetoed_attempt_ids(store):
     """Return all attempts whose recorded reason is the fixed vetoed code."""
-    return {row[0] for row in store.db.execute(
-        "SELECT attempt_id FROM attempt_reasons WHERE reason='vetoed'")}
+    return {row[0] for row in store.db.execute("SELECT attempt_id FROM attempt_reasons WHERE reason='vetoed'")}

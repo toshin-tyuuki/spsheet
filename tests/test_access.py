@@ -1,14 +1,14 @@
 import io
-from contextlib import closing, redirect_stderr
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing, redirect_stderr
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from spsheet_core import access, management_reads, outcome
@@ -28,15 +28,20 @@ class AccessTest(unittest.TestCase):
 
     def undo_payload(self, cells=None, digest="a" * 64):
         return json.dumps(
-            {"v": 1,
-             "cells": [[0, 0, 0, {"stringValue": "old"}]] if cells is None else cells,
-             "applied_digest": digest},
-            ensure_ascii=False, separators=(",", ":"))
+            {
+                "v": 1,
+                "cells": [[0, 0, 0, {"stringValue": "old"}]] if cells is None else cells,
+                "applied_digest": digest,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
 
     def test_unsupported_history_is_rejected_without_changes(self):
         with closing(sqlite3.connect(self.path)) as db:
-            db.executescript("CREATE TABLE reservations (digest TEXT PRIMARY KEY);"
-                             "INSERT INTO reservations VALUES('partial');")
+            db.executescript(
+                "CREATE TABLE reservations (digest TEXT PRIMARY KEY);INSERT INTO reservations VALUES('partial');"
+            )
             for version in (*range(8), 9):
                 with self.subTest(version=version):
                     db.execute(f"PRAGMA user_version={version}")
@@ -49,6 +54,7 @@ class AccessTest(unittest.TestCase):
 
     def test_pre_send_values_round_trip_caps_and_expiry(self):
         import time as _time
+
         store = self.store()
         attempt = store.create_attempt("book", "sheets_write", state="UNKNOWN")
         payload = '{"v":1,"cells":[[0,0,0,{"stringValue":"old"}]]}'
@@ -60,13 +66,17 @@ class AccessTest(unittest.TestCase):
         self.assertIsNone(store.pre_send_values(other))
         # Expired rows read as absent and are purged by the next record.
         stale = store.create_attempt("book", "sheets_write", state="UNKNOWN")
-        self.assertTrue(store.record_pre_send_values(
-            stale, "book", payload, captured=int(_time.time()) - access.PRE_SEND_RETENTION_SECONDS - 1))
+        self.assertTrue(
+            store.record_pre_send_values(
+                stale, "book", payload, captured=int(_time.time()) - access.PRE_SEND_RETENTION_SECONDS - 1
+            )
+        )
         self.assertIsNone(store.pre_send_values(stale))
         fresh = store.create_attempt("book", "sheets_write", state="DISPATCHING")
         self.assertTrue(store.record_pre_send_values(fresh, "book", payload))
-        self.assertIsNone(store.db.execute(
-            "SELECT 1 FROM write_attempt_pre_values WHERE attempt_id=?", (stale,)).fetchone())
+        self.assertIsNone(
+            store.db.execute("SELECT 1 FROM write_attempt_pre_values WHERE attempt_id=?", (stale,)).fetchone()
+        )
         # Unknown attempts are rejected by the foreign key (the send path
         # catches this and proceeds without evidence).
         with self.assertRaises(sqlite3.IntegrityError):
@@ -85,9 +95,12 @@ class AccessTest(unittest.TestCase):
         with store.db:
             store.db.executemany(
                 "INSERT INTO write_attempt_pre_values VALUES(?,?,?,?)",
-                [(fresh, "book", now, payload),
-                 (expired, "book", now - access.PRE_SEND_RETENTION_SECONDS - 1, payload),
-                 (settled, "book", now, payload)])
+                [
+                    (fresh, "book", now, payload),
+                    (expired, "book", now - access.PRE_SEND_RETENTION_SECONDS - 1, payload),
+                    (settled, "book", now, payload),
+                ],
+            )
         present = {row[0] for row in store.db.execute("SELECT attempt_id FROM write_attempt_pre_values")}
         self.assertEqual(present, {fresh, expired, settled})
         store.db.close()
@@ -97,29 +110,31 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(present, {fresh})
         # An expired row that reaches a read is deleted on sight.
         stale = reopened.create_attempt("book", "sheets_write", state="UNKNOWN")
-        self.assertTrue(reopened.record_pre_send_values(
-            stale, "book", payload,
-            captured=int(time.time()) - access.PRE_SEND_RETENTION_SECONDS - 1))
+        self.assertTrue(
+            reopened.record_pre_send_values(
+                stale, "book", payload, captured=int(time.time()) - access.PRE_SEND_RETENTION_SECONDS - 1
+            )
+        )
         self.assertIsNone(reopened.pre_send_values(stale))
-        self.assertIsNone(reopened.db.execute(
-            "SELECT 1 FROM write_attempt_pre_values WHERE attempt_id=?", (stale,)).fetchone())
+        self.assertIsNone(
+            reopened.db.execute("SELECT 1 FROM write_attempt_pre_values WHERE attempt_id=?", (stale,)).fetchone()
+        )
         self.assertIsNotNone(reopened.pre_send_values(fresh))
 
     def test_undo_snapshot_round_trip_applied_only_book_and_delete(self):
         store = self.store()
-        cells = [[0, 0, 0, {"stringValue": "old"}],
-                 [0, 1, 2, {"formulaValue": "=A1", "note": "合成メモ"}]]
+        cells = [[0, 0, 0, {"stringValue": "old"}], [0, 1, 2, {"formulaValue": "=A1", "note": "合成メモ"}]]
         payload = self.undo_payload(cells, digest="b" * 64)
         attempt = store.create_attempt("book", "sheets_write", state="UNKNOWN")
         self.assertTrue(store.record_undo_snapshot(attempt, "book", payload))
         # Recording is allowed before the outcome settles, but reading the
         # values back is limited to APPLIED attempts.
         self.assertIsNone(store.undo_snapshot(attempt))
-        self.assertIsNotNone(store.db.execute(
-            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (attempt,)).fetchone())
+        self.assertIsNotNone(
+            store.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (attempt,)).fetchone()
+        )
         self.assertTrue(store.transition_attempt(attempt, "UNKNOWN", "APPLIED", effect="applied"))
-        self.assertEqual(store.undo_snapshot(attempt),
-                         {"v": 1, "cells": cells, "applied_digest": "b" * 64})
+        self.assertEqual(store.undo_snapshot(attempt), {"v": 1, "cells": cells, "applied_digest": "b" * 64})
         # A rejected (not-applied) attempt never reads back either.
         rejected = store.create_attempt("book", "sheets_write", state="REJECTED_NOT_APPLIED")
         self.assertTrue(store.record_undo_snapshot(rejected, "book", payload))
@@ -127,8 +142,9 @@ class AccessTest(unittest.TestCase):
         # The recorded book must match the attempt's book.
         other = store.create_attempt("other-book", "sheets_write", state="APPLIED")
         self.assertFalse(store.record_undo_snapshot(other, "book", payload))
-        self.assertIsNone(store.db.execute(
-            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (other,)).fetchone())
+        self.assertIsNone(
+            store.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (other,)).fetchone()
+        )
         # Unknown attempts fail through the foreign key, like pre-send values.
         with self.assertRaises(sqlite3.IntegrityError):
             store.record_undo_snapshot("att-missing", "book", payload)
@@ -150,36 +166,50 @@ class AccessTest(unittest.TestCase):
         ):
             with self.subTest(bad=bad[:40]):
                 self.assertFalse(store.record_undo_snapshot(other, "other-book", bad))
-        self.assertIsNone(store.db.execute(
-            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (other,)).fetchone())
+        self.assertIsNone(
+            store.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (other,)).fetchone()
+        )
 
     def test_undo_snapshot_cell_and_byte_boundaries(self):
         store = self.store()
         attempt = store.create_attempt("book", "sheets_write", state="APPLIED")
         at_cap = store.create_attempt("book", "sheets_write", state="APPLIED")
-        self.assertTrue(store.record_undo_snapshot(
-            at_cap, "book", self.undo_payload([[0, i, 0, {}] for i in range(access.UNDO_MAX_CELLS)])))
+        self.assertTrue(
+            store.record_undo_snapshot(
+                at_cap, "book", self.undo_payload([[0, i, 0, {}] for i in range(access.UNDO_MAX_CELLS)])
+            )
+        )
         over_cells = store.create_attempt("book", "sheets_write", state="APPLIED")
-        self.assertFalse(store.record_undo_snapshot(
-            over_cells, "book", self.undo_payload([[0, i, 0, {}] for i in range(access.UNDO_MAX_CELLS + 1)])))
+        self.assertFalse(
+            store.record_undo_snapshot(
+                over_cells, "book", self.undo_payload([[0, i, 0, {}] for i in range(access.UNDO_MAX_CELLS + 1)])
+            )
+        )
         base = self.undo_payload([[0, 0, 0, {"stringValue": ""}]])
         padding = access.UNDO_MAX_BYTES - len(base.encode("utf-8"))
         exact = self.undo_payload([[0, 0, 0, {"stringValue": "a" * padding}]])
         self.assertEqual(len(exact.encode("utf-8")), access.UNDO_MAX_BYTES)
         self.assertTrue(store.record_undo_snapshot(attempt, "book", exact))
-        self.assertEqual(store.db.execute(
-            "SELECT size,cell_count FROM write_attempt_undo_snapshots WHERE attempt_id=?",
-            (attempt,)).fetchone(), (access.UNDO_MAX_BYTES, 1))
+        self.assertEqual(
+            store.db.execute(
+                "SELECT size,cell_count FROM write_attempt_undo_snapshots WHERE attempt_id=?", (attempt,)
+            ).fetchone(),
+            (access.UNDO_MAX_BYTES, 1),
+        )
         over_bytes = store.create_attempt("book", "sheets_write", state="APPLIED")
-        self.assertFalse(store.record_undo_snapshot(
-            over_bytes, "book", self.undo_payload([[0, 0, 0, {"stringValue": "a" * (padding + 1)}]])))
+        self.assertFalse(
+            store.record_undo_snapshot(
+                over_bytes, "book", self.undo_payload([[0, 0, 0, {"stringValue": "a" * (padding + 1)}]])
+            )
+        )
         # The cap counts UTF-8 bytes, not characters.
         multibyte = self.undo_payload([[0, 0, 0, {"stringValue": "あ" * 400_000}]])
         self.assertLess(len(multibyte), access.UNDO_MAX_BYTES)
         self.assertGreater(len(multibyte.encode("utf-8")), access.UNDO_MAX_BYTES)
         self.assertFalse(store.record_undo_snapshot(over_bytes, "book", multibyte))
-        self.assertIsNone(store.db.execute(
-            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (over_bytes,)).fetchone())
+        self.assertIsNone(
+            store.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (over_bytes,)).fetchone()
+        )
 
     def test_undo_snapshot_expiry_on_reference_record_and_open(self):
         store = self.store()
@@ -187,36 +217,43 @@ class AccessTest(unittest.TestCase):
         payload = self.undo_payload()
         expired = store.create_attempt("book", "sheets_write", state="APPLIED")
         fresh = store.create_attempt("book", "sheets_write", state="APPLIED")
-        self.assertTrue(store.record_undo_snapshot(
-            expired, "book", payload, captured=now - access.UNDO_RETENTION_SECONDS - 5))
-        self.assertTrue(store.record_undo_snapshot(
-            fresh, "book", payload, captured=now - access.UNDO_RETENTION_SECONDS + 3600))
+        self.assertTrue(
+            store.record_undo_snapshot(expired, "book", payload, captured=now - access.UNDO_RETENTION_SECONDS - 5)
+        )
+        self.assertTrue(
+            store.record_undo_snapshot(fresh, "book", payload, captured=now - access.UNDO_RETENTION_SECONDS + 3600)
+        )
         # Each record purges against its own captured time, so the expired
         # row is still there; reading it deletes it on sight.
         self.assertIsNone(store.undo_snapshot(expired))
-        self.assertIsNone(store.db.execute(
-            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (expired,)).fetchone())
+        self.assertIsNone(
+            store.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (expired,)).fetchone()
+        )
         self.assertIsNotNone(store.undo_snapshot(fresh))
         # A directly inserted expired row is purged by the next record...
         stale = store.create_attempt("book", "sheets_write", state="APPLIED")
         with store.db:
-            store.db.execute("INSERT INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
-                             (stale, "book", now - access.UNDO_RETENTION_SECONDS - 5,
-                              payload, len(payload.encode("utf-8")), 1))
+            store.db.execute(
+                "INSERT INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
+                (stale, "book", now - access.UNDO_RETENTION_SECONDS - 5, payload, len(payload.encode("utf-8")), 1),
+            )
         another = store.create_attempt("book", "sheets_write", state="APPLIED")
         self.assertTrue(store.record_undo_snapshot(another, "book", payload))
-        self.assertIsNone(store.db.execute(
-            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (stale,)).fetchone())
+        self.assertIsNone(
+            store.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (stale,)).fetchone()
+        )
         store.db.close()
         # ...and by reopening the database.
         with closing(sqlite3.connect(self.path)) as db:
             with db:
-                db.execute("INSERT INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
-                           (stale, "book", now - access.UNDO_RETENTION_SECONDS - 5,
-                            payload, len(payload.encode("utf-8")), 1))
+                db.execute(
+                    "INSERT INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
+                    (stale, "book", now - access.UNDO_RETENTION_SECONDS - 5, payload, len(payload.encode("utf-8")), 1),
+                )
         reopened = self.store()
-        self.assertIsNone(reopened.db.execute(
-            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (stale,)).fetchone())
+        self.assertIsNone(
+            reopened.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (stale,)).fetchone()
+        )
         self.assertIsNotNone(reopened.undo_snapshot(another))
 
     def test_undo_snapshot_total_cap_evicts_oldest_first(self):
@@ -230,14 +267,14 @@ class AccessTest(unittest.TestCase):
         attempts = []
         for index in range(count):
             attempt = store.create_attempt("book", "sheets_write", state="APPLIED")
-            self.assertTrue(store.record_undo_snapshot(
-                attempt, "book", payload, captured=now - 1000 + index))
+            self.assertTrue(store.record_undo_snapshot(attempt, "book", payload, captured=now - 1000 + index))
             attempts.append(attempt)
-        present = [row[0] for row in store.db.execute(
-            "SELECT attempt_id FROM write_attempt_undo_snapshots ORDER BY captured ASC")]
+        present = [
+            row[0]
+            for row in store.db.execute("SELECT attempt_id FROM write_attempt_undo_snapshots ORDER BY captured ASC")
+        ]
         self.assertEqual(present, attempts[1:])  # Only the oldest was evicted.
-        total, = store.db.execute(
-            "SELECT COALESCE(SUM(size),0) FROM write_attempt_undo_snapshots").fetchone()
+        (total,) = store.db.execute("SELECT COALESCE(SUM(size),0) FROM write_attempt_undo_snapshots").fetchone()
         self.assertLessEqual(total, access.UNDO_TOTAL_MAX_BYTES)
         self.assertIsNone(store.undo_snapshot(attempts[0]))
         self.assertIsNotNone(store.undo_snapshot(attempts[-1]))
@@ -256,8 +293,7 @@ class AccessTest(unittest.TestCase):
             db.execute("DROP TABLE write_attempt_undo_snapshots")
         recreated = self.store()
         self.assertEqual(recreated.db.execute("PRAGMA user_version").fetchone(), (8,))
-        self.assertEqual(recreated.db.execute(
-            "SELECT count(*) FROM write_attempt_undo_snapshots").fetchone(), (0,))
+        self.assertEqual(recreated.db.execute("SELECT count(*) FROM write_attempt_undo_snapshots").fetchone(), (0,))
         self.assertIsNone(recreated.undo_snapshot(attempt))
         self.assertTrue(recreated.record_undo_snapshot(attempt, "book", self.undo_payload()))
         self.assertIsNotNone(recreated.undo_snapshot(attempt))
@@ -273,8 +309,7 @@ class AccessTest(unittest.TestCase):
                 self.assertTrue(store.record_undo_snapshot(attempt, "book", payload))
                 raise RuntimeError("synthetic")
         self.assertIsNone(store.undo_snapshot(attempt))
-        self.assertEqual(store.db.execute(
-            "SELECT count(*) FROM write_attempt_undo_snapshots").fetchone(), (0,))
+        self.assertEqual(store.db.execute("SELECT count(*) FROM write_attempt_undo_snapshots").fetchone(), (0,))
         # ...and a committed one persists without the API committing early.
         with store.db:
             store.db.execute("BEGIN IMMEDIATE")
@@ -312,12 +347,13 @@ class AccessTest(unittest.TestCase):
             with store.db:
                 store.db.execute(
                     "INSERT INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
-                    (attempt, "book", at, payload, len(payload.encode("utf-8")), 1))
+                    (attempt, "book", at, payload, len(payload.encode("utf-8")), 1),
+                )
 
         def present(attempt):
             return store.db.execute(
-                "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?",
-                (attempt,)).fetchone()
+                "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (attempt,)
+            ).fetchone()
 
         # One second before the seventh day: still returned and kept.
         before = store.create_attempt("book", "sheets_write", state="APPLIED")
@@ -340,12 +376,10 @@ class AccessTest(unittest.TestCase):
         retained = store.create_attempt("book", "sheets_write", state="APPLIED")
         insert(retained, captured)
         keeper = store.create_attempt("book", "sheets_write", state="APPLIED")
-        self.assertTrue(store.record_undo_snapshot(
-            keeper, "book", payload, captured=captured + retention - 1))
+        self.assertTrue(store.record_undo_snapshot(keeper, "book", payload, captured=captured + retention - 1))
         self.assertIsNotNone(present(retained))
         at_boundary = store.create_attempt("book", "sheets_write", state="APPLIED")
-        self.assertTrue(store.record_undo_snapshot(
-            at_boundary, "book", payload, captured=captured + retention))
+        self.assertTrue(store.record_undo_snapshot(at_boundary, "book", payload, captured=captured + retention))
         self.assertIsNone(present(retained))
 
     def test_undo_snapshot_expiry_delete_failure_propagates_and_never_returns_expired(self):
@@ -357,26 +391,28 @@ class AccessTest(unittest.TestCase):
         with store.db:
             store.db.execute(
                 "INSERT INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
-                (attempt, "book", captured, payload, len(payload.encode("utf-8")), 1))
+                (attempt, "book", captured, payload, len(payload.encode("utf-8")), 1),
+            )
             store.db.execute(
                 "CREATE TRIGGER fail_undo_delete BEFORE DELETE "
                 "ON write_attempt_undo_snapshots "
-                "BEGIN SELECT RAISE(ABORT, 'synthetic delete failure'); END")
+                "BEGIN SELECT RAISE(ABORT, 'synthetic delete failure'); END"
+            )
         with patch.object(access.time, "time", return_value=captured + retention + 1):
             with self.assertRaises(sqlite3.Error):
                 store.undo_snapshot(attempt)
         # The failed deletion is not hidden behind a stale return value: the
         # row is still there, and once deletes work again it expires.
-        self.assertIsNotNone(store.db.execute(
-            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?",
-            (attempt,)).fetchone())
+        self.assertIsNotNone(
+            store.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (attempt,)).fetchone()
+        )
         with store.db:
             store.db.execute("DROP TRIGGER fail_undo_delete")
         with patch.object(access.time, "time", return_value=captured + retention + 1):
             self.assertIsNone(store.undo_snapshot(attempt))
-        self.assertIsNone(store.db.execute(
-            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?",
-            (attempt,)).fetchone())
+        self.assertIsNone(
+            store.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (attempt,)).fetchone()
+        )
 
     def test_undo_snapshot_rejects_multiple_value_types_but_allows_note(self):
         store = self.store()
@@ -388,35 +424,34 @@ class AccessTest(unittest.TestCase):
         )
         mixed = []
         for index, left in enumerate(values):
-            for right in values[index + 1:]:
+            for right in values[index + 1 :]:
                 mixed.append({**left, **right})
         mixed.append({**values[0], **values[1], **values[2], **values[3]})
         attempt = store.create_attempt("book", "sheets_write", state="APPLIED")
         for observed in mixed:
             with self.subTest(observed=sorted(observed)):
-                self.assertFalse(store.record_undo_snapshot(
-                    attempt, "book", self.undo_payload([[0, 0, 0, observed]])))
-        self.assertIsNone(store.db.execute(
-            "SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?",
-            (attempt,)).fetchone())
+                self.assertFalse(store.record_undo_snapshot(attempt, "book", self.undo_payload([[0, 0, 0, observed]])))
+        self.assertIsNone(
+            store.db.execute("SELECT 1 FROM write_attempt_undo_snapshots WHERE attempt_id=?", (attempt,)).fetchone()
+        )
         # A mixed row planted directly (older code) also reads as absent.
         planted = store.create_attempt("book", "sheets_write", state="APPLIED")
         planted_payload = self.undo_payload([[0, 0, 0, mixed[0]]])
         with store.db:
             store.db.execute(
                 "INSERT INTO write_attempt_undo_snapshots VALUES(?,?,?,?,?,?)",
-                (planted, "book", int(time.time()), planted_payload,
-                 len(planted_payload.encode("utf-8")), 1))
+                (planted, "book", int(time.time()), planted_payload, len(planted_payload.encode("utf-8")), 1),
+            )
         self.assertIsNone(store.undo_snapshot(planted))
         # note may coexist with any single value type (and alone).
         allowed = [dict(value, note="合成メモ") for value in values] + [{"note": "合成メモ"}]
         for observed in allowed:
             with self.subTest(observed=observed):
                 note_attempt = store.create_attempt("book", "sheets_write", state="APPLIED")
-                self.assertTrue(store.record_undo_snapshot(
-                    note_attempt, "book", self.undo_payload([[0, 0, 0, observed]])))
-                self.assertEqual(store.undo_snapshot(note_attempt)["cells"],
-                                 [[0, 0, 0, observed]])
+                self.assertTrue(
+                    store.record_undo_snapshot(note_attempt, "book", self.undo_payload([[0, 0, 0, observed]]))
+                )
+                self.assertEqual(store.undo_snapshot(note_attempt)["cells"], [[0, 0, 0, observed]])
 
     def test_store_rejects_symlink_and_hardlink_without_changing_targets(self):
         target = self.folder / "external.sqlite"
@@ -475,11 +510,16 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(self.store().db.execute("PRAGMA user_version").fetchone(), (8,))
 
     def test_auxiliary_tables_join_the_schema_and_existing_v7_is_kept(self):
-        auxiliary = ("write_vetoes", "write_veto_labels", "write_veto_members", "retry_attempts",
-                     "write_attempt_pre_values", "write_attempt_undo_snapshots")
+        auxiliary = (
+            "write_vetoes",
+            "write_veto_labels",
+            "write_veto_members",
+            "retry_attempts",
+            "write_attempt_pre_values",
+            "write_attempt_undo_snapshots",
+        )
         store = self.store()
-        tables = {name for name, in store.db.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'")}
+        tables = {name for (name,) in store.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue(set(auxiliary) <= tables)
         store.update("book", {"structure": ("許可", 0)})
         store.reject_read("book", "gas")
@@ -526,8 +566,9 @@ class AccessTest(unittest.TestCase):
     def test_callback_fault_is_not_reported_as_pre_execution_rejection(self):
         with outcome.request_ref.set("R-" + "0" * 32), redirect_stderr(io.StringIO()):
             observed = access.run(Mock(side_effect=RuntimeError("synthetic-private")))
-        self.assertEqual((observed.status, observed.effect, observed.stage, observed.code),
-                         ("unknown", "unknown", "execute", 3))
+        self.assertEqual(
+            (observed.status, observed.effect, observed.stage, observed.code), ("unknown", "unknown", "execute", 3)
+        )
         log = (self.folder / "errors.log").read_text(encoding="utf-8")
         self.assertIn("request=R-" + "0" * 32, log)
         self.assertNotIn("synthetic-private", log)
@@ -572,8 +613,7 @@ class AccessTest(unittest.TestCase):
 
     def test_scope_and_pause(self):
         store = self.store()
-        store.update("a", {"header": ("許可", 0), "cells": ("禁止", 0)},
-                     headers=[(0, 1, 2, 5)], append_ids=[0, 2])
+        store.update("a", {"header": ("許可", 0), "cells": ("禁止", 0)}, headers=[(0, 1, 2, 5)], append_ids=[0, 2])
         self.assertTrue(store.allows_header(store.headers("a"), 0, 1, 2, 4))
         for bad in [("a", 0, 1, 1, 4), ("b", 0, 1, 2, 4), ("a", 0, 2, 2, 4), ("a", 1, 1, 2, 4)]:
             self.assertFalse(store.allows_header(store.headers(bad[0]), *bad[1:]))
@@ -600,8 +640,12 @@ with exclusive(Path(sys.argv[1])):
     print('locked', flush=True)
     sys.stdin.readline()
 """
-        with subprocess.Popen([sys.executable, "-I", "-c", code, str(self.folder)],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+        with subprocess.Popen(
+            [sys.executable, "-I", "-c", code, str(self.folder)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as child:
             try:
                 self.assertEqual(child.stdout.readline().strip(), "locked")
                 operation = Mock(return_value=0)
@@ -628,8 +672,9 @@ with exclusive(Path(sys.argv[1])):
 
     def test_reopen_preserves_scopes_and_auto_default(self):
         store = self.store()
-        store.update("book_full", {"structure": ("許可", 0)}, auto_disclosure="full",
-                     headers=[(0, 1, 1, 4)], append_ids=[0])
+        store.update(
+            "book_full", {"structure": ("許可", 0)}, auto_disclosure="full", headers=[(0, 1, 1, 4)], append_ids=[0]
+        )
         store.update("book_lim", {"delete": ("禁止", 0)})
         store.update("fallback_full", {}, auto_disclosure="full")
         store.db.close()
@@ -707,8 +752,7 @@ with exclusive(Path(sys.argv[1])):
 
     def test_header_ranges_do_not_change_modes(self):
         store = self.store()
-        store.update("a", {"header": ("禁止", 0), "structure": ("許可", 0)},
-                     headers=[(0, 1, 1, 2)])
+        store.update("a", {"header": ("禁止", 0), "structure": ("許可", 0)}, headers=[(0, 1, 1, 2)])
         snapshot = store.snapshot_policy("a")
         self.assertEqual(snapshot.mode("header"), "禁止")
         self.assertEqual(snapshot.mode("structure"), "許可")
@@ -719,8 +763,7 @@ with exclusive(Path(sys.argv[1])):
     def test_saved_draft_tracks_only_supplied_values_and_requires_both_revisions(self):
         store = self.store()
         base = store.snapshot_policy("a")
-        draft = {"base": base, "rules": {"structure": ("許可", 0)},
-                 "headers": {(0, 1, 1, 2)}, "append_ids": {42}}
+        draft = {"base": base, "rules": {"structure": ("許可", 0)}, "headers": {(0, 1, 1, 2)}, "append_ids": {42}}
         saved = store.apply_draft("a", draft).snapshot
         self.assertEqual((saved.book_rev, saved.header_ranges, saved.append_tabs), (1, ((0, 1, 1, 2),), (42,)))
         self.assertEqual(saved.mode("structure"), "許可")
@@ -738,9 +781,14 @@ with exclusive(Path(sys.argv[1])):
 
     def test_typed_attempt_transition_and_unresolved_lookup(self):
         store = self.store()
-        attempt = store.create_attempt("synthetic-book", "write", request_ref="R-" + "1" * 32,
-                                       proposal_ref="a" * 64, selected_count=2,
-                                       unselected_count=1)
+        attempt = store.create_attempt(
+            "synthetic-book",
+            "write",
+            request_ref="R-" + "1" * 32,
+            proposal_ref="a" * 64,
+            selected_count=2,
+            unselected_count=1,
+        )
         self.assertTrue(store.transition_attempt(attempt, "PREPARED", "REVIEW"))
         self.assertTrue(store.transition_attempt(attempt, "REVIEW", "DISPATCHING"))
         self.assertFalse(store.transition_attempt(attempt, "REVIEW", "APPLIED"))
@@ -779,9 +827,10 @@ with exclusive(Path(sys.argv[1])):
         self.assertEqual(
             reopened.db.execute(
                 "SELECT name FROM sqlite_schema WHERE type='index' AND name='attempts_created_attempt'"
-            ).fetchone(), ("attempts_created_attempt",))
-        self.assertEqual(
-            reopened.db.execute("PRAGMA user_version").fetchone()[0], access.HISTORY_VERSION)
+            ).fetchone(),
+            ("attempts_created_attempt",),
+        )
+        self.assertEqual(reopened.db.execute("PRAGMA user_version").fetchone()[0], access.HISTORY_VERSION)
 
     def test_history_page_uses_typed_attempt_history(self):
         store = self.store()
@@ -793,20 +842,23 @@ with exclusive(Path(sys.argv[1])):
     def test_owned_digest_and_semantic_append_reservations_are_atomic(self):
         store = self.store()
         key = "append:v3:" + "a" * 64
-        self.assertTrue(store.reserve_owned("digest-1", "att-one", "proposal-1", ["op-1"], key,
-                                            book="book-one"))
-        self.assertEqual(store.db.execute("SELECT * FROM reservations WHERE digest='digest-1'").fetchall(),
-                         [("digest-1",)])
-        self.assertEqual(store.db.execute("SELECT owner_attempt,proposal_ref,selected_op_ids "
-                                          "FROM reservation_owners WHERE digest='digest-1'").fetchone(),
-                         ("att-one", "proposal-1", '["op-1"]'))
-        self.assertFalse(store.reserve_owned("digest-2", "att-two", "proposal-2", ["op-2"], key,
-                                             book="book-one"))
+        self.assertTrue(store.reserve_owned("digest-1", "att-one", "proposal-1", ["op-1"], key, book="book-one"))
+        self.assertEqual(
+            store.db.execute("SELECT * FROM reservations WHERE digest='digest-1'").fetchall(), [("digest-1",)]
+        )
+        self.assertEqual(
+            store.db.execute(
+                "SELECT owner_attempt,proposal_ref,selected_op_ids FROM reservation_owners WHERE digest='digest-1'"
+            ).fetchone(),
+            ("att-one", "proposal-1", '["op-1"]'),
+        )
+        self.assertFalse(store.reserve_owned("digest-2", "att-two", "proposal-2", ["op-2"], key, book="book-one"))
         self.assertIsNone(store.db.execute("SELECT 1 FROM reservations WHERE digest='digest-2'").fetchone())
-        self.assertTrue(store.reserve_owned("digest-1", "att-one", "proposal-1", ["op-2"], key,
-                                            book="book-one"))
-        self.assertEqual(store.db.execute("SELECT selected_op_ids FROM reservation_owners "
-                                          "WHERE digest='digest-1'").fetchone(), ('["op-2"]',))
+        self.assertTrue(store.reserve_owned("digest-1", "att-one", "proposal-1", ["op-2"], key, book="book-one"))
+        self.assertEqual(
+            store.db.execute("SELECT selected_op_ids FROM reservation_owners WHERE digest='digest-1'").fetchone(),
+            ('["op-2"]',),
+        )
 
         # A reservation with missing ownership metadata cannot be adopted.
         store.db.execute("INSERT INTO reservations VALUES('opaque')")
@@ -847,12 +899,18 @@ with exclusive(Path(sys.argv[1])):
 
         with self.assertRaisesRegex(ValueError, "vetoed"):
             store.create_gas_candidate_intent(
-                attempt, key, candidate, "d" * 64, "rel-base", 1, 0, check_veto=reject,
+                attempt,
+                key,
+                candidate,
+                "d" * 64,
+                "rel-base",
+                1,
+                0,
+                check_veto=reject,
             )
         self.assertIsNone(store.gas_candidate_intent(attempt))
         self.assertEqual(store.attempt(attempt)[6], "READY")
-        self.assertEqual(store.db.execute("SELECT status FROM jobs WHERE digest=?", (key,)).fetchone(),
-                         ("候補準備",))
+        self.assertEqual(store.db.execute("SELECT status FROM jobs WHERE digest=?", (key,)).fetchone(), ("候補準備",))
 
     def test_foreign_keys_are_enforced_on_store_connection(self):
         store = self.store()

@@ -53,7 +53,7 @@ class Progress:
         try:
             self.stream.write(text)
             self.stream.flush()
-        except (UnicodeError, OSError, ValueError):
+        except UnicodeError, OSError, ValueError:
             self.enabled = False
 
     def begin(self, rows: list[int]) -> None:
@@ -95,8 +95,10 @@ class Progress:
         remaining = self.rate * (total - self.done_rows) - (now - self.sheet_started) if self.rate else 0
         left = f"  残り約{format_seconds(remaining)}" if remaining >= 1 else ""
         filled = int(BAR_WIDTH * share)
-        line = (f"[{'#' * filled}{'-' * (BAR_WIDTH - filled)}] {share:4.0%}  {self.index + 1}/{len(self.rows)}枚"
-                f"  経過{format_seconds(time.monotonic() - self.started)}{left}")
+        line = (
+            f"[{'#' * filled}{'-' * (BAR_WIDTH - filled)}] {share:4.0%}  {self.index + 1}/{len(self.rows)}枚"
+            f"  経過{format_seconds(time.monotonic() - self.started)}{left}"
+        )
         width = display_width(line)
         self._write("\r" + line + " " * max(0, self.shown - width))
         self.shown = width

@@ -1,15 +1,18 @@
 """Commands only a person may run stop themselves in an AI session, even when the hook did not see them."""
-from contextlib import redirect_stderr, redirect_stdout, suppress
+
 import io
 import os
-from pathlib import Path
 import runpy
 import unittest
+from contextlib import redirect_stderr, redirect_stdout, suppress
+from pathlib import Path
 from unittest.mock import Mock, patch
 
-from spsheet_auto import cli as auto, inventory, inventory_results
+from spsheet_auto import cli as auto
+from spsheet_auto import inventory, inventory_results
 from spsheet_core import AGENT_VARIABLES, require_person
-from spsheet_get import cli as read, review_cells, structure
+from spsheet_get import cli as read
+from spsheet_get import review_cells, structure
 from spsheet_write import cli as write
 
 SID = "synthetic-ledger-0123456789"
@@ -46,9 +49,13 @@ class PersonOnlyTest(unittest.TestCase):
                 run()
 
     def test_help_and_the_ai_entries_are_not_stopped(self):
-        for main, argv in [(read.main, ["structure", "--help"]), (read.main, ["review-cells", "--help"]),
-                           (write.main, ["apply", "--help"]), (auto.main, ["manage", "--help"]),
-                           (auto.main, ["inventory", "--help"])]:
+        for main, argv in [
+            (read.main, ["structure", "--help"]),
+            (read.main, ["review-cells", "--help"]),
+            (write.main, ["apply", "--help"]),
+            (auto.main, ["manage", "--help"]),
+            (auto.main, ["inventory", "--help"]),
+        ]:
             with self.subTest(argv):
                 try:
                     code = main(argv)

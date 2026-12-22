@@ -4,6 +4,7 @@ Widgets are fakes that record calls; no Tk root is created. Only the
 decision logic of each helper (call order, cancellation, Escape guarding,
 column normalisation) is asserted, never layout or widget appearance.
 """
+
 import tkinter as tk
 import unittest
 
@@ -103,7 +104,7 @@ class ContrastAndThemeGuiTest(unittest.TestCase):
     @staticmethod
     def _contrast(fg, bg):
         def lum(hex_color):
-            channels = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            channels = [int(hex_color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
             lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
             return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
 
@@ -114,7 +115,9 @@ class ContrastAndThemeGuiTest(unittest.TestCase):
         self.assertGreaterEqual(self._contrast(ui.DISABLED_FG, ui.DISABLED_BG), 4.5)
 
     def test_tooltip_is_modeless_and_does_not_block_escape(self):
-        from tkinter import font as tkfont, ttk
+        from tkinter import font as tkfont
+        from tkinter import ttk
+
         from spsheet_core import task_shell
         from tk_support import pump, tk_root
 
@@ -134,6 +137,7 @@ class ContrastAndThemeGuiTest(unittest.TestCase):
         button.event_generate("<FocusIn>")
         tips = []
         import time
+
         deadline = time.monotonic() + 0.5
         while not tips and time.monotonic() < deadline:
             pump(root, 1)

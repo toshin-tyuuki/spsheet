@@ -48,9 +48,12 @@ def parse_cell(text, *, any_case=True, absolute=True, row_digits=9):
     if not isinstance(text, str):
         return None
     match = CELL_RE.fullmatch(text)
-    if match is None or (not any_case and match["col"] != match["col"].upper()) \
-            or (not absolute and (match["col_abs"] or match["row_abs"])) \
-            or len(match["row"]) > row_digits:
+    if (
+        match is None
+        or (not any_case and match["col"] != match["col"].upper())
+        or (not absolute and (match["col_abs"] or match["row_abs"]))
+        or len(match["row"]) > row_digits
+    ):
         return None
     return int(match["row"]), column_number(match["col"])
 

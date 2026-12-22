@@ -1,8 +1,9 @@
 """Syntax adapters for PreToolUse. Never run user code or open named targets."""
-from dataclasses import dataclass
+
 import json
-from pathlib import Path
 import subprocess
+from dataclasses import dataclass
+from pathlib import Path
 
 
 class ParseError(ValueError):
@@ -34,12 +35,11 @@ def _env_assignment_values(source):
 
     values = {}
     quoted = r"(?:'([^']*)'|\"([^\"]*)\"|([^\s;|&]+))"
-    for name, single, double, bare in re.findall(
-            r"\$env:([A-Za-z_]\w*)\s*=\s*" + quoted, source, re.IGNORECASE):
+    for name, single, double, bare in re.findall(r"\$env:([A-Za-z_]\w*)\s*=\s*" + quoted, source, re.IGNORECASE):
         values[name.casefold()] = next(v for v in (single, double, bare) if v is not None)
     for name, single, double, bare in re.findall(
-            r"SetEnvironmentVariable\(\s*(?:'|\")([A-Za-z_]\w*)(?:'|\")\s*,\s*" + quoted,
-            source, re.IGNORECASE):
+        r"SetEnvironmentVariable\(\s*(?:'|\")([A-Za-z_]\w*)(?:'|\")\s*,\s*" + quoted, source, re.IGNORECASE
+    ):
         values[name.casefold()] = next(v for v in (single, double, bare) if v is not None)
     return values
 
@@ -48,9 +48,18 @@ def powershell(source):
     env_values = _env_assignment_values(source)
     try:
         result = subprocess.run(
-            ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
-             str(Path(__file__).with_name("guard_parser.ps1"))],
-            input=source.encode(), capture_output=True, timeout=8)
+            [
+                "pwsh",
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-File",
+                str(Path(__file__).with_name("guard_parser.ps1")),
+            ],
+            input=source.encode(),
+            capture_output=True,
+            timeout=8,
+        )
     except FileNotFoundError:
         raise ParserUnavailable("PowerShell構文解析器（pwsh）を起動できません") from None
     except subprocess.TimeoutExpired:
@@ -88,11 +97,14 @@ def powershell(source):
 
 def bash(source):
     try:
-        from tree_sitter import Language, Parser
         import tree_sitter_bash
+        from tree_sitter import Language, Parser
+
         parser = Parser(Language(tree_sitter_bash.language()))
-    except (ImportError, OSError, ValueError, TypeError):
-        raise ParserUnavailable("Bash構文解析器を読み込めません．仮想環境の依存関係と読み取り権限を確認してください") from None
+    except ImportError, OSError, ValueError, TypeError:
+        raise ParserUnavailable(
+            "Bash構文解析器を読み込めません．仮想環境の依存関係と読み取り権限を確認してください"
+        ) from None
     root = parser.parse(source.encode()).root_node
     if root.has_error:
         raise ParseError("Bash")
@@ -134,13 +146,16 @@ def bash(source):
                 for redirect in node.parent.named_children:
                     if redirect.type == "heredoc_redirect":
                         body = next((literal(n) for n in redirect.named_children if n.type == "heredoc_body"), "")
-            yield Command((literal(name.named_children[0]), *map(literal, args)), body,
-                          None, tuple(assignments))
+            yield Command((literal(name.named_children[0]), *map(literal, args)), body, None, tuple(assignments))
         elif node.type == "file_redirect":
             target = node.child_by_field_name("destination")
             if target and not target.text.isdigit():
-                yield Command((":output" if b">" in node.text[:target.start_byte-node.start_byte] else ":input",
-                               literal(target)))
+                yield Command(
+                    (
+                        ":output" if b">" in node.text[: target.start_byte - node.start_byte] else ":input",
+                        literal(target),
+                    )
+                )
         elif node.type == "variable_assignment":
             yield Command((":assignment", assignment_text(node)))
         elif node.type == "variable_name":
@@ -155,8 +170,15 @@ def inserted(value):
             yield from inserted(item)
     elif isinstance(value, dict):
         for key, item in value.items():
-            if key.casefold() in {"content", "codecontent", "new_string", "newstring", "replace", "replacement",
-                                  "replacementcontent"}:
+            if key.casefold() in {
+                "content",
+                "codecontent",
+                "new_string",
+                "newstring",
+                "replace",
+                "replacement",
+                "replacementcontent",
+            }:
                 if isinstance(item, str):
                     yield item
             elif key.casefold() in {"edits", "replacementchunks"}:
@@ -188,10 +210,12 @@ def python_facts(source):
     """Return imported/used names, literal file operands and network call arguments."""
     import ast
     import textwrap
+
     try:
         tree = ast.parse(textwrap.dedent(source))
     except SyntaxError as exc:
         raise ParseError(f"Python（{exc.lineno}行{exc.offset}列）") from exc
+
     def string(node):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return node.value
@@ -246,6 +270,7 @@ def python_facts(source):
     def argv(node):
         """A literal command line: a list of strings, or one string split like a shell would."""
         import shlex
+
         if isinstance(node, (ast.List, ast.Tuple)):
             words = [string(item) for item in node.elts]
             return None if None in words else words
@@ -277,8 +302,7 @@ def python_facts(source):
                 modules.add(name)
             keywords = {kw.arg: kw.value for kw in node.keywords}
             first = node.args[0] if node.args else None
-            if name in {"__import__", "importlib.__import__", "builtins.__import__",
-                        "importlib.import_module"}:
+            if name in {"__import__", "importlib.__import__", "builtins.__import__", "importlib.import_module"}:
                 if value := string(first or keywords.get("name")):
                     modules.add(value)
             elif name == "runpy.run_module":
@@ -305,8 +329,9 @@ def python_facts(source):
                     if method in {"rename", "replace"} and (dest := literal_path(first or keywords.get("target"))):
                         files.append((dest, True))
             if name in {"urlopen", "urllib.request.urlopen", "urllib.request.Request"} or (
-                    resolve(dotted(owner)) in {"requests", "httpx", "session", "client"}
-                    and method in {"get", "post", "put", "patch", "delete", "request"}):
+                resolve(dotted(owner)) in {"requests", "httpx", "session", "client"}
+                and method in {"get", "post", "put", "patch", "delete", "request"}
+            ):
                 url = node.args[1] if method == "request" and len(node.args) > 1 else first
                 if value := string(url or keywords.get("url")):
                     urls.append(value)
@@ -316,4 +341,6 @@ def python_facts(source):
 
 
 LAUNCHERS = {f"subprocess.{name}" for name in ("run", "call", "check_call", "check_output", "Popen")} | {
-    "os.system", "os.popen"}
+    "os.system",
+    "os.popen",
+}

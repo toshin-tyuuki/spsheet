@@ -5,6 +5,7 @@ result columns to offer afterwards. Nothing here is selected: matches stay a
 highlight until the person asks for the result columns, which the screen then
 adds through its normal loading/selection path.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -63,9 +64,11 @@ def normalize_search_suggestions(items, sheets=()) -> tuple[SearchSuggestionView
         kind = validate_search_suggestion(area, suggestion.mode, suggestion.query, suggestion.result_columns)
         error = None
         if kind == "area":
-            error = (f"検索範囲は{MAX_SEARCH_ROWS:,}行以内で指定してください．"
-                     if isinstance(area, CellRange) and area.first_col == area.last_col
-                     else "検索範囲は1列で指定してください．")
+            error = (
+                f"検索範囲は{MAX_SEARCH_ROWS:,}行以内で指定してください．"
+                if isinstance(area, CellRange) and area.first_col == area.last_col
+                else "検索範囲は1列で指定してください．"
+            )
         elif kind == "mode":
             error = "検索条件の種別を確認してください．"
         elif kind == "query":
@@ -83,16 +86,25 @@ def normalize_search_suggestions(items, sheets=()) -> tuple[SearchSuggestionView
             if found is not None:
                 resolved = replace(suggestion, area=found, result_columns=columns)
                 # resolve_range only resolves the tab; known dimensions still bound the inputs.
-                sheet = next((s for s in sheets if found.sheet_id is not None and s.id == found.sheet_id
-                              or s.title == found.sheet), None)
+                sheet = next(
+                    (
+                        s
+                        for s in sheets
+                        if found.sheet_id is not None and s.id == found.sheet_id or s.title == found.sheet
+                    ),
+                    None,
+                )
                 if sheet is not None and sheet.rows and sheet.cols:
                     if found.last_row > sheet.rows or found.last_col > sheet.cols:
                         error = f"検索範囲がタブの範囲外です（{sheet.rows}行×{sheet.cols}列）．範囲を修正してください．"
                     elif any(col > sheet.cols for col in columns):
                         error = "追加する列がタブの範囲外です．列を修正してください．"
             else:
-                error = ("対象のタブは，シート一覧の読み込み後に確認します．" if not sheets
-                         else "対象のタブがこのスプレッドシートにありません．")
+                error = (
+                    "対象のタブは，シート一覧の読み込み後に確認します．"
+                    if not sheets
+                    else "対象のタブがこのスプレッドシートにありません．"
+                )
         views.append(SearchSuggestionView(resolved, error))
     return tuple(views)
 

@@ -14,7 +14,8 @@ class RegexSearchTest(unittest.TestCase):
             match_indices("(", ["unknown"])
 
     def test_timeout_does_not_return_partial_matches(self):
-        with patch("spsheet_get.regex_search.subprocess.run",
-                   side_effect=subprocess.TimeoutExpired("worker", 5, output=b"[0]")):
+        with patch(
+            "spsheet_get.regex_search.subprocess.run", side_effect=subprocess.TimeoutExpired("worker", 5, output=b"[0]")
+        ):
             with self.assertRaisesRegex(ValueError, "中止しました"):
                 match_indices("a", ["a", "b"])

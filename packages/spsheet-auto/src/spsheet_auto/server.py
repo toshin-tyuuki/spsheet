@@ -1,5 +1,5 @@
 """Single-request loopback receiver started by a human in a trusted checkout."""
-from contextlib import contextmanager
+
 import hmac
 import json
 import os
@@ -8,10 +8,11 @@ import secrets
 import socket
 import sqlite3
 import sys
+from contextlib import contextmanager
 
 from spsheet_core import access, feedback, outcome, projects, protection, receiver
 from spsheet_get import execution
-from spsheet_write import cli, changes
+from spsheet_write import changes, cli
 
 
 class _InvalidRequest(ValueError):
@@ -37,9 +38,13 @@ def dispatch(request):
     if keys not in ({"schema", "request_ref", "payload"}, {"schema", "request_ref", "payload", "text"}):
         raise ValueError
     ref, payload, text = request["request_ref"], request["payload"], request.get("text", False)
-    if (request["schema"] != outcome.SCHEMA or type(text) is not bool or type(payload) is not dict
-            or payload.keys() not in ({"read", "args"}, {"write", "review", "project", "file"},
-                                      {"undo_ref", "review", "project", "file"})):
+    if (
+        request["schema"] != outcome.SCHEMA
+        or type(text) is not bool
+        or type(payload) is not dict
+        or payload.keys()
+        not in ({"read", "args"}, {"write", "review", "project", "file"}, {"undo_ref", "review", "project", "file"})
+    ):
         raise ValueError
     command = "read" if "read" in payload else "write"
     outcome.Outcome("invalid").project(command, ref)  # Validate before executing.
@@ -79,9 +84,13 @@ def _execute(payload, report):
         # Only the original request reference crosses; the undo proposal and
         # its recorded values are built and reviewed on this side.
         ref = payload["undo_ref"]
-        if (payload["review"] is not True or payload["project"] is not None
-                or payload["file"] is not None or not isinstance(ref, str)
-                or not re.fullmatch(r"R-[0-9a-f]{32}", ref)):
+        if (
+            payload["review"] is not True
+            or payload["project"] is not None
+            or payload["file"] is not None
+            or not isinstance(ref, str)
+            or not re.fullmatch(r"R-[0-9a-f]{32}", ref)
+        ):
             raise _InvalidRequest
         return cli.execute_undo_local(request_ref=ref, report=collect)
     try:
@@ -96,8 +105,7 @@ def _execute(payload, report):
         proposal = changes.plan_from_obj(payload["write"])
     except (ValueError, TypeError, RecursionError, KeyError, OSError) as exc:
         raise _InvalidRequest from exc
-    return cli.execute_local(proposal, require_review=payload["review"], project=project, report=collect,
-                             file=file)
+    return cli.execute_local(proposal, require_review=payload["review"], project=project, report=collect, file=file)
 
 
 def handle(sock, key):
@@ -120,7 +128,7 @@ def handle(sock, key):
             result = dispatch(request)
             if not probe_req:
                 print(f"処理終了（終了コード {result[0]}）", flush=True)
-        except (ValueError, TypeError, RecursionError, KeyError, OSError):
+        except ValueError, TypeError, RecursionError, KeyError, OSError:
             print("依頼を受け付けられませんでした．", file=sys.stderr)
             result = (1, "依頼の形式，案件名，保存先を確認してください．")
         response = receiver.encode(result)
@@ -160,7 +168,7 @@ def serve_one(listener, key):
     with sock:
         try:
             handle(sock, key)
-        except (OSError, ValueError):
+        except OSError, ValueError:
             print("通信が中断しました．実行結果は履歴で確認してください．", file=sys.stderr)
 
 
@@ -179,6 +187,6 @@ def start():
         return 0
     except access.Busy:
         print("このフォルダでは既に受信中です．", file=sys.stderr)
-    except (ValueError, OSError, sqlite3.Error):
+    except ValueError, OSError, sqlite3.Error:
         print("受信を開始または継続できません．通信とフォルダの権限を確認してください．", file=sys.stderr)
     return 1

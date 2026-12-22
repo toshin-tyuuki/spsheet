@@ -2,10 +2,11 @@
 
 The patterns run on text that guard.normalize has lower-cased, with / as the separator.
 """
+
 import os
-from pathlib import Path
 import re
 import subprocess
+from pathlib import Path
 
 FILES = (
     "packages/spsheet-core/src/spsheet_core/guard_syntax.py",
@@ -30,9 +31,12 @@ _END = r"(?![\w.-])"
 # The suffix must not span whitespace: "token file.json" is not matched by name
 # alone, while a real token under the private APP_STATE folders still is.
 CREDENTIALS = re.compile(
-    r"(?:^|[/\s=:])(?:service_account|credentials|authorized_user|token|client_secret)[^/\s]*\.json" + _END
-    + r"|(?:^|[/\s=:])\.clasprc\.json" + _END
-    + r"|(?:appdata/roaming|\.config)/gspread" + _END
+    r"(?:^|[/\s=:])(?:service_account|credentials|authorized_user|token|client_secret)[^/\s]*\.json"
+    + _END
+    + r"|(?:^|[/\s=:])\.clasprc\.json"
+    + _END
+    + r"|(?:appdata/roaming|\.config)/gspread"
+    + _END
 )
 # Key files by extension: in shell text these read like attribute access, so paths only.
 KEY_FILE = re.compile(r"\.(?:pem|key|p12|pfx)$")
@@ -47,8 +51,7 @@ APP_STATE = re.compile(_EDGE + r"\.spsheet-(?:auto|receiver)(?![\w-])")
 # not a result by name alone.
 # inventory-data.json and other inventory-*.json names stay readable by name;
 # results saved under the private default folder are denied by APP_STATE.
-INVENTORY_OUTPUT = re.compile(
-    _EDGE + r"inventory(?:-\d{8}t\d{6}(?:\d+)?z(?:-\d+)*)?\.json" + _END)
+INVENTORY_OUTPUT = re.compile(_EDGE + r"inventory(?:-\d{8}t\d{6}(?:\d+)?z(?:-\d+)*)?\.json" + _END)
 # Legacy cell exports carry no record of a human releasing them. Project names may contain spaces.
 REVIEWED = re.compile(_EDGE + r"(?:projects/[^/\n]+/reviewed(?:/|\s|$)|output/reviewed-cells[^/\n]*\.json)")
 # Released cell values and Apps Script sources: readable, but only the release step writes them.
@@ -74,15 +77,25 @@ def warning():
     try:
         result = subprocess.run(
             ["git", "diff", "--quiet", "--no-ext-diff", "HEAD", "--", *FILES],
-            cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            cwd=root,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
         )
         if result.returncode == 1:
             return "実行前フックの本体または設定に未コミットの変更があります．変更内容を確認してください．"
-        if result.returncode == 0 and subprocess.run(
-            ["git", "ls-files", "--error-unmatch", "--", *FILES],
-            cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
-        ).returncode == 0:
+        if (
+            result.returncode == 0
+            and subprocess.run(
+                ["git", "ls-files", "--error-unmatch", "--", *FILES],
+                cwd=root,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            ).returncode
+            == 0
+        ):
             return None
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         pass
     return "実行前フックを確認できません．Gitとspsheetの作業フォルダを確認してください．"

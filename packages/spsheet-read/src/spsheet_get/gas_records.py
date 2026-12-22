@@ -6,13 +6,14 @@ beside the registry helpers they share with cell releases (same
 ``releases.sqlite`` file). Cell output and candidate creation both go through
 this module for GAS records instead of reaching into each other's internals.
 """
-from contextlib import closing
+
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import sqlite3
+from contextlib import closing
+from pathlib import Path
 
 from spsheet_core import access, projects
 
@@ -58,8 +59,7 @@ def _registry_readonly():
 
 
 def _has_table(db, table):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                      (table,)).fetchone() is not None
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
 
 
 def _readonly_row(table, sql, params=(), *, missing=None):
@@ -76,7 +76,7 @@ def _readonly_row(table, sql, params=(), *, missing=None):
         if missing is None:
             return None
         raise ValueError(missing) from None
-    except (OSError, ValueError):
+    except OSError, ValueError:
         if missing is not None:
             raise
         return None
@@ -119,7 +119,7 @@ def _legacy_pseudonym_keys_readonly(root):
     try:
         with _registry_readonly() as db:
             return _legacy_pseudonym_keys(db, root)
-    except (OSError, ValueError, sqlite3.Error):
+    except OSError, ValueError, sqlite3.Error:
         return []
 
 
@@ -149,8 +149,7 @@ def gas_project_id(project, *, create=True):
     if not project.samefile(root):
         raise ValueError("案件フォルダが一致しません．")
     if not create:
-        return projects.project_id(
-            project, create=False, missing_message="案件のGAS登録がありません．")
+        return projects.project_id(project, create=False, missing_message="案件のGAS登録がありません．")
     legacy = _legacy_gas_project_id(root)
     try:
         identity = projects.project_id(project, create=False)
@@ -166,8 +165,7 @@ def gas_project_id(project, *, create=True):
         # legacy row and keeps the marker identity.
         if identity is None:
             raise ValueError(LEGACY_PSEUDONYM_MESSAGE)
-        row = _readonly_row("project_keys",
-                            "SELECT key FROM project_keys WHERE project=?", (identity,))
+        row = _readonly_row("project_keys", "SELECT key FROM project_keys WHERE project=?", (identity,))
         if row is None or any(key != row[0] for _project, key in legacy_keys):
             raise ValueError(LEGACY_PSEUDONYM_MESSAGE)
         return identity
@@ -183,9 +181,12 @@ def gas_source_id(project, sid, folder, *, register=True):
     if not sid and folder.name != "独立型スクリプト":
         sid = folder.name
     if not register:
-        row = _readonly_row("gas_sources",
-                            "SELECT id FROM gas_sources WHERE project=? AND book=? AND path=?",
-                            (project_id, sid or "", path), missing="GAS原本の登録がありません．")
+        row = _readonly_row(
+            "gas_sources",
+            "SELECT id FROM gas_sources WHERE project=? AND book=? AND path=?",
+            (project_id, sid or "", path),
+            missing="GAS原本の登録がありません．",
+        )
         if not row:
             raise ValueError("GAS原本の登録先と一致しません．")
         return row[0]
@@ -193,10 +194,13 @@ def gas_source_id(project, sid, folder, *, register=True):
         db.execute("""CREATE TABLE IF NOT EXISTS gas_sources (
             project TEXT, book TEXT, path TEXT UNIQUE NOT NULL, id TEXT UNIQUE NOT NULL,
             PRIMARY KEY(project,book))""")
-        db.execute("INSERT OR IGNORE INTO gas_sources VALUES (?,?,?,?)",
-                   (project_id, sid or "", path, "source-" + secrets.token_hex(16)))
-        row = db.execute("SELECT id FROM gas_sources WHERE project=? AND book=? AND path=?",
-                         (project_id, sid or "", path)).fetchone()
+        db.execute(
+            "INSERT OR IGNORE INTO gas_sources VALUES (?,?,?,?)",
+            (project_id, sid or "", path, "source-" + secrets.token_hex(16)),
+        )
+        row = db.execute(
+            "SELECT id FROM gas_sources WHERE project=? AND book=? AND path=?", (project_id, sid or "", path)
+        ).fetchone()
         if not row:
             raise ValueError("GAS原本の登録先と一致しません．")
         return row[0]
@@ -228,8 +232,9 @@ def gas_receipt(folder, digest=None, originals=None, revealed_books=None):
         db.execute("INSERT OR REPLACE INTO gas_releases VALUES (?,?)", (path, digest))
         db.execute("DELETE FROM gas_originals WHERE path=?", (path,))
         if originals is not None:
-            record = originals if revealed_books is None else {
-                "files": originals, "revealed_books": sorted(revealed_books)}
+            record = (
+                originals if revealed_books is None else {"files": originals, "revealed_books": sorted(revealed_books)}
+            )
             db.execute("INSERT INTO gas_originals VALUES (?,?)", (path, json.dumps(record)))
         row = db.execute("SELECT digest FROM gas_releases WHERE path=?", (path,)).fetchone()
         return row[0] if row else None
@@ -299,13 +304,17 @@ def reproduction_books(manifest, recorded):
     as-is: a current setting can neither widen nor narrow it, and no reference
     detected later is added.
     """
-    if (not isinstance(manifest, dict) or "revealed_books" in manifest
-            or manifest.get("revealed_books_format") != REVEALED_BOOKS_FORMAT
-            or not isinstance(recorded, list)
-            or not all(isinstance(book, str) and book for book in recorded)
-            or len(set(recorded)) != len(recorded)):
-        raise RecordRefused("共有時の開示記録が旧形式か一致しません．GASを再共有してください．",
-                            "gas_redaction_changed")
+    if (
+        not isinstance(manifest, dict)
+        or "revealed_books" in manifest
+        or manifest.get("revealed_books_format") != REVEALED_BOOKS_FORMAT
+        or not isinstance(recorded, list)
+        or not all(isinstance(book, str) and book for book in recorded)
+        or len(set(recorded)) != len(recorded)
+    ):
+        raise RecordRefused(
+            "共有時の開示記録が旧形式か一致しません．GASを再共有してください．", "gas_redaction_changed"
+        )
     books = frozenset(recorded)
     if manifest.get("disclosure") != "full" and books:
         raise RecordRefused("共有時に開示した参照先と共有記録が一致しません．", "gas_redaction_changed")
@@ -315,8 +324,10 @@ def reproduction_books(manifest, recorded):
 def gas_release(project, label, release_id, folder, digest, state, *, expected=None, activate=False):
     """Persist an immutable GAS generation and optionally make a PUBLISHED one current."""
     if (expected, state, activate) not in {
-            (None, "READY", False), ("READY", "VISIBLE_UNCONFIRMED", False),
-            ("VISIBLE_UNCONFIRMED", "PUBLISHED", True)}:
+        (None, "READY", False),
+        ("READY", "VISIBLE_UNCONFIRMED", False),
+        ("VISIBLE_UNCONFIRMED", "PUBLISHED", True),
+    }:
         raise ValueError("GASの共有状態を指定の状態に変更できません．")
     identity = gas_project_id(project)
     root = projects.project(project.name)
@@ -326,8 +337,7 @@ def gas_release(project, label, release_id, folder, digest, state, *, expected=N
         raise ValueError("GASの共有先が一致しません．")
     # Stored relative to the project folder, so moving the folder does not
     # strand the generation record at the old absolute path.
-    path = (Path("sources") / projects.component(label) / "releases"
-            / projects.component(release_id)).as_posix()
+    path = (Path("sources") / projects.component(label) / "releases" / projects.component(release_id)).as_posix()
     with _registry() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS gas_release_generations (
             project TEXT NOT NULL, label TEXT NOT NULL, release_id TEXT NOT NULL,
@@ -339,24 +349,32 @@ def gas_release(project, label, release_id, folder, digest, state, *, expected=N
         with db:
             if expected is None:
                 db.execute("BEGIN IMMEDIATE")
-                unresolved = db.execute("SELECT path,state FROM gas_release_generations "
-                                        "WHERE project=? AND label=? AND state!='PUBLISHED'", (identity, label))
-                if any(previous != "READY" or os.path.lexists(root / location)
-                       for location, previous in unresolved):
+                unresolved = db.execute(
+                    "SELECT path,state FROM gas_release_generations WHERE project=? AND label=? AND state!='PUBLISHED'",
+                    (identity, label),
+                )
+                if any(previous != "READY" or os.path.lexists(root / location) for location, previous in unresolved):
                     raise ValueError("共有の結果が不明な版があります．管理者に照合を依頼してください．")
-                db.execute("INSERT INTO gas_release_generations VALUES (?,?,?,?,?,?)",
-                           (identity, label, release_id, path, digest, state))
+                db.execute(
+                    "INSERT INTO gas_release_generations VALUES (?,?,?,?,?,?)",
+                    (identity, label, release_id, path, digest, state),
+                )
             else:
-                changed = db.execute("UPDATE gas_release_generations SET state=? WHERE project=? AND label=? "
-                                     "AND release_id=? AND state=? AND path=? AND digest=?",
-                                     (state, identity, label, release_id, expected, path, digest)).rowcount
+                changed = db.execute(
+                    "UPDATE gas_release_generations SET state=? WHERE project=? AND label=? "
+                    "AND release_id=? AND state=? AND path=? AND digest=?",
+                    (state, identity, label, release_id, expected, path, digest),
+                ).rowcount
                 if changed != 1:
                     raise ValueError("GASの共有状態が変わりました．")
             if activate:
                 if state != "PUBLISHED":
                     raise ValueError("共有を確定する前の版は有効化できません．")
-                db.execute("INSERT INTO gas_active_releases VALUES (?,?,?) ON CONFLICT(project,label) "
-                           "DO UPDATE SET release_id=excluded.release_id", (identity, label, release_id))
+                db.execute(
+                    "INSERT INTO gas_active_releases VALUES (?,?,?) ON CONFLICT(project,label) "
+                    "DO UPDATE SET release_id=excluded.release_id",
+                    (identity, label, release_id),
+                )
 
 
 def unresolved_gas_generations(project, label):
@@ -374,8 +392,9 @@ def unresolved_gas_generations(project, label):
             return db.execute(
                 "SELECT release_id,path,digest,state FROM gas_release_generations "
                 "WHERE project=? AND label=? AND state!='PUBLISHED' ORDER BY release_id",
-                (identity, label)).fetchall()
-    except (OSError, ValueError, sqlite3.Error):
+                (identity, label),
+            ).fetchall()
+    except OSError, ValueError, sqlite3.Error:
         return []
 
 
@@ -390,8 +409,9 @@ def discard_unpublished_gas_generation(project, label, release_id, state):
     identity = gas_project_id(project)
     with _registry() as db, db:
         changed = db.execute(
-            "DELETE FROM gas_release_generations WHERE project=? AND label=? "
-            "AND release_id=? AND state=?", (identity, label, release_id, state)).rowcount
+            "DELETE FROM gas_release_generations WHERE project=? AND label=? AND release_id=? AND state=?",
+            (identity, label, release_id, state),
+        ).rowcount
         if changed != 1:
             raise ValueError("GASの共有状態が変わりました．")
         if _has_table(db, "gas_releases"):
@@ -411,22 +431,25 @@ def _recorded_originals_well_formed(raw):
     """
     try:
         record = json.loads(raw)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return False
     if not isinstance(record, dict):
         return False
 
     def digests(value):
         return isinstance(value, dict) and all(
-            isinstance(name, str) and name
-            and isinstance(sha, str) and re.fullmatch(r"[0-9a-fA-F]{64}", sha)
-            for name, sha in value.items())
+            isinstance(name, str) and name and isinstance(sha, str) and re.fullmatch(r"[0-9a-fA-F]{64}", sha)
+            for name, sha in value.items()
+        )
 
     if set(record) == {"files", "revealed_books"}:
         books = record["revealed_books"]
-        return (digests(record["files"]) and isinstance(books, list)
-                and all(isinstance(book, str) and book for book in books)
-                and len(set(books)) == len(books))
+        return (
+            digests(record["files"])
+            and isinstance(books, list)
+            and all(isinstance(book, str) and book for book in books)
+            and len(set(books)) == len(books)
+        )
     return digests(record)
 
 
@@ -461,8 +484,10 @@ def ensure_gas_receipt(folder, digest):
                     return False
                 if not _has_table(db, "gas_release_generations"):
                     return False
-                generations = [found[0] for found in db.execute(
-                    "SELECT digest FROM gas_release_generations WHERE release_id=?", (path,))]
+                generations = [
+                    found[0]
+                    for found in db.execute("SELECT digest FROM gas_release_generations WHERE release_id=?", (path,))
+                ]
                 if not generations or any(found != digest for found in generations):
                     return False
         db.execute("INSERT INTO gas_releases VALUES (?,?)", (path, digest))
@@ -483,10 +508,13 @@ def active_gas_release(project, label):
         identity = gas_project_id(project, create=False)
     except ValueError:
         return None
-    row = _readonly_row("gas_active_releases",
-                        "SELECT g.path,g.digest,g.state,a.release_id FROM gas_active_releases a "
-                        "LEFT JOIN gas_release_generations g USING(project,label,release_id) "
-                        "WHERE a.project=? AND a.label=?", (identity, label))
+    row = _readonly_row(
+        "gas_active_releases",
+        "SELECT g.path,g.digest,g.state,a.release_id FROM gas_active_releases a "
+        "LEFT JOIN gas_release_generations g USING(project,label,release_id) "
+        "WHERE a.project=? AND a.label=?",
+        (identity, label),
+    )
     if not row:
         return None
     if row[2] != "PUBLISHED" or Path(row[0]).name != row[3]:

@@ -35,9 +35,13 @@ class OverviewTest(unittest.TestCase):
         self.assertNotIn("refers_to", second)
 
     def test_flags_for_dynamic_and_unparsed_cells(self):
-        item = compact.overview_item({"name": "S", "dynamic_references": ["A1", "A2"],
-                                      "formula_analysis_issues": [{"cell": "B1", "unparsed": False},
-                                                                  {"cell": "B2", "unparsed": True}]})
+        item = compact.overview_item(
+            {
+                "name": "S",
+                "dynamic_references": ["A1", "A2"],
+                "formula_analysis_issues": [{"cell": "B1", "unparsed": False}, {"cell": "B2", "unparsed": True}],
+            }
+        )
         self.assertEqual((item["dynamic_cells"], item["unparsed_cells"]), (2, 1))
 
 
@@ -59,8 +63,10 @@ class ShowCommandTest(unittest.TestCase):
         self.assertEqual(run_show(document)[0], 1)
 
     def test_unlisted_text_inside_charts_and_banding_is_refused(self):
-        for section, item in (("charts", {"chart_id": 1, "series_axis_titles": [{"text": "合成の秘密"}]}),
-                              ("banded_ranges", {"banded_range_id": 1, "row_properties": {"memo": "合成の秘密"}})):
+        for section, item in (
+            ("charts", {"chart_id": 1, "series_axis_titles": [{"text": "合成の秘密"}]}),
+            ("banded_ranges", {"banded_range_id": 1, "row_properties": {"memo": "合成の秘密"}}),
+        ):
             with self.subTest(section=section):
                 document = compact.to_v2(raw_structure_output())
                 sheet = document["spreadsheets"][0]["sheets"][0]
@@ -68,8 +74,12 @@ class ShowCommandTest(unittest.TestCase):
                 code, out, _ = run_show(document)
                 self.assertEqual(code, 1)
                 self.assertNotIn("合成の秘密", out)
-        sheet["banded_ranges"] = [{"banded_range_id": 1, "row_properties": {
-            "headerColorStyle": {"themeColor": "ACCENT1"}, "firstBandColor": {"red": 1}}}]
+        sheet["banded_ranges"] = [
+            {
+                "banded_range_id": 1,
+                "row_properties": {"headerColorStyle": {"themeColor": "ACCENT1"}, "firstBandColor": {"red": 1}},
+            }
+        ]
         self.assertEqual(run_show(document)[0], 0)
 
     def test_without_a_sheet_it_prints_a_short_overview(self):
@@ -85,7 +95,13 @@ class ShowCommandTest(unittest.TestCase):
         document["spreadsheets"][0]["sheets"][0]["formula_analysis_issues"] = [
             {"cell": "A1", "unparsed": False, "resolution": "Unresolved", "warnings": [], "classification": "parsed"},
             {"cell": "A2", "unparsed": False, "resolution": "Ambiguous", "warnings": [], "classification": "parsed"},
-            {"cell": "A3", "unparsed": True, "resolution": "Unresolved", "warnings": ["invalid_formula"], "classification": "invalid"},
+            {
+                "cell": "A3",
+                "unparsed": True,
+                "resolution": "Unresolved",
+                "warnings": ["invalid_formula"],
+                "classification": "invalid",
+            },
         ]
         _, out, _ = run_show(compact.to_v2(document))
         self.assertIn("参照未解決 1セル", out)
@@ -93,19 +109,34 @@ class ShowCommandTest(unittest.TestCase):
         self.assertIn("解析不能 1セル", out)
 
     def test_overview_counts_only_parsed_reference_issues(self):
-        overview = compact.overview_item({"name": "S", "formula_analysis_issues": [
-            {"unparsed": False, "resolution": "Unresolved"},
-            {"unparsed": False, "resolution": "Ambiguous"},
-            {"unparsed": True, "resolution": "Unresolved"},
-        ]})
+        overview = compact.overview_item(
+            {
+                "name": "S",
+                "formula_analysis_issues": [
+                    {"unparsed": False, "resolution": "Unresolved"},
+                    {"unparsed": False, "resolution": "Ambiguous"},
+                    {"unparsed": True, "resolution": "Unresolved"},
+                ],
+            }
+        )
         self.assertEqual((overview["unresolved_cells"], overview["ambiguous_cells"]), (1, 1))
         self.assertEqual(overview["unparsed_cells"], 1)
 
     def test_a_sheet_is_printed_as_readable_text(self):
         code, out, err = run_show(self.document, "--sheet", "名簿")
         self.assertEqual((code, err), (0, ""))
-        for expected in ("# 名簿（3行×3列）", "## 数式（3 種類，4 セル）", 'A1:A2 ×2  =IF(A2="サンプル太郎","要面談","")',
-                         "## 参照先", "'評価_山田'  ← B2", "## 入力規則", "ONE_OF_LIST", '"合格" | "不合格"', "## 条件付き書式", "TEXT_EQ"):
+        for expected in (
+            "# 名簿（3行×3列）",
+            "## 数式（3 種類，4 セル）",
+            'A1:A2 ×2  =IF(A2="サンプル太郎","要面談","")',
+            "## 参照先",
+            "'評価_山田'  ← B2",
+            "## 入力規則",
+            "ONE_OF_LIST",
+            '"合格" | "不合格"',
+            "## 条件付き書式",
+            "TEXT_EQ",
+        ):
             self.assertIn(expected, out)
         self.assertNotIn("VLOOKUP", out)  # the other sheet is not included
 
@@ -125,7 +156,9 @@ class ShowCommandTest(unittest.TestCase):
 
     def test_formula_count_excludes_booleans_and_direct_formats_start_after_a_blank_line(self):
         sheet = {
-            "name": "S", "rows": 1, "cols": 1,
+            "name": "S",
+            "rows": 1,
+            "cols": 1,
             "formulas": [
                 {"formula": "=A1", "count": True, "ranges": ["A1"]},
                 {"formula": "=A2", "count": 2, "ranges": ["A2"]},
@@ -159,8 +192,7 @@ class ShowCommandTest(unittest.TestCase):
     def test_formula_groups_are_searched_paged_and_continued_with_a_fixed_version_cursor(self):
         document = copy.deepcopy(self.document)
         sheet = document["spreadsheets"][0]["sheets"][0]
-        sheet["formulas"] = [{"formula": f"=A{row}", "count": 1, "ranges": [f"A{row}"]}
-                              for row in range(1, 231)]
+        sheet["formulas"] = [{"formula": f"=A{row}", "count": 1, "ranges": [f"A{row}"]} for row in range(1, 231)]
         code, out, err = run_show(document, "--sheet", "名簿", "--offset", "100", "--limit", "100", "--json")
         self.assertEqual((code, err), (0, ""))
         first = json.loads(out)
@@ -189,8 +221,7 @@ class ShowCommandTest(unittest.TestCase):
         sheet["formulas"] = [{"formula": f"=A{row}", "count": 1} for row in range(1, 5)]
         _, first = show._page_sheet(document, sheet, "名簿", 0, 1, None, None)
         with patch.object(show, "_document_digest", wraps=show._document_digest) as digest:
-            _, middle = show._page_sheet(document, sheet, "名簿", 0, 1, None,
-                                         first["next_cursor"])
+            _, middle = show._page_sheet(document, sheet, "名簿", 0, 1, None, first["next_cursor"])
         self.assertEqual(digest.call_count, 1)
         self.assertEqual(middle["offset"], 1)
         self.assertTrue(middle["next_cursor"])
@@ -224,18 +255,24 @@ class ShowCommandTest(unittest.TestCase):
     def test_formula_search_filters_before_paging(self):
         document = copy.deepcopy(self.document)
         document["spreadsheets"][0]["sheets"][0]["formulas"] = [
-            {"formula": f"=A{row}", "count": 1, "ranges": [f"A{row}"]} for row in range(1, 231)]
+            {"formula": f"=A{row}", "count": 1, "ranges": [f"A{row}"]} for row in range(1, 231)
+        ]
         code, out, err = run_show(document, "--sheet", "名簿", "--search", "A2", "--limit", "5", "--json")
         self.assertEqual((code, err), (0, ""))
         result = json.loads(out)
         self.assertEqual(result["page"]["total"], 42)
         self.assertEqual(result["page"]["shown"], 5)
-        self.assertTrue(all("a2" in item["formula"].casefold() or "a2" in str(item["ranges"]).casefold()
-                            for item in result["sheet"]["formulas"]))
+        self.assertTrue(
+            all(
+                "a2" in item["formula"].casefold() or "a2" in str(item["ranges"]).casefold()
+                for item in result["sheet"]["formulas"]
+            )
+        )
 
     def test_history_is_excluded_before_structure_display(self):
-        document = dict(self.document, reviewed_cells=[{"value": "private-canary"}],
-                        reviewed_cells_meta={"historical": True})
+        document = dict(
+            self.document, reviewed_cells=[{"value": "private-canary"}], reviewed_cells_meta={"historical": True}
+        )
         for args in ((), ("--json",)):
             self.assertEqual(run_show(document, *args), run_show(self.document, *args))
 

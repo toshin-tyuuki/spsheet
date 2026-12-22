@@ -30,6 +30,7 @@ def run_cli(*argv):
 class DispatchTest(unittest.TestCase):
     def test_request_kind_help_stops_before_validation_or_submission(self):
         from spsheet_get import execution
+
         with mock.patch.object(execution, "read_request", side_effect=AssertionError):
             for kind in execution.KINDS:
                 for flag in ("-h", "--help"):

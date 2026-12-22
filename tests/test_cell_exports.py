@@ -1,4 +1,5 @@
 """No real keys, approval records, spreadsheets or project directories."""
+
 import hashlib
 import json
 import os
@@ -16,9 +17,20 @@ class PublicationTest(OfflineProject):
     def setUp(self):
         super().setUp()
         self.client = self.enterContext(patch("spsheet_core.google.reader"))
-        self.payload = {"format_version": 2, "spreadsheet_id": SID, "cells": [
-            {"sheet": "Tab", "cell": "A1", "source": "input", "value_type": "string",
-             "value": "synthetic-value", "display_value": "synthetic-value"}]}
+        self.payload = {
+            "format_version": 2,
+            "spreadsheet_id": SID,
+            "cells": [
+                {
+                    "sheet": "Tab",
+                    "cell": "A1",
+                    "source": "input",
+                    "value_type": "string",
+                    "value": "synthetic-value",
+                    "display_value": "synthetic-value",
+                }
+            ],
+        }
         self.request = ["request", "cells", "--project", "demo", "--id", SID, "--suggest", "Tab!A1"]
         self.review = {"ok": True, "release": (self.payload, "selection.json")}
 
@@ -62,8 +74,9 @@ class PublicationTest(OfflineProject):
 
     def test_pseudonym_bundle_keeps_folded_name_collisions_ambiguous(self):
         names = cell_exports.project_pseudonyms(self.project)
-        names.remember(SID, {"sheets": [{"name": "Tab", "sheet_id": 1}, {"name": "TAB", "sheet_id": 2}],
-                             "named_ranges": []})
+        names.remember(
+            SID, {"sheets": [{"name": "Tab", "sheet_id": 1}, {"name": "TAB", "sheet_id": 2}], "named_ranges": []}
+        )
         cell_exports.save_index(self.project, names)
         exported = cell_exports.export_project_pseudonyms(self.project)
         self.assertIn(b"null", exported)
@@ -77,8 +90,7 @@ class PublicationTest(OfflineProject):
         for number, label in enumerate((1, [], {})):
             broken = projects.project(f"broken{number}", create=True)
             with self.subTest(label=label), self.assertRaises(ValueError):
-                cell_exports.import_project_pseudonyms(
-                    broken, exported.replace(b"null", json.dumps(label).encode(), 1))
+                cell_exports.import_project_pseudonyms(broken, exported.replace(b"null", json.dumps(label).encode(), 1))
             with self.assertRaises(ValueError):
                 cell_exports.export_project_pseudonyms(broken)
 
@@ -134,9 +146,7 @@ class PublicationTest(OfflineProject):
             cell_exports.project_pseudonyms(other)
         self.assertFalse((other / cell_exports.PROJECT_ID_FILE).exists())
         with cell_exports._registry() as db:
-            self.assertEqual(
-                db.execute("SELECT project, key FROM project_keys").fetchall(),
-                [(legacy, b"k" * 32)])
+            self.assertEqual(db.execute("SELECT project, key FROM project_keys").fetchall(), [(legacy, b"k" * 32)])
 
     def test_legacy_pseudonym_key_blocks_gas_identity_and_import(self):
         other = projects.project("legacy-gas", create=True)
@@ -155,8 +165,8 @@ class PublicationTest(OfflineProject):
             # Only this project's own key row and the legacy row exist.
             self.assertEqual(db.execute("SELECT count(*) FROM project_keys").fetchone(), (2,))
             self.assertEqual(
-                db.execute("SELECT key FROM project_keys WHERE project=?", (legacy,)).fetchone(),
-                (b"k" * 32,))
+                db.execute("SELECT key FROM project_keys WHERE project=?", (legacy,)).fetchone(), (b"k" * 32,)
+            )
 
     def test_legacy_key_matching_the_marker_key_keeps_working(self):
         names = cell_exports.project_pseudonyms(self.project)
@@ -164,7 +174,7 @@ class PublicationTest(OfflineProject):
         identity = projects.project_id(self.project, create=False)
         legacy = os.path.normcase(str(self.project.absolute()))
         with cell_exports._registry() as db, db:
-            key, = db.execute("SELECT key FROM project_keys WHERE project=?", (identity,)).fetchone()
+            (key,) = db.execute("SELECT key FROM project_keys WHERE project=?", (identity,)).fetchone()
             db.execute("INSERT INTO project_keys VALUES (?, ?)", (legacy, key))
         self.assertEqual(cell_exports.project_pseudonyms(self.project).cell_value("ID", "string", "synthetic"), label)
 
@@ -213,8 +223,10 @@ class PublicationTest(OfflineProject):
             self.assertEqual(store.mode(SID, "cells"), "禁止")
             return self.review
 
-        with patch.object(execution, "_review_cells", side_effect=revoke) as review, \
-                patch.object(access, "record_error") as errors:
+        with (
+            patch.object(execution, "_review_cells", side_effect=revoke) as review,
+            patch.object(access, "record_error") as errors,
+        ):
             self.assertEqual(cli.main(self.request), 1)
             review.assert_called_once()
             errors.assert_not_called()
@@ -255,8 +267,7 @@ class PublicationTest(OfflineProject):
         self.assertFalse(self.home.exists())
         self.assertFalse((self.home / "releases.sqlite").exists())
         self.assertFalse((self.project / cell_exports.PROJECT_ID_FILE).exists())
-        self.assertEqual(before, sorted(p.relative_to(self.project).as_posix()
-                                        for p in self.project.rglob("*")))
+        self.assertEqual(before, sorted(p.relative_to(self.project).as_posix() for p in self.project.rglob("*")))
 
     def test_receipt_commit_failure_withdraws_published_file_and_frees_name(self):
         from contextlib import closing
@@ -275,18 +286,17 @@ class PublicationTest(OfflineProject):
                 return self._conn.commit()
 
         real_registry = cell_exports._registry
-        with patch.object(cell_exports, "_registry",
-                          side_effect=lambda: closing(FailSecondCommit(real_registry().thing))):
+        with patch.object(
+            cell_exports, "_registry", side_effect=lambda: closing(FailSecondCommit(real_registry().thing))
+        ):
             with self.assertRaises(sqlite3.OperationalError):
                 cell_exports.publish(self.project, self.payload, name="second-commit.json")
         target = self.project / "shared" / "second-commit.json"
         self.assertFalse(target.exists())
         key = (projects.project_id(self.project, create=False), "shared/second-commit.json")
         with real_registry() as db:
-            self.assertIsNone(db.execute(
-                "SELECT 1 FROM pending_cells WHERE project=? AND path=?", key).fetchone())
-            self.assertIsNone(db.execute(
-                "SELECT 1 FROM releases WHERE project=? AND path=?", key).fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM pending_cells WHERE project=? AND path=?", key).fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM releases WHERE project=? AND path=?", key).fetchone())
         # The name is free again and the retry publishes a verifiable file.
         path = cell_exports.publish(self.project, self.payload, name="second-commit.json")
         self.assertEqual(cell_exports.read_shared(path, SID), path.read_bytes())
@@ -306,8 +316,7 @@ class PublicationTest(OfflineProject):
         from contextlib import closing
 
         real_registry = cell_exports._registry
-        with patch.object(cell_exports, "_registry",
-                          side_effect=lambda: closing(FailingCommit(real_registry().thing))):
+        with patch.object(cell_exports, "_registry", side_effect=lambda: closing(FailingCommit(real_registry().thing))):
             with self.assertRaises(sqlite3.OperationalError):
                 cell_exports.publish(self.project, self.payload, name="orphan.json")
         self.assertFalse((self.project / "shared" / "orphan.json").exists())
@@ -351,10 +360,12 @@ class PublicationTest(OfflineProject):
         migration.migrate(self.home)
         identity = projects.project_id(self.project, create=False)
         with closing(sqlite3.connect(self.home / "releases.sqlite")) as db:
-            self.assertEqual(db.execute("SELECT * FROM releases").fetchall(),
-                             [(identity, "shared/selection.json", SID, digest)])
-            self.assertEqual(db.execute("SELECT * FROM pending_cells").fetchall(),
-                             [(identity, "shared/selection.json")])
+            self.assertEqual(
+                db.execute("SELECT * FROM releases").fetchall(), [(identity, "shared/selection.json", SID, digest)]
+            )
+            self.assertEqual(
+                db.execute("SELECT * FROM pending_cells").fetchall(), [(identity, "shared/selection.json")]
+            )
         self.project.rename(self.project.with_name("moved-demo"))
         moved = projects.project("moved-demo")
         self.assertEqual(cell_exports.read_shared(moved / "shared/selection.json", SID), raw)
@@ -363,5 +374,6 @@ class PublicationTest(OfflineProject):
         # Re-running the migration changes nothing.
         migration.migrate(self.home)
         with closing(sqlite3.connect(self.home / "releases.sqlite")) as db:
-            self.assertEqual(db.execute("SELECT * FROM releases").fetchall(),
-                             [(identity, "shared/selection.json", SID, digest)])
+            self.assertEqual(
+                db.execute("SELECT * FROM releases").fetchall(), [(identity, "shared/selection.json", SID, digest)]
+            )

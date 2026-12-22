@@ -8,18 +8,28 @@ import math
 import re
 import subprocess
 import sys
-from uuid import uuid4
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
-from spsheet_core import MAX_COLUMN, google, projects, ID, cell, column, parse_cell, quote_sheet, require_person, utf8_stdio
+from spsheet_core import (
+    ID,
+    MAX_COLUMN,
+    cell,
+    column,
+    google,
+    parse_cell,
+    projects,
+    quote_sheet,
+    require_person,
+    utf8_stdio,
+)
 from spsheet_core.google import grid_error_status, is_grid_timeout, is_splittable_grid_error, metadata_sheets
 
-from . import compact
-from . import pivot, redact
-from .formula import analyze, bind, catalog_index, derive, uses_decimal_comma, workbook_catalog, workbook_names
+from . import compact, pivot, redact
 from .cell_selection import parse_range
+from .formula import analyze, bind, catalog_index, derive, uses_decimal_comma, workbook_catalog, workbook_names
 from .grid_read import GridReadSpec, grid_cells, validate_grid_response
 from .progress import Progress
 
@@ -52,8 +62,7 @@ _FORMAT_FIELDS_PART = (
     "textFormat(fontFamily,fontSize,bold,italic,underline,strikethrough,foregroundColorStyle,foregroundColor))"
 )
 _DIM_METADATA_PART = (
-    "rowMetadata(pixelSize,hiddenByUser,hiddenByFilter),"
-    "columnMetadata(pixelSize,hiddenByUser,hiddenByFilter)"
+    "rowMetadata(pixelSize,hiddenByUser,hiddenByFilter),columnMetadata(pixelSize,hiddenByUser,hiddenByFilter)"
 )
 GRID_FIELDS = (
     "spreadsheetId,sheets(properties(sheetId,title,sheetType),data(startRow,startColumn,"
@@ -111,8 +120,11 @@ def mask_settings(value, unmask: bool):
         return [mask_settings(item, unmask) for item in value]
     if isinstance(value, dict):
         return {
-            key: ("<masked>" if not unmask and key == "inputMessage" and isinstance(item, str)
-                  else mask_settings(item, unmask))
+            key: (
+                "<masked>"
+                if not unmask and key == "inputMessage" and isinstance(item, str)
+                else mask_settings(item, unmask)
+            )
             for key, item in value.items()
         }
     return value
@@ -147,8 +159,7 @@ def parse_format_range(value: str) -> tuple[str | None, int | None, tuple[int, i
 
 def _compress_indices(indices: list[int], *, is_col: bool) -> list[str]:
     fmt = column if is_col else str
-    return [fmt(start) if start == end else f"{fmt(start)}:{fmt(end)}"
-            for start, end in _runs(indices)]
+    return [fmt(start) if start == end else f"{fmt(start)}:{fmt(end)}" for start, end in _runs(indices)]
 
 
 def _summarize_dim_metadata(entries: dict[int, dict], *, is_col: bool) -> dict:
@@ -171,8 +182,9 @@ def _summarize_dim_metadata(entries: dict[int, dict], *, is_col: bool) -> dict:
     if hidden_filter:
         out["hidden_by_filter"] = _compress_indices(hidden_filter, is_col=is_col)
     if sizes:
-        out["pixel_sizes"] = [{"size": px, "ranges": _compress_indices(idxs, is_col=is_col)}
-                              for px, idxs in sorted(sizes.items())]
+        out["pixel_sizes"] = [
+            {"size": px, "ranges": _compress_indices(idxs, is_col=is_col)} for px, idxs in sorted(sizes.items())
+        ]
     return out
 
 
@@ -181,9 +193,16 @@ def grid_payloads(client, spec: GridReadSpec, chunk_rows: int | None):
     row_count = spec.box[2] - spec.box[0]
     if row_count < 1:
         return
+
     def read(first: int, last: int):
-        request = GridReadSpec(spec.book_id, spec.sheet_id, spec.expected_title,
-                               (first - 1, spec.box[1], last, spec.box[3]), spec.projection, spec.epoch)
+        request = GridReadSpec(
+            spec.book_id,
+            spec.sheet_id,
+            spec.expected_title,
+            (first - 1, spec.box[1], last, spec.box[3]),
+            spec.projection,
+            spec.epoch,
+        )
         fields = GRID_FIELDS if "userEnteredFormat" in spec.projection else GRID_FIELDS_NO_FORMAT
         if "inputMessage" in spec.projection:
             fields = fields.replace("dataValidation(", "dataValidation(inputMessage,")
@@ -223,13 +242,21 @@ def formula_groups(sheet, rows, names=None, decimal_comma=False, *, catalog=None
     index = _index if _index is not None else catalog_index(catalog) if catalog is not None else None
     for row, col, formula in rows:
         analysis = analyze(formula, decimal_comma)
-        bound = bind(formula, row, col, sheet_id=sheet_id, names=names,
-                     catalog=catalog, decimal_comma=decimal_comma, _analysis=analysis, _index=index)
+        bound = bind(
+            formula,
+            row,
+            col,
+            sheet_id=sheet_id,
+            names=names,
+            catalog=catalog,
+            decimal_comma=decimal_comma,
+            _analysis=analysis,
+            _index=index,
+        )
         key = bound.normal_form
         dep = derive(bound)
         shape = tuple(t.type for t in analysis.tokens)
-        refs = tuple((ref.kind, ref.identity, ref.relative_anchor, ref.resolution)
-                     for ref in bound.references)
+        refs = tuple((ref.kind, ref.identity, ref.relative_anchor, ref.resolution) for ref in bound.references)
         group_key = (key, shape, refs) if key is not None else (None, shape, row, col)
         group = grouped.setdefault(group_key, {"formula": formula, "normalized": key, "cells": []})
         group["cells"].append((row, col))
@@ -241,12 +268,22 @@ def formula_groups(sheet, rows, names=None, decimal_comma=False, *, catalog=None
             dynamic.append(cell(row, col))
         if dep.get("parse_status") != "parsed" or dep.get("resolution") != "Resolved":
             warnings = dep.get("parse_warnings") or dep.get("dynamic_references") or [dep["resolution"].casefold()]
-            issues.append({"cell": cell(row, col), "unparsed": bool(dep.get("unparsed")),
-                           "warnings": warnings, "resolution": dep["resolution"],
-                           "classification": dep["parse_status"]})
+            issues.append(
+                {
+                    "cell": cell(row, col),
+                    "unparsed": bool(dep.get("unparsed")),
+                    "warnings": warnings,
+                    "resolution": dep["resolution"],
+                    "classification": dep["parse_status"],
+                }
+            )
     sheet["formulas"] = [
-        {"formula": item["formula"], "normalized": item["normalized"],
-         "count": len(item["cells"]), "ranges": ranges(item["cells"])}
+        {
+            "formula": item["formula"],
+            "normalized": item["normalized"],
+            "count": len(item["cells"]),
+            "ranges": ranges(item["cells"]),
+        }
         for item in grouped.values()
     ]
     sheet["formula_analysis_issues"] = issues
@@ -297,8 +334,12 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
     decimal_comma = uses_decimal_comma(book_props.get("locale", ""))
     if progress:
         progress.begin([info["properties"].get("gridProperties", {}).get("rowCount", 1) for info in sheets])
-    result = {"spreadsheet_id": spreadsheet_id, "title": book_props.get("title"),
-              "named_ranges": meta.get("namedRanges", []), "sheets": []}
+    result = {
+        "spreadsheet_id": spreadsheet_id,
+        "title": book_props.get("title"),
+        "named_ranges": meta.get("namedRanges", []),
+        "sheets": [],
+    }
     for api_key, out_key in (
         ("locale", "locale"),
         ("timeZone", "time_zone"),
@@ -318,8 +359,13 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
         grid = props.get("gridProperties")
         if progress:
             progress.sheet(number)
-        sheet = {"properties": props, "conditional_formats": mask_settings(info.get("conditionalFormats", []), include_help),
-                 "data_validations": [], "dependencies": [], "dynamic_references": []}
+        sheet = {
+            "properties": props,
+            "conditional_formats": mask_settings(info.get("conditionalFormats", []), include_help),
+            "data_validations": [],
+            "dependencies": [],
+            "dynamic_references": [],
+        }
         for api_key, out_key in (
             ("merges", "merges"),
             ("protectedRanges", "protected_ranges"),
@@ -343,8 +389,16 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
 
         def record_setting_deps(rule, location):
             for formula in setting_formulas(rule):
-                dep = derive(bind(formula, sheet_id=props.get("sheetId"), names=names,
-                                  catalog=catalog, decimal_comma=decimal_comma, _index=shared_index))
+                dep = derive(
+                    bind(
+                        formula,
+                        sheet_id=props.get("sheetId"),
+                        names=names,
+                        catalog=catalog,
+                        decimal_comma=decimal_comma,
+                        _index=shared_index,
+                    )
+                )
                 setting_deps.append({"location": location, "dependencies": dep})
                 for item in dep.get("imports", []):
                     if isinstance(item, dict) and item.get("spreadsheet_id"):
@@ -367,9 +421,14 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
             sheet["grid_extraction"] = "complete"
             sheet["pivot_tables"] = []
             if grid["rowCount"] and grid["columnCount"]:
-                spec = GridReadSpec(spreadsheet_id, props["sheetId"], title,
-                                    (0, 0, grid["rowCount"], grid["columnCount"]),
-                                    projection, read_epoch)
+                spec = GridReadSpec(
+                    spreadsheet_id,
+                    props["sheetId"],
+                    title,
+                    (0, 0, grid["rowCount"], grid["columnCount"]),
+                    projection,
+                    read_epoch,
+                )
                 payloads = grid_payloads(client, spec, args.chunk_rows)
             else:
                 payloads = ()
@@ -406,16 +465,21 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                     entry["cells"].append((y, x))
         if not include_grid_formats:
             sheet["format_ranges"] = [
-                f"{cell(r0, c0)}:{cell(r1, c1)}"
-                for r0, c0, r1, c1 in format_targets.get(props["sheetId"], ())
+                f"{cell(r0, c0)}:{cell(r1, c1)}" for r0, c0, r1, c1 in format_targets.get(props["sheetId"], ())
             ]
         if scoped_formats and props["sheetId"] in format_targets:
             quoted_title = quote_sheet(title)
             seen_fmt_cells: set[tuple[int, int]] = set()
             for r0, c0, r1, c1 in format_targets[props["sheetId"]]:
                 a1 = f"{quoted_title}!{cell(r0, c0)}:{cell(r1, c1)}"
-                fmt_spec = GridReadSpec(spreadsheet_id, props["sheetId"], title,
-                                        (r0 - 1, c0 - 1, r1, c1), ("userEnteredFormat",), read_epoch)
+                fmt_spec = GridReadSpec(
+                    spreadsheet_id,
+                    props["sheetId"],
+                    title,
+                    (r0 - 1, c0 - 1, r1, c1),
+                    ("userEnteredFormat",),
+                    read_epoch,
+                )
                 fmt_payload = validate_grid_response(fmt_spec, fetch(client, spreadsheet_id, FORMAT_FIELDS, a1))
                 for y, x, data in grid_cells(fmt_payload["sheets"][0]):
                     if (y, x) in seen_fmt_cells:
@@ -424,9 +488,12 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
                     if fmt := data.get("userEnteredFormat"):
                         key = json.dumps(fmt, sort_keys=True, ensure_ascii=False)
                         formats.setdefault(key, (fmt, []))[1].append((y, x))
-        links, dynamic = formula_groups(sheet, rows, names, decimal_comma,
-                                        catalog=catalog, sheet_id=props.get("sheetId"), _index=shared_index)
-        sheet["errors"] = [{"type": typ, "count": len(cells), "ranges": ranges(cells)} for typ, cells in sorted(errors.items())]
+        links, dynamic = formula_groups(
+            sheet, rows, names, decimal_comma, catalog=catalog, sheet_id=props.get("sheetId"), _index=shared_index
+        )
+        sheet["errors"] = [
+            {"type": typ, "count": len(cells), "ranges": ranges(cells)} for typ, cells in sorted(errors.items())
+        ]
         sheet["data_validations"] = [{"rule": x["rule"], "ranges": ranges(x["cells"])} for x in validations.values()]
         if formats:
             sheet["cell_formats"] = [{"format": fmt, "ranges": ranges(coords)} for fmt, coords in formats.values()]
@@ -441,7 +508,9 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
         for ref, row, col in links:
             key = ("s", ref) if isinstance(ref, str) else ("j", json.dumps(ref, sort_keys=True, ensure_ascii=False))
             references.setdefault(key, {"reference": ref, "cells": []})["cells"].append((row, col))
-        sheet["dependencies"] = [{"reference": item["reference"], "ranges": ranges(item["cells"])} for item in references.values()]
+        sheet["dependencies"] = [
+            {"reference": item["reference"], "ranges": ranges(item["cells"])} for item in references.values()
+        ]
         sheet["dynamic_references"] = dynamic
         for ref, _, _ in links:
             if isinstance(ref, dict) and ref.get("spreadsheet_id"):
@@ -457,10 +526,14 @@ def inspect_one(client, spreadsheet_id, args, progress=None):
             if not props or props.get("sheetType") != "GRID":
                 raise ValueError("見出し取得の対象タブIDを確認できません")
             title = props["title"]
-            spec = GridReadSpec(spreadsheet_id, props["sheetId"], title,
-                                (area.first_row - 1, area.first_col - 1,
-                                 area.last_row, area.last_col),
-                                ("userEnteredValue", "effectiveValue"), read_epoch)
+            spec = GridReadSpec(
+                spreadsheet_id,
+                props["sheetId"],
+                title,
+                (area.first_row - 1, area.first_col - 1, area.last_row, area.last_col),
+                ("userEnteredValue", "effectiveValue"),
+                read_epoch,
+            )
             response = fetch(client, spreadsheet_id, HEADER_FIELDS, f"{quote_sheet(title)}!{area.cells_a1}")
             response = validate_grid_response(spec, response)
             for y, x, data in grid_cells(response["sheets"][0]):
@@ -486,15 +559,25 @@ def mask_ids(result, label=None):
             stack.extend(value)
         elif isinstance(value, dict):
             stack.extend(value.values())
-    found.update(s.get("spreadsheet_id") for s in result.get("spreadsheets") or ()
-                 if isinstance(s, dict) and isinstance(s.get("spreadsheet_id"), str))
+    found.update(
+        s.get("spreadsheet_id")
+        for s in result.get("spreadsheets") or ()
+        if isinstance(s, dict) and isinstance(s.get("spreadsheet_id"), str)
+    )
     found.update(item for item in (result.get("unfollowed_import_ids") or ()) if isinstance(item, str))
-    found.update(item.get("spreadsheet_id") for item in (result.get("failed_imports") or ())
-                 if isinstance(item, dict) and isinstance(item.get("spreadsheet_id"), str))
-    replacements = {value: label(value) if label else redact.numbered_book_pseudonym(i)
-                    for i, value in enumerate(sorted(found), 1)}
-    pattern = (re.compile("|".join(re.escape(value) for value in sorted(replacements, key=len, reverse=True)))
-               if replacements else None)
+    found.update(
+        item.get("spreadsheet_id")
+        for item in (result.get("failed_imports") or ())
+        if isinstance(item, dict) and isinstance(item.get("spreadsheet_id"), str)
+    )
+    replacements = {
+        value: label(value) if label else redact.numbered_book_pseudonym(i) for i, value in enumerate(sorted(found), 1)
+    }
+    pattern = (
+        re.compile("|".join(re.escape(value) for value in sorted(replacements, key=len, reverse=True)))
+        if replacements
+        else None
+    )
 
     def replace(value):
         if isinstance(value, str):
@@ -525,14 +608,20 @@ def parse_reviewed_cells_document(data, spreadsheet_id) -> dict:
     if not isinstance(document, dict):
         raise ValueError("reviewed-cells document has an invalid shape or spreadsheet ID")
     keys = set(document)
-    if (document.get("format_version") == 2
-          and {"format_version", "spreadsheet_id", "cells"} <= keys
-          <= {"format_version", "spreadsheet_id", "cells", "observed_period", "pseudonymized"}):
+    if document.get("format_version") == 2 and {"format_version", "spreadsheet_id", "cells"} <= keys <= {
+        "format_version",
+        "spreadsheet_id",
+        "cells",
+        "observed_period",
+        "pseudonymized",
+    }:
         observed_period = document.get("observed_period")
         if observed_period is not None:
-            if (not isinstance(observed_period, dict)
-                    or set(observed_period) != {"start_utc", "end_utc"}
-                    or not all(isinstance(observed_period[k], str) and observed_period[k] for k in ("start_utc", "end_utc"))):
+            if (
+                not isinstance(observed_period, dict)
+                or set(observed_period) != {"start_utc", "end_utc"}
+                or not all(isinstance(observed_period[k], str) and observed_period[k] for k in ("start_utc", "end_utc"))
+            ):
                 raise ValueError("reviewed-cells document has an invalid observed_period")
             try:
                 datetime.fromisoformat(observed_period["start_utc"])
@@ -545,10 +634,12 @@ def parse_reviewed_cells_document(data, spreadsheet_id) -> dict:
     else:
         raise ValueError("reviewed-cells document has an invalid shape or spreadsheet ID")
 
-    if (document["spreadsheet_id"] != spreadsheet_id
-            or not isinstance(document["spreadsheet_id"], str)
-            or not ID.fullmatch(document["spreadsheet_id"])
-            or not isinstance(document["cells"], list)):
+    if (
+        document["spreadsheet_id"] != spreadsheet_id
+        or not isinstance(document["spreadsheet_id"], str)
+        or not ID.fullmatch(document["spreadsheet_id"])
+        or not isinstance(document["cells"], list)
+    ):
         raise ValueError("reviewed-cells document has an invalid shape or spreadsheet ID")
 
     records = []
@@ -580,10 +671,13 @@ def parse_reviewed_cells_document(data, spreadsheet_id) -> dict:
             seen_ids.add((gid, address))
 
         source, value_type, value = item["source"], item["value_type"], item["value"]
-        if (not isinstance(source, str) or source not in {"formula", "input", "calculated", "blank"}
-                or not isinstance(value_type, str)
-                or value_type not in {"string", "number", "boolean", "blank"}
-                or not isinstance(item["display_value"], str)):
+        if (
+            not isinstance(source, str)
+            or source not in {"formula", "input", "calculated", "blank"}
+            or not isinstance(value_type, str)
+            or value_type not in {"string", "number", "boolean", "blank"}
+            or not isinstance(item["display_value"], str)
+        ):
             raise ValueError("reviewed-cells record has an invalid source or value type")
         if value_type == "blank":
             valid_value = source == "blank" and value is None and item["display_value"] == ""
@@ -593,7 +687,8 @@ def parse_reviewed_cells_document(data, spreadsheet_id) -> dict:
             valid_value = isinstance(value, str)
         elif value_type == "number":
             valid_value = (
-                isinstance(value, (int, float)) and not isinstance(value, bool)
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
                 and (not isinstance(value, float) or math.isfinite(value))
             )
         else:
@@ -601,11 +696,13 @@ def parse_reviewed_cells_document(data, spreadsheet_id) -> dict:
         if not valid_value:
             raise ValueError("reviewed-cells value does not match its declared type")
         if "masked" in item or "mask_group" in item or "original_value_type" in item:
-            if (item.get("masked") is not True
-                    or not isinstance(item.get("mask_group"), str)
-                    or not 1 <= len(item["mask_group"].strip()) <= 40
-                    or item.get("original_value_type") not in {"string", "number"}
-                    or value_type != "string"):
+            if (
+                item.get("masked") is not True
+                or not isinstance(item.get("mask_group"), str)
+                or not 1 <= len(item["mask_group"].strip()) <= 40
+                or item.get("original_value_type") not in {"string", "number"}
+                or value_type != "string"
+            ):
                 raise ValueError("reviewed-cells record has an invalid masking provenance")
         records.append(item)
     return {
@@ -635,15 +732,31 @@ def build_parser(prog=None, *, delegated=False):
     if delegated:
         parser.set_defaults(output=None, header=[], follow_id=[], include_setting_values=False)
     else:
-        parser.add_argument("-o", "--output", metavar="PATH", help="新しいファイルに保存します（上書き不可）．省略時は標準出力（--project 指定時は data/ に自動保存）")
+        parser.add_argument(
+            "-o",
+            "--output",
+            metavar="PATH",
+            help="新しいファイルに保存します（上書き不可）．省略時は標準出力（--project 指定時は data/ に自動保存）",
+        )
         parser.add_argument("--header", action="append", default=[], help="人が指定した見出し範囲（最初の文書のみ）")
         parser.add_argument("--follow-id", action="append", default=[], help="人が追加取得を許可する参照先ID（複数可）")
-        parser.add_argument("--include-setting-values", action="store_true", help="入力規則のヘルプテキストも出力します．条件値は指定がなくても出力します")
-    parser.add_argument("--chunk-rows", type=positive_rows, help="一度に取得する行数．省略時はシート単位で取得し，必要に応じて分割")
+        parser.add_argument(
+            "--include-setting-values",
+            action="store_true",
+            help="入力規則のヘルプテキストも出力します．条件値は指定がなくても出力します",
+        )
+    parser.add_argument(
+        "--chunk-rows", type=positive_rows, help="一度に取得する行数．省略時はシート単位で取得し，必要に応じて分割"
+    )
     parser.add_argument("--mask-ids", action="store_true", help="出力のスプレッドシートIDを置き換える")
     parser.add_argument("--reviewed-cells", help="人が承認したファイルの全セルを追加（値の再取得なし）")
-    parser.add_argument("--format-range", action="append", default=[], metavar="RANGE",
-                        help="直接書式を取得する範囲を絞る（複数可，例: '明細'!A1:D50 または sheet_id:0!A1:D50）")
+    parser.add_argument(
+        "--format-range",
+        action="append",
+        default=[],
+        metavar="RANGE",
+        help="直接書式を取得する範囲を絞る（複数可，例: '明細'!A1:D50 または sheet_id:0!A1:D50）",
+    )
     parser.add_argument("--no-formats", action="store_true", help="直接書式（cell_formats）を取得しない")
     return parser
 
@@ -657,7 +770,9 @@ def main(argv=None, prog=None):
         parser.error("スプレッドシートのIDはURLの /d/ と /edit の間の文字列です")
     if args.project:
         try:
-            args.output = projects.json_path(args.project, "data", args.output or f"structure-{projects.timestamp()}.json")
+            args.output = projects.json_path(
+                args.project, "data", args.output or f"structure-{projects.timestamp()}.json"
+            )
             if args.reviewed_cells:
                 args.reviewed_cells = projects.json_path(args.project, "reviewed", args.reviewed_cells)
         except (OSError, ValueError) as exc:
@@ -665,11 +780,15 @@ def main(argv=None, prog=None):
     output_path = Path(args.output) if args.output else None
     if output_path is not None:
         if output_path.exists():
-            parser.error(f"同名のファイルがあります．別のファイル名を指定してください．\noutput file already exists: {output_path}")
+            parser.error(
+                f"同名のファイルがあります．別のファイル名を指定してください．\noutput file already exists: {output_path}"
+            )
         try:  # before any API call, so a bad path does not waste a whole extraction
             output_path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            parser.error(f"保存先のフォルダを作成できません．パスと書き込み権限を確認してください．\ncannot create the output folder ({type(exc).__name__}): {output_path.parent}")
+            parser.error(
+                f"保存先のフォルダを作成できません．パスと書き込み権限を確認してください．\ncannot create the output folder ({type(exc).__name__}): {output_path.parent}"
+            )
     if args.no_formats and args.format_range:
         parser.error("--no-formats と --format-range は同時に指定できません")
     try:
@@ -678,22 +797,38 @@ def main(argv=None, prog=None):
     except ValueError as exc:
         parser.error(f"--format-range: {exc}")
     try:
-        reviewed_doc = load_reviewed_cells_document(Path(args.reviewed_cells), args.spreadsheet_id) if args.reviewed_cells else None
+        reviewed_doc = (
+            load_reviewed_cells_document(Path(args.reviewed_cells), args.spreadsheet_id)
+            if args.reviewed_cells
+            else None
+        )
     except ValueError as exc:  # the messages are fixed text: no file content or cell value
         parser.error(f"--reviewed-cells: {exc}")
     reviewed_cells = reviewed_doc["cells"] if reviewed_doc else None
-    reviewed_meta = ({k: reviewed_doc[k] for k in ("format_version", "historical", "observed_period", "pseudonymized")
-                      if reviewed_doc.get(k) is not None} if reviewed_doc else None)
+    reviewed_meta = (
+        {
+            k: reviewed_doc[k]
+            for k in ("format_version", "historical", "observed_period", "pseudonymized")
+            if reviewed_doc.get(k) is not None
+        }
+        if reviewed_doc
+        else None
+    )
     text, failed = extract(google.reader(), args, reviewed_cells, reviewed_meta=reviewed_meta)
     if failed:  # the exit code stays 0: the root was read and is saved
-        print(f"警告: 参照先 {failed} 件を取得できませんでした．出力は不完全です．failed_imports を確認してください．", file=sys.stderr)
+        print(
+            f"警告: 参照先 {failed} 件を取得できませんでした．出力は不完全です．failed_imports を確認してください．",
+            file=sys.stderr,
+        )
     if output_path is None:
         sys.stdout.write(text)
         return
     try:
         save(output_path, text)
     except FileExistsError:
-        parser.error(f"同名のファイルがあります．別のファイル名を指定してください．\noutput file already exists: {output_path}")
+        parser.error(
+            f"同名のファイルがあります．別のファイル名を指定してください．\noutput file already exists: {output_path}"
+        )
     print(f"保存しました　{output_path}", file=sys.stderr)
     warn_if_not_git_ignored(output_path)
 
@@ -711,7 +846,11 @@ def extract(client, args, reviewed_cells=None, titles=None, *, reviewed_meta=Non
     pending = deque([args.spreadsheet_id])
     allowed = set(args.follow_id)
     visited = set()
-    result = {"extracted_at_utc": datetime.now(timezone.utc).isoformat(), "spreadsheets": [], "unfollowed_import_ids": []}
+    result = {
+        "extracted_at_utc": datetime.now(timezone.utc).isoformat(),
+        "spreadsheets": [],
+        "unfollowed_import_ids": [],
+    }
     dialects = []
     headers = list(args.header)
     progress, finished = Progress(), False
@@ -727,7 +866,9 @@ def extract(client, args, reviewed_cells=None, titles=None, *, reviewed_meta=Non
             except Exception:
                 if spreadsheet_id == args.spreadsheet_id:
                     raise
-                result.setdefault("failed_imports", []).append({"spreadsheet_id": spreadsheet_id, "error": "unavailable"})
+                result.setdefault("failed_imports", []).append(
+                    {"spreadsheet_id": spreadsheet_id, "error": "unavailable"}
+                )
                 continue
             dialects.append(data.pop("_decimal_comma", False))
             if titles is not None:
@@ -749,11 +890,17 @@ def extract(client, args, reviewed_cells=None, titles=None, *, reviewed_meta=Non
         # Use the metadata already validated by inspect_one. Do not compact
         # formulas and values solely to feed the private name index.
         for book in result["spreadsheets"]:
-            pseudonyms.remember(book["spreadsheet_id"], {
-                "sheets": [{"name": p["title"], "sheet_id": p["sheetId"]}
-                           for sheet in book["sheets"] if (p := sheet.get("properties"))],
-                "named_ranges": book["named_ranges"],
-            })
+            pseudonyms.remember(
+                book["spreadsheet_id"],
+                {
+                    "sheets": [
+                        {"name": p["title"], "sheet_id": p["sheetId"]}
+                        for sheet in book["sheets"]
+                        if (p := sheet.get("properties"))
+                    ],
+                    "named_ranges": book["named_ranges"],
+                },
+            )
     document = compact.to_v2(mask_ids(result) if disclosure != "limited" and args.mask_ids else result)
     if disclosure == "limited":
         document = redact.limited(document, dialects, pseudonyms)
@@ -765,12 +912,16 @@ def extract(client, args, reviewed_cells=None, titles=None, *, reviewed_meta=Non
 def warn_if_not_git_ignored(path: Path) -> None:
     """The output holds sheet names and formulas: say so when `git add` would pick it up."""
     try:
-        ignored = subprocess.run(["git", "check-ignore", "-q", "--", path.name], cwd=path.parent,
-                                 capture_output=True, timeout=5).returncode
-    except (OSError, subprocess.SubprocessError):
+        ignored = subprocess.run(
+            ["git", "check-ignore", "-q", "--", path.name], cwd=path.parent, capture_output=True, timeout=5
+        ).returncode
+    except OSError, subprocess.SubprocessError:
         return
     if ignored == 1:  # 0: ignored, 128: not in a Git repository
-        print(f"警告: {path} はGitの除外対象ではありません．シート名と数式を含むため，コミットしないでください．", file=sys.stderr)
+        print(
+            f"警告: {path} はGitの除外対象ではありません．シート名と数式を含むため，コミットしないでください．",
+            file=sys.stderr,
+        )
 
 
 def describe_error(exc: Exception) -> str:
@@ -795,7 +946,9 @@ def describe_error(exc: Exception) -> str:
 
 def failure_summary(exc: Exception) -> str:
     status = grid_error_status(exc)
-    http_status = f" (HTTP {status})" if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599 else ""
+    http_status = (
+        f" (HTTP {status})" if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599 else ""
+    )
     return f"Extraction failed{http_status}"
 
 

@@ -2,10 +2,10 @@
 
 import ctypes
 import os
-from ctypes import wintypes
-from pathlib import Path
 import struct
 import zlib
+from ctypes import wintypes
+from pathlib import Path
 
 
 class _Rect(ctypes.Structure):
@@ -13,11 +13,19 @@ class _Rect(ctypes.Structure):
 
 
 class _BitmapInfoHeader(ctypes.Structure):
-    _fields_ = [("size", wintypes.DWORD), ("width", wintypes.LONG), ("height", wintypes.LONG),
-                ("planes", wintypes.WORD), ("bit_count", wintypes.WORD), ("compression", wintypes.DWORD),
-                ("size_image", wintypes.DWORD), ("x_pixels_per_meter", wintypes.LONG),
-                ("y_pixels_per_meter", wintypes.LONG), ("colors_used", wintypes.DWORD),
-                ("colors_important", wintypes.DWORD)]
+    _fields_ = [
+        ("size", wintypes.DWORD),
+        ("width", wintypes.LONG),
+        ("height", wintypes.LONG),
+        ("planes", wintypes.WORD),
+        ("bit_count", wintypes.WORD),
+        ("compression", wintypes.DWORD),
+        ("size_image", wintypes.DWORD),
+        ("x_pixels_per_meter", wintypes.LONG),
+        ("y_pixels_per_meter", wintypes.LONG),
+        ("colors_used", wintypes.DWORD),
+        ("colors_important", wintypes.DWORD),
+    ]
 
 
 class _BitmapInfo(ctypes.Structure):
@@ -26,7 +34,7 @@ class _BitmapInfo(ctypes.Structure):
 
 def _chunk(kind, data):
     body = kind + data
-    return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xffffffff)
+    return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
 
 
 def capture_tk_window(root, filename):
@@ -56,8 +64,15 @@ def capture_tk_window(root, filename):
     gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
     gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
     gdi32.SelectObject.restype = wintypes.HGDIOBJ
-    gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
-                                ctypes.c_void_p, ctypes.POINTER(_BitmapInfo), wintypes.UINT]
+    gdi32.GetDIBits.argtypes = [
+        wintypes.HDC,
+        wintypes.HBITMAP,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.c_void_p,
+        ctypes.POINTER(_BitmapInfo),
+        wintypes.UINT,
+    ]
     gdi32.GetDIBits.restype = ctypes.c_int
     gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
     gdi32.DeleteObject.restype = wintypes.BOOL
@@ -85,8 +100,9 @@ def capture_tk_window(root, filename):
             raise ctypes.WinError(ctypes.get_last_error())
         gdi32.SelectObject(memory_dc, previous)
         info = _BitmapInfo()
-        info.header = _BitmapInfoHeader(ctypes.sizeof(_BitmapInfoHeader), width, height, 1, 32, 0,
-                                        width * height * 4, 0, 0, 0, 0)
+        info.header = _BitmapInfoHeader(
+            ctypes.sizeof(_BitmapInfoHeader), width, height, 1, 32, 0, width * height * 4, 0, 0, 0, 0
+        )
         pixels = (ctypes.c_ubyte * (width * height * 4))()
         if not gdi32.GetDIBits(memory_dc, bitmap, 0, height, pixels, ctypes.byref(info), 0):
             raise ctypes.WinError(ctypes.get_last_error())
@@ -100,15 +116,17 @@ def capture_tk_window(root, filename):
     for y in range(height - 1, -1, -1):
         start = y * width * 4
         row = bytearray(width * 4)
-        row[0::4] = source[start + 2:start + width * 4:4]
-        row[1::4] = source[start + 1:start + width * 4:4]
-        row[2::4] = source[start:start + width * 4:4]
-        row[3::4] = source[start + 3:start + width * 4:4]
+        row[0::4] = source[start + 2 : start + width * 4 : 4]
+        row[1::4] = source[start + 1 : start + width * 4 : 4]
+        row[2::4] = source[start : start + width * 4 : 4]
+        row[3::4] = source[start + 3 : start + width * 4 : 4]
         rows.append(b"\0" + row)
-    png = (b"\x89PNG\r\n\x1a\n"
-           + _chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
-           + _chunk(b"IDAT", zlib.compress(b"".join(rows), 6))
-           + _chunk(b"IEND", b""))
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+        + _chunk(b"IDAT", zlib.compress(b"".join(rows), 6))
+        + _chunk(b"IEND", b"")
+    )
 
     repo = Path(__file__).resolve().parents[1]
     folder = repo / "docs" / "_build" / "screenshots"

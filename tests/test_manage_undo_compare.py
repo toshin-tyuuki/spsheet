@@ -5,6 +5,7 @@ rebuild it from the prior trial's saved undo record instead of asking for
 a proposal file that was never written. Expired, missing or mismatching
 records must stay unconfirmed, with a reason that carries no values.
 """
+
 import json
 import tempfile
 import time
@@ -24,12 +25,15 @@ NEW = "新-秘密の値"
 
 
 def undo_payload_text():
-    source = ChangePlan(BOOK, "合成目的", {"明細": 0}, [
-        {"op": "write", "sheet": "明細", "range": "B2", "values": [[NEW]]}])
+    source = ChangePlan(
+        BOOK, "合成目的", {"明細": 0}, [{"op": "write", "sheet": "明細", "range": "B2", "values": [[NEW]]}]
+    )
     built = undo.build_undo_payload(
         source,
-        Reviewed("合成データ", {}, {(0, 1, 1): {"userEnteredValue": {"stringValue": OLD}}},
-                 None, ticket=Mock(backups=())))
+        Reviewed(
+            "合成データ", {}, {(0, 1, 1): {"userEnteredValue": {"stringValue": OLD}}}, None, ticket=Mock(backups=())
+        ),
+    )
     assert built.payload is not None, built.reason
     return built.payload
 
@@ -48,22 +52,36 @@ def make_unknown_undo(store, *, captured=None, drop_snapshot=False):
     undo_id = store.attempt_for(digest)
     assert store.record_undo_link(prior_id, undo_id)
     assert store.transition_attempt(undo_id, "PREPARED", "REVIEW")
-    store.start_send(digest, undo_plan, attempt_id=undo_id, pre_send_values=json.dumps(
-        {"v": 1, "cells": [[0, 1, 1, {"stringValue": NEW}]]}))
+    store.start_send(
+        digest,
+        undo_plan,
+        attempt_id=undo_id,
+        pre_send_values=json.dumps({"v": 1, "cells": [[0, 1, 1, {"stringValue": NEW}]]}),
+    )
     assert store.close_attempt(digest, undo_id, "結果未確認", "UNKNOWN")
     return prior_id, undo_id
 
 
 def metadata():
-    return {"spreadsheetId": BOOK,
-            "sheets": [{"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"}}]}
+    return {"spreadsheetId": BOOK, "sheets": [{"properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"}}]}
 
 
 def cell_response(value):
-    return {"spreadsheetId": BOOK, "sheets": [{"properties": {
-        "sheetId": 0, "title": "明細", "sheetType": "GRID"}, "data": [{
-            "startRow": 1, "startColumn": 1, "rowData": [{"values": [
-                {"userEnteredValue": {"stringValue": value}}]}]}]}]}
+    return {
+        "spreadsheetId": BOOK,
+        "sheets": [
+            {
+                "properties": {"sheetId": 0, "title": "明細", "sheetType": "GRID"},
+                "data": [
+                    {
+                        "startRow": 1,
+                        "startColumn": 1,
+                        "rowData": [{"values": [{"userEnteredValue": {"stringValue": value}}]}],
+                    }
+                ],
+            }
+        ],
+    }
 
 
 class UnknownUndoCompareTest(unittest.TestCase):
@@ -84,10 +102,10 @@ class UnknownUndoCompareTest(unittest.TestCase):
         self.assertEqual(set(plan.tabs.values()), {0})
         self.assertEqual(plan.changes[0]["values"], [[OLD]])
         self.assertEqual(engine.fingerprint(plan), store.attempt(undo_id)[2])
-        with patch("spsheet_write.changes.observe",
-                   side_effect=[metadata(), cell_response(OLD)]) as observe:
+        with patch("spsheet_write.changes.observe", side_effect=[metadata(), cell_response(OLD)]) as observe:
             result = dashboard_data.compare_prepared_write(
-                plan, selected, object(), pre_values=store.pre_send_values(undo_id))
+                plan, selected, object(), pre_values=store.pre_send_values(undo_id)
+            )
         self.assertEqual(result, [(1, "B2", dashboard_data.PRE_APPLIED_LABEL)])
         self.assertIs(dashboard_data.resolution_verdict(result), True)
         self.assertEqual(observe.call_args_list[1].kwargs["ranges"], ["'明細'!B2"])
@@ -99,10 +117,10 @@ class UnknownUndoCompareTest(unittest.TestCase):
         prior_id, undo_id = make_unknown_undo(store)
         self.assertIsNotNone(store.undo_snapshot(prior_id))
         plan, selected = dashboard_data.prepare_unresolved_undo(store, undo_id)
-        with patch("spsheet_write.changes.observe",
-                   side_effect=[metadata(), cell_response(OLD)]):
+        with patch("spsheet_write.changes.observe", side_effect=[metadata(), cell_response(OLD)]):
             result = dashboard_data.compare_prepared_write(
-                plan, selected, object(), pre_values=store.pre_send_values(undo_id))
+                plan, selected, object(), pre_values=store.pre_send_values(undo_id)
+            )
         self.assertIs(dashboard_data.resolution_verdict(result), True)
         self.assertTrue(dashboard_data.record_resolution(store, undo_id, "UNKNOWN", applied=True))
         self.assertEqual(store.attempt(undo_id)[6], "APPLIED")
@@ -116,8 +134,7 @@ class UnknownUndoCompareTest(unittest.TestCase):
         store = self.fresh_store()
         _prior_id, undo_id = make_unknown_undo(store)
         row = store.attempt(undo_id)
-        states = dashboard_data.history_action_states(
-            undo_id, row, has_refs=True, comparing=False, undo=True)
+        states = dashboard_data.history_action_states(undo_id, row, has_refs=True, comparing=False, undo=True)
         self.assertTrue(states["compare_result"])
         self.assertFalse(states["review_again"])
         self.assertFalse(dashboard_data.retry_offered(row[5], "DECLINED", undo=True))
@@ -138,8 +155,7 @@ class UnknownUndoCompareTest(unittest.TestCase):
         def expired(store, _undo_id):
             pass  # Snapshot was captured before the retention window in setup.
 
-        cases.append(("expired", {"captured": int(time.time()) - access.UNDO_RETENTION_SECONDS - 1},
-                      expired))
+        cases.append(("expired", {"captured": int(time.time()) - access.UNDO_RETENTION_SECONDS - 1}, expired))
 
         def missing(_store, _undo_id):
             pass
@@ -149,8 +165,8 @@ class UnknownUndoCompareTest(unittest.TestCase):
         def tampered(store, undo_id):
             with store.db:
                 store.db.execute(
-                    "UPDATE reservation_owners SET proposal_ref=? WHERE owner_attempt=?",
-                    ("0" * 64, undo_id))
+                    "UPDATE reservation_owners SET proposal_ref=? WHERE owner_attempt=?", ("0" * 64, undo_id)
+                )
 
         cases.append(("fingerprint-mismatch", {}, tampered))
         for name, kwargs, mutate in cases:
@@ -166,8 +182,7 @@ class UnknownUndoCompareTest(unittest.TestCase):
 
     def test_non_undo_attempt_is_refused(self):
         store = self.fresh_store()
-        normal_id = store.create_attempt(
-            BOOK, "sheets_write", proposal_ref="a" * 64, state="UNKNOWN", selected_count=1)
+        normal_id = store.create_attempt(BOOK, "sheets_write", proposal_ref="a" * 64, state="UNKNOWN", selected_count=1)
         with self.assertRaises(ValueError) as caught:
             dashboard_data.prepare_unresolved_undo(store, normal_id)
         self.assertNotIn(OLD, str(caught.exception))

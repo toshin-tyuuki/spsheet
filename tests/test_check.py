@@ -49,8 +49,13 @@ class CheckTest(unittest.TestCase):
         failed["failed_imports"] = [{"spreadsheet_id": "x", "error": "APIError"}]
         unknown = copy.deepcopy(self.document)
         unknown["spreadsheets"][0]["sheets"][0]["cell_values"] = [["山田"]]
-        cases = [("見出し", with_headers), ("承認済みセル", with_cells), ("複数の文書", followed),
-                 ("複数の文書", failed), ("知らない項目", unknown)]
+        cases = [
+            ("見出し", with_headers),
+            ("承認済みセル", with_cells),
+            ("複数の文書", followed),
+            ("複数の文書", failed),
+            ("知らない項目", unknown),
+        ]
         for reason, document in cases:
             with self.subTest(reason=reason):
                 code, out, err = run_check(document)
@@ -81,9 +86,17 @@ class CheckTest(unittest.TestCase):
             "spreadsheet is not an object": edited(lambda d: d.__setitem__("spreadsheets", ["山田"])),
             "sheets is not a list": edited(lambda d: d["spreadsheets"][0].__setitem__("sheets", "山田")),
             "sheet is not an object": edited(lambda d: d["spreadsheets"][0]["sheets"].append("山田")),
-            "named range has an extra key": edited(lambda d: d["spreadsheets"][0].__setitem__("named_ranges", [{"name": "n", "range": {}, "extra": "山田"}])),
-            "named range is not an object": edited(lambda d: d["spreadsheets"][0].__setitem__("named_ranges", ["山田"])),
-            "item section is a string": edited(lambda d: d["spreadsheets"][0]["sheets"][0].__setitem__("formulas", "山田")),
+            "named range has an extra key": edited(
+                lambda d: d["spreadsheets"][0].__setitem__(
+                    "named_ranges", [{"name": "n", "range": {}, "extra": "山田"}]
+                )
+            ),
+            "named range is not an object": edited(
+                lambda d: d["spreadsheets"][0].__setitem__("named_ranges", ["山田"])
+            ),
+            "item section is a string": edited(
+                lambda d: d["spreadsheets"][0]["sheets"][0].__setitem__("formulas", "山田")
+            ),
         }
         for name, document in cases.items():
             with self.subTest(name=name):
@@ -101,7 +114,11 @@ class CheckTest(unittest.TestCase):
             self.assertNotIn(secret, out + err)
 
     def test_unreadable_or_foreign_files_give_exit_code_2_and_no_content(self):
-        for raw in (b'{"spreadsheets": [ "\xe5\xb1\xb1\xe7\x94\xb0\xe3\x81\xae\xe7\xa7\x98\xe5\xaf\x86', b"[1, 2]", b'{"spreadsheets": "x"}'):
+        for raw in (
+            b'{"spreadsheets": [ "\xe5\xb1\xb1\xe7\x94\xb0\xe3\x81\xae\xe7\xa7\x98\xe5\xaf\x86',
+            b"[1, 2]",
+            b'{"spreadsheets": "x"}',
+        ):
             with self.subTest(raw=raw[:12]):
                 code, out, err = run_check(raw=raw)
                 self.assertEqual((code, out), (2, ""))

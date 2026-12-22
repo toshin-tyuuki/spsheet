@@ -1,10 +1,11 @@
 """棚卸し結果の閲覧コマンドの合成試験．Googleへは接続しない．"""
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
-from io import StringIO
-from pathlib import Path
+
 import json
 import tempfile
 import unittest
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
 import as_person  # noqa: F401
@@ -23,27 +24,34 @@ def result_data(**overrides):
         "generated_at": "2026-12-19T01:02:03Z",
         "source": {"contentFetched": False, "incompleteSearch": False},
         "spreadsheets": [
-            {"id": "sheet-a", "name": "Alpha sheet", "driveId": "drive-1",
-             "modifiedTime": "2026-01-01T00:00:00Z"},
-            {"id": "sheet-b", "name": "Beta sheet", "driveId": "drive-1",
-             "modifiedTime": "2026-06-01T00:00:00Z"},
-            {"id": "sheet-c", "name": "Gamma sheet",
-             "modifiedTime": "2026-12-01T00:00:00Z"},
+            {"id": "sheet-a", "name": "Alpha sheet", "driveId": "drive-1", "modifiedTime": "2026-01-01T00:00:00Z"},
+            {"id": "sheet-b", "name": "Beta sheet", "driveId": "drive-1", "modifiedTime": "2026-06-01T00:00:00Z"},
+            {"id": "sheet-c", "name": "Gamma sheet", "modifiedTime": "2026-12-01T00:00:00Z"},
         ],
         "scriptFiles": [
-            {"id": "script-standalone", "name": "Standalone job",
-             "modifiedTime": "2025-01-01T00:00:00Z"},
+            {"id": "script-standalone", "name": "Standalone job", "modifiedTime": "2025-01-01T00:00:00Z"},
         ],
         "scriptProjects": [
-            {"scriptId": "script-bound", "title": "Bound job", "parentId": "sheet-a",
-             "parentKind": "bound", "status": "ok",
-             "executions": {"metrics": {"error": {"endpoint": "projects.getMetrics",
-                                                   "httpStatus": 403}},
-                            "processes": {"sampled": 0}}},
-            {"scriptId": "script-missing", "title": None, "parentId": None,
-             "parentKind": "unknown", "status": "failed",
-             "error": {"endpoint": "projects.get", "httpStatus": 404},
-             "executions": {"metrics": None, "processes": None}},
+            {
+                "scriptId": "script-bound",
+                "title": "Bound job",
+                "parentId": "sheet-a",
+                "parentKind": "bound",
+                "status": "ok",
+                "executions": {
+                    "metrics": {"error": {"endpoint": "projects.getMetrics", "httpStatus": 403}},
+                    "processes": {"sampled": 0},
+                },
+            },
+            {
+                "scriptId": "script-missing",
+                "title": None,
+                "parentId": None,
+                "parentKind": "unknown",
+                "status": "failed",
+                "error": {"endpoint": "projects.get", "httpStatus": 404},
+                "executions": {"metrics": None, "processes": None},
+            },
         ],
         "summary": {},
     }
@@ -54,26 +62,71 @@ def result_data(**overrides):
 def linked_data(**overrides):
     data = result_data(
         forms=[
-            {"id": "form-responses", "name": "Responses form", "driveId": "drive-1",
-             "modifiedTime": "2026-03-01T00:00:00Z"},
-            {"id": "form-orphan", "name": "Orphan form",
-             "modifiedTime": "2026-04-01T00:00:00Z"},
+            {
+                "id": "form-responses",
+                "name": "Responses form",
+                "driveId": "drive-1",
+                "modifiedTime": "2026-03-01T00:00:00Z",
+            },
+            {"id": "form-orphan", "name": "Orphan form", "modifiedTime": "2026-04-01T00:00:00Z"},
         ],
         relations=[
-            {"fromKind": "script", "fromId": "script-bound", "relation": "boundTo",
-             "toKind": "spreadsheet", "toId": "sheet-a", "resolved": True},
-            {"fromKind": "form", "fromId": "form-responses", "relation": "responsesTo",
-             "toKind": "spreadsheet", "toId": "sheet-b", "resolved": True},
-            {"fromKind": "spreadsheet", "fromId": "sheet-b", "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": "sheet-c", "resolved": True},
-            {"fromKind": "spreadsheet", "fromId": "sheet-c", "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": "sheet-a", "resolved": True},
-            {"fromKind": "spreadsheet", "fromId": "sheet-a", "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": "sheet-c", "resolved": True},
-            {"fromKind": "spreadsheet", "fromId": "sheet-b", "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": None, "resolved": False},
-            {"fromKind": "form", "fromId": "form-orphan", "relation": "responsesTo",
-             "toKind": "spreadsheet", "toId": "sheet-missing", "resolved": False},
+            {
+                "fromKind": "script",
+                "fromId": "script-bound",
+                "relation": "boundTo",
+                "toKind": "spreadsheet",
+                "toId": "sheet-a",
+                "resolved": True,
+            },
+            {
+                "fromKind": "form",
+                "fromId": "form-responses",
+                "relation": "responsesTo",
+                "toKind": "spreadsheet",
+                "toId": "sheet-b",
+                "resolved": True,
+            },
+            {
+                "fromKind": "spreadsheet",
+                "fromId": "sheet-b",
+                "relation": "IMPORTRANGE",
+                "toKind": "spreadsheet",
+                "toId": "sheet-c",
+                "resolved": True,
+            },
+            {
+                "fromKind": "spreadsheet",
+                "fromId": "sheet-c",
+                "relation": "IMPORTRANGE",
+                "toKind": "spreadsheet",
+                "toId": "sheet-a",
+                "resolved": True,
+            },
+            {
+                "fromKind": "spreadsheet",
+                "fromId": "sheet-a",
+                "relation": "IMPORTRANGE",
+                "toKind": "spreadsheet",
+                "toId": "sheet-c",
+                "resolved": True,
+            },
+            {
+                "fromKind": "spreadsheet",
+                "fromId": "sheet-b",
+                "relation": "IMPORTRANGE",
+                "toKind": "spreadsheet",
+                "toId": None,
+                "resolved": False,
+            },
+            {
+                "fromKind": "form",
+                "fromId": "form-orphan",
+                "relation": "responsesTo",
+                "toKind": "spreadsheet",
+                "toId": "sheet-missing",
+                "resolved": False,
+            },
         ],
         relationChecks=[
             {"kind": "spreadsheet", "id": "sheet-a", "status": "ok"},
@@ -82,9 +135,10 @@ def linked_data(**overrides):
             {"kind": "script", "id": "script-bound", "status": "ok"},
         ],
         scriptCandidates={
-            "candidates": [{"name": "Candidate job", "count": 3},
-                           {"name": "Other job", "count": 1}],
-            "truncated": True, "status": "partial"},
+            "candidates": [{"name": "Candidate job", "count": 3}, {"name": "Other job", "count": 1}],
+            "truncated": True,
+            "status": "partial",
+        },
     )
     data.update(overrides)
     return data
@@ -94,18 +148,44 @@ def switched_data(**overrides):
     """フォーム→回答先←参照元←GASと向きが切り替わる合成経路．"""
     data = result_data(
         relations=[
-            {"fromKind": "form", "fromId": "form-switch", "relation": "responsesTo",
-             "toKind": "spreadsheet", "toId": "sheet-switch-a", "resolved": True},
-            {"fromKind": "spreadsheet", "fromId": "sheet-switch-b", "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": "sheet-switch-a", "resolved": True},
-            {"fromKind": "script", "fromId": "script-switch", "relation": "boundTo",
-             "toKind": "spreadsheet", "toId": "sheet-switch-b", "resolved": True},
-            {"fromKind": "script", "fromId": "script-other", "relation": "openById",
-             "toKind": "spreadsheet", "toId": None, "resolved": False},
+            {
+                "fromKind": "form",
+                "fromId": "form-switch",
+                "relation": "responsesTo",
+                "toKind": "spreadsheet",
+                "toId": "sheet-switch-a",
+                "resolved": True,
+            },
+            {
+                "fromKind": "spreadsheet",
+                "fromId": "sheet-switch-b",
+                "relation": "IMPORTRANGE",
+                "toKind": "spreadsheet",
+                "toId": "sheet-switch-a",
+                "resolved": True,
+            },
+            {
+                "fromKind": "script",
+                "fromId": "script-switch",
+                "relation": "boundTo",
+                "toKind": "spreadsheet",
+                "toId": "sheet-switch-b",
+                "resolved": True,
+            },
+            {
+                "fromKind": "script",
+                "fromId": "script-other",
+                "relation": "openById",
+                "toKind": "spreadsheet",
+                "toId": None,
+                "resolved": False,
+            },
         ],
         scriptCandidates={
             "candidates": [{"name": "Secret candidate job", "count": 2}],
-            "truncated": False, "status": "ok"},
+            "truncated": False,
+            "status": "ok",
+        },
     )
     data.update(overrides)
     return data
@@ -129,8 +209,9 @@ class InventoryResultsTest(unittest.TestCase):
                 code = inventory_results.main([])
             self.assertEqual(code, 0)
             shown = stdout.getvalue()
-            self.assertLess(shown.index("inventory-20261219T010203Z.json"),
-                            shown.index("inventory-20260101T000000Z.json"))
+            self.assertLess(
+                shown.index("inventory-20261219T010203Z.json"), shown.index("inventory-20260101T000000Z.json")
+            )
             self.assertNotIn("credentials.json", shown)
             self.assertNotIn("token.json", shown)
 
@@ -148,8 +229,7 @@ class InventoryResultsTest(unittest.TestCase):
         by_name = inventory_results.search_result(data, "ALPHA")
         self.assertEqual([entry["id"] for entry in by_name["spreadsheets"]], ["sheet-a"])
         by_project = inventory_results.search_result(data, "script-bound")
-        self.assertEqual([entry["scriptId"] for entry in by_project["scriptProjects"]],
-                         ["script-bound"])
+        self.assertEqual([entry["scriptId"] for entry in by_project["scriptProjects"]], ["script-bound"])
         self.assertEqual(inventory_results.search_result(data, "存在しない語")["spreadsheets"], [])
 
     def test_load_result_rejects_wrong_format_and_outside_paths(self):
@@ -229,8 +309,7 @@ class InventoryResultsTest(unittest.TestCase):
         touched = {entry["fromId"] for entry in by_target["relations"]}
         self.assertTrue({"sheet-a", "sheet-b", "sheet-c"} <= touched)
         by_candidate = inventory_results.search_result(data, "candidate")
-        self.assertEqual([entry["name"] for entry in by_candidate["scriptCandidates"]],
-                         ["Candidate job"])
+        self.assertEqual([entry["name"] for entry in by_candidate["scriptCandidates"]], ["Candidate job"])
         shown = inventory_results.format_search(data, "Candidate")
         self.assertIn("GAS候補 Candidate job（3件）", shown)
         self.assertNotIn("Other job", shown)
@@ -238,26 +317,30 @@ class InventoryResultsTest(unittest.TestCase):
     def test_trace_walks_multiple_hops_and_stops_at_cycle(self):
         result = inventory_results.trace_result(linked_data(), "sheet-a")
         self.assertTrue(result["found"])
-        upstream = [(hop["node"][1], hop["depth"], hop["repeated"], hop["cycle"])
-                    for hop in result["hops"] if hop["direction"] == "upstream"]
+        upstream = [
+            (hop["node"][1], hop["depth"], hop["repeated"], hop["cycle"])
+            for hop in result["hops"]
+            if hop["direction"] == "upstream"
+        ]
         self.assertIn(("script-bound", 1, False, False), upstream)
         self.assertIn(("sheet-b", 2, False, False), upstream)
         self.assertIn(("form-responses", 3, False, False), upstream)
         # sheet-a→sheet-c と sheet-c→sheet-a は向きが戻る別々の関係であり，
         # 後者だけが真の循環として1回だけ現れる．
         self.assertIn(("sheet-c", 1, True, True), upstream)
-        downstream = [(hop["node"][1], hop["depth"], hop["repeated"], hop["cycle"])
-                      for hop in result["hops"] if hop["direction"] == "downstream"]
+        downstream = [
+            (hop["node"][1], hop["depth"], hop["repeated"], hop["cycle"])
+            for hop in result["hops"]
+            if hop["direction"] == "downstream"
+        ]
         self.assertEqual(downstream, [("sheet-c", 1, False, False)])
         self.assertEqual(
-            [(hop["direction"], hop["node"][1]) for hop in result["hops"] if hop["cycle"]],
-            [("upstream", "sheet-c")])
+            [(hop["direction"], hop["node"][1]) for hop in result["hops"] if hop["cycle"]], [("upstream", "sheet-c")]
+        )
         # 同じ関係を下流と上流で二重に数えない．木の逆辺も循環扱いしない．
         self.assertEqual(len(result["hops"]), 5)
-        self.assertEqual(len({id(hop["edge"]) for hop in result["hops"]}),
-                         len(result["hops"]))
-        self.assertEqual([hop["depth"] for hop in result["hops"]],
-                         sorted(hop["depth"] for hop in result["hops"]))
+        self.assertEqual(len({id(hop["edge"]) for hop in result["hops"]}), len(result["hops"]))
+        self.assertEqual([hop["depth"] for hop in result["hops"]], sorted(hop["depth"] for hop in result["hops"]))
         self.assertEqual(len(result["unresolved"]), 1)
         shown = inventory_results.format_trace(linked_data(), "sheet-a")
         self.assertIn("上流（このIDを指す辺の元）:", shown)
@@ -274,12 +357,10 @@ class InventoryResultsTest(unittest.TestCase):
         self.assertTrue(all(hop["depth"] <= 1 for hop in limited["hops"]))
         self.assertTrue(limited["truncated"])
         self.assertEqual(inventory_results.trace_result(data, "sheet-a", max_depth=0)["hops"], [])
-        self.assertIn("段数0のため辿りませんでした",
-                      inventory_results.format_trace(data, "sheet-a", max_depth=0))
+        self.assertIn("段数0のため辿りませんでした", inventory_results.format_trace(data, "sheet-a", max_depth=0))
         unknown = inventory_results.trace_result(data, "no-such-id")
         self.assertFalse(unknown["found"])
-        self.assertIn("見つかりませんでした",
-                      inventory_results.format_trace(data, "no-such-id"))
+        self.assertIn("見つかりませんでした", inventory_results.format_trace(data, "no-such-id"))
         with self.assertRaises(ValueError):
             inventory_results.trace_result(data, "sheet-a", max_depth=-1)
 
@@ -290,9 +371,18 @@ class InventoryResultsTest(unittest.TestCase):
         for _ in range(60):
             names = [f"s{i}" for i in range(random.randint(2, 7))]
             pairs = [(random.choice(names), random.choice(names)) for _ in range(random.randint(1, 12))]
-            relations = [{"fromKind": "spreadsheet", "fromId": a, "relation": "IMPORTRANGE",
-                          "toKind": "spreadsheet", "toId": b, "resolved": random.random() < 0.8}
-                         for a, b in pairs if a != b]
+            relations = [
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": a,
+                    "relation": "IMPORTRANGE",
+                    "toKind": "spreadsheet",
+                    "toId": b,
+                    "resolved": random.random() < 0.8,
+                }
+                for a, b in pairs
+                if a != b
+            ]
             result = inventory_results.trace_result(result_data(relations=relations), names[0])
             for hop in result["hops"]:
                 edge, reached = hop["edge"], set()
@@ -307,20 +397,26 @@ class InventoryResultsTest(unittest.TestCase):
     def test_trace_switches_direction_mid_path(self):
         data = switched_data()
         result = inventory_results.trace_result(data, "form-switch")
-        self.assertEqual({node[1] for node in result["visited"]},
-                         {"form-switch", "sheet-switch-a", "sheet-switch-b",
-                          "script-switch"})
         self.assertEqual(
-            [(hop["depth"], hop["direction"], hop["node"][1], hop["repeated"])
-             for hop in result["hops"]],
-            [(1, "downstream", "sheet-switch-a", False),
-             (2, "upstream", "sheet-switch-b", False),
-             (3, "upstream", "script-switch", False)])
+            {node[1] for node in result["visited"]},
+            {"form-switch", "sheet-switch-a", "sheet-switch-b", "script-switch"},
+        )
+        self.assertEqual(
+            [(hop["depth"], hop["direction"], hop["node"][1], hop["repeated"]) for hop in result["hops"]],
+            [
+                (1, "downstream", "sheet-switch-a", False),
+                (2, "upstream", "sheet-switch-b", False),
+                (3, "upstream", "script-switch", False),
+            ],
+        )
         self.assertEqual(
             [(hop["fromNode"][1], hop["toNode"][1]) for hop in result["hops"]],
-            [("form-switch", "sheet-switch-a"),
-             ("sheet-switch-b", "sheet-switch-a"),
-             ("script-switch", "sheet-switch-b")])
+            [
+                ("form-switch", "sheet-switch-a"),
+                ("sheet-switch-b", "sheet-switch-a"),
+                ("script-switch", "sheet-switch-b"),
+            ],
+        )
         self.assertEqual(result["depth_of"][("script", "script-switch")], 3)
         self.assertFalse(result["truncated"])
         # 経路から外れた未解決の関係は範囲外として出さない．
@@ -339,37 +435,55 @@ class InventoryResultsTest(unittest.TestCase):
         # GAS側からも同じ経路を逆向きに辿れる．
         from_gas = inventory_results.trace_result(data, "script-switch")
         self.assertEqual(
-            [(hop["depth"], hop["direction"], hop["node"][1])
-             for hop in from_gas["hops"]],
-            [(1, "downstream", "sheet-switch-b"),
-             (2, "downstream", "sheet-switch-a"),
-             (3, "upstream", "form-switch")])
+            [(hop["depth"], hop["direction"], hop["node"][1]) for hop in from_gas["hops"]],
+            [(1, "downstream", "sheet-switch-b"), (2, "downstream", "sheet-switch-a"), (3, "upstream", "form-switch")],
+        )
 
         text = inventory_results.format_ai_brief(data, "form-switch")
         brief = json.loads(text)
-        for raw in ("form-switch", "sheet-switch-a", "sheet-switch-b",
-                    "script-switch", "script-other", "Secret candidate job"):
+        for raw in (
+            "form-switch",
+            "sheet-switch-a",
+            "sheet-switch-b",
+            "script-switch",
+            "script-other",
+            "Secret candidate job",
+        ):
             self.assertNotIn(raw, text)
         self.assertEqual(
-            [(edge["from"], edge["to"], edge["relation"], edge["traversal"],
-              edge["depth"]) for edge in brief["edges"]],
-            [("n1", "n2", "responsesTo", "downstream", 1),
-             ("n3", "n2", "IMPORTRANGE", "upstream", 2),
-             ("n4", "n3", "boundTo", "upstream", 3)])
+            [(edge["from"], edge["to"], edge["relation"], edge["traversal"], edge["depth"]) for edge in brief["edges"]],
+            [
+                ("n1", "n2", "responsesTo", "downstream", 1),
+                ("n3", "n2", "IMPORTRANGE", "upstream", 2),
+                ("n4", "n3", "boundTo", "upstream", 3),
+            ],
+        )
         self.assertEqual(brief["counts"]["nodes"], 4)
         self.assertEqual(brief["counts"]["edges"], 3)
         self.assertEqual(brief["counts"]["unresolvedEdges"], 0)
         self.assertNotIn("unresolved-edges-present", brief["notes"])
 
     def test_trace_preserves_unresolved_only_root(self):
-        relation = {"fromKind": "spreadsheet", "fromId": "sheet-unresolved",
-                    "relation": "IMPORTRANGE", "toKind": "spreadsheet",
-                    "toId": None, "resolved": False}
+        relation = {
+            "fromKind": "spreadsheet",
+            "fromId": "sheet-unresolved",
+            "relation": "IMPORTRANGE",
+            "toKind": "spreadsheet",
+            "toId": None,
+            "resolved": False,
+        }
         data = result_data(
-            spreadsheets=[{"id": "sheet-unresolved", "name": "Unresolved sheet",
-                           "driveId": "drive-1", "modifiedTime": "2026-01-01T00:00:00Z"}],
+            spreadsheets=[
+                {
+                    "id": "sheet-unresolved",
+                    "name": "Unresolved sheet",
+                    "driveId": "drive-1",
+                    "modifiedTime": "2026-01-01T00:00:00Z",
+                }
+            ],
             relations=[relation],
-            relationChecks=[{"kind": "spreadsheet", "id": "sheet-unresolved", "status": "ok"}])
+            relationChecks=[{"kind": "spreadsheet", "id": "sheet-unresolved", "status": "ok"}],
+        )
         root = ("spreadsheet", "sheet-unresolved")
         result = inventory_results.trace_result(data, "sheet-unresolved")
         self.assertTrue(result["found"])
@@ -398,46 +512,67 @@ class InventoryResultsTest(unittest.TestCase):
         self.assertEqual(brief["counts"]["checksNotOk"], 0)
         self.assertEqual(brief["counts"]["checksMissingNodes"], 0)
         self.assertEqual(brief["counts"]["unresolvedEdges"], 1)
-        self.assertNotIn("sheet-unresolved",
-                         inventory_results.format_ai_brief(data, "sheet-unresolved"))
+        self.assertNotIn("sheet-unresolved", inventory_results.format_ai_brief(data, "sheet-unresolved"))
 
-        limited = inventory_results.trace_result(
-            data, "sheet-unresolved", max_depth=0)
+        limited = inventory_results.trace_result(data, "sheet-unresolved", max_depth=0)
         self.assertEqual(limited["roots"], [root])
         self.assertEqual(limited["visited"], {root})
         self.assertEqual(limited["unresolved"], [])
         self.assertTrue(limited["truncated"])
-        limited_brief = inventory_results.build_ai_brief(
-            data, "sheet-unresolved", max_depth=0)
+        limited_brief = inventory_results.build_ai_brief(data, "sheet-unresolved", max_depth=0)
         self.assertEqual(len(limited_brief["nodes"]), 1)
         self.assertEqual(limited_brief["edges"], [])
         self.assertTrue(limited_brief["truncated"])
         self.assertEqual(limited_brief["counts"]["checksOk"], 1)
 
     def test_trace_includes_unknown_source_unresolved_to_visited(self):
-        unknown_to_b = {"fromKind": "spreadsheet", "fromId": None,
-                        "relation": "IMPORTRANGE", "toKind": "spreadsheet",
-                        "toId": "sheet-b", "resolved": False}
-        data = result_data(relations=[
-            {"fromKind": "spreadsheet", "fromId": "sheet-a",
-             "relation": "IMPORTRANGE", "toKind": "spreadsheet",
-             "toId": "sheet-b", "resolved": True},
-            unknown_to_b,
-            # 追跡範囲の外を指す辺と，両端が無い辺は含めない．
-            {"fromKind": "spreadsheet", "fromId": None, "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": "sheet-outside", "resolved": False},
-            {"fromKind": "spreadsheet", "fromId": None, "relation": "reference",
-             "toKind": "spreadsheet", "toId": None, "resolved": False},
-        ])
+        unknown_to_b = {
+            "fromKind": "spreadsheet",
+            "fromId": None,
+            "relation": "IMPORTRANGE",
+            "toKind": "spreadsheet",
+            "toId": "sheet-b",
+            "resolved": False,
+        }
+        data = result_data(
+            relations=[
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": "sheet-a",
+                    "relation": "IMPORTRANGE",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-b",
+                    "resolved": True,
+                },
+                unknown_to_b,
+                # 追跡範囲の外を指す辺と，両端が無い辺は含めない．
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": None,
+                    "relation": "IMPORTRANGE",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-outside",
+                    "resolved": False,
+                },
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": None,
+                    "relation": "reference",
+                    "toKind": "spreadsheet",
+                    "toId": None,
+                    "resolved": False,
+                },
+            ]
+        )
         result = inventory_results.trace_result(data, "sheet-a")
         self.assertTrue(result["found"])
         self.assertEqual(result["unresolved"], [unknown_to_b])
         # 辺はhopにも循環判定にも入れず，架空のノードも作らない．
         self.assertEqual(
             [(hop["direction"], hop["node"][1], hop["cycle"]) for hop in result["hops"]],
-            [("downstream", "sheet-b", False)])
-        self.assertEqual({node[1] for node in result["visited"]},
-                         {"sheet-a", "sheet-b"})
+            [("downstream", "sheet-b", False)],
+        )
+        self.assertEqual({node[1] for node in result["visited"]}, {"sheet-a", "sheet-b"})
         shown = inventory_results.format_trace(data, "sheet-a")
         self.assertIn("参照元不明・未解決", shown)
         self.assertIn("sheet-b", shown)
@@ -476,12 +611,17 @@ class InventoryResultsTest(unittest.TestCase):
         for status, ok in (("failed", 0), ("not_processed", 0), ("ok", 1)):
             with self.subTest(status=status):
                 data = result_data(
-                    spreadsheets=[{"id": "sheet-iso", "name": "Isolated sheet",
-                                   "driveId": "drive-1",
-                                   "modifiedTime": "2026-01-01T00:00:00Z"}],
+                    spreadsheets=[
+                        {
+                            "id": "sheet-iso",
+                            "name": "Isolated sheet",
+                            "driveId": "drive-1",
+                            "modifiedTime": "2026-01-01T00:00:00Z",
+                        }
+                    ],
                     relations=[],
-                    relationChecks=[{"kind": "spreadsheet", "id": "sheet-iso",
-                                     "status": status}])
+                    relationChecks=[{"kind": "spreadsheet", "id": "sheet-iso", "status": status}],
+                )
                 root = ("spreadsheet", "sheet-iso")
                 result = inventory_results.trace_result(data, "sheet-iso")
                 self.assertTrue(result["found"])
@@ -507,14 +647,12 @@ class InventoryResultsTest(unittest.TestCase):
                 self.assertEqual(zero["roots"], [root])
                 self.assertEqual(zero["visited"], {root})
                 self.assertFalse(zero["truncated"])
-                self.assertEqual(len(inventory_results.build_ai_brief(
-                    data, "sheet-iso", max_depth=0)["nodes"]), 1)
+                self.assertEqual(len(inventory_results.build_ai_brief(data, "sheet-iso", max_depth=0)["nodes"]), 1)
 
     def test_trace_preserves_relation_check_only_root(self):
         data = result_data(
-            relations=[],
-            relationChecks=[{"kind": "script", "id": "script-check-only",
-                             "status": "failed"}])
+            relations=[], relationChecks=[{"kind": "script", "id": "script-check-only", "status": "failed"}]
+        )
         root = ("script", "script-check-only")
         result = inventory_results.trace_result(data, "script-check-only")
         self.assertTrue(result["found"])
@@ -536,18 +674,34 @@ class InventoryResultsTest(unittest.TestCase):
         self.assertNotIn("script-check-only", json.dumps(brief))
 
     def test_trace_parallel_same_direction_edges_are_not_cycle(self):
-        data = result_data(relations=[
-            {"fromKind": "script", "fromId": "script-gas", "relation": "openById",
-             "toKind": "spreadsheet", "toId": "sheet-target", "resolved": True},
-            {"fromKind": "script", "fromId": "script-gas", "relation": "readCandidate",
-             "toKind": "spreadsheet", "toId": "sheet-target", "resolved": True},
-        ])
+        data = result_data(
+            relations=[
+                {
+                    "fromKind": "script",
+                    "fromId": "script-gas",
+                    "relation": "openById",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-target",
+                    "resolved": True,
+                },
+                {
+                    "fromKind": "script",
+                    "fromId": "script-gas",
+                    "relation": "readCandidate",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-target",
+                    "resolved": True,
+                },
+            ]
+        )
         result = inventory_results.trace_result(data, "script-gas")
         self.assertEqual(
-            [(hop["edge"]["relation"], hop["node"][1], hop["depth"],
-              hop["repeated"], hop["cycle"]) for hop in result["hops"]],
-            [("openById", "sheet-target", 1, False, False),
-             ("readCandidate", "sheet-target", 1, True, False)])
+            [
+                (hop["edge"]["relation"], hop["node"][1], hop["depth"], hop["repeated"], hop["cycle"])
+                for hop in result["hops"]
+            ],
+            [("openById", "sheet-target", 1, False, False), ("readCandidate", "sheet-target", 1, True, False)],
+        )
 
         shown = inventory_results.format_trace(data, "script-gas")
         self.assertIn("--読み込み候補(readCandidate)-->", shown)
@@ -557,43 +711,76 @@ class InventoryResultsTest(unittest.TestCase):
         brief = inventory_results.build_ai_brief(data, "script-gas")
         self.assertEqual(brief["counts"]["nodes"], 2)
         self.assertEqual(brief["counts"]["edges"], 2)
-        self.assertEqual({edge["relation"] for edge in brief["edges"]},
-                         {"openById", "readCandidate"})
+        self.assertEqual({edge["relation"] for edge in brief["edges"]}, {"openById", "readCandidate"})
         self.assertEqual(len({edge["to"] for edge in brief["edges"]}), 1)
-        self.assertNotIn("script-gas", inventory_results.format_ai_brief(
-            data, "script-gas"))
-        self.assertNotIn("sheet-target", inventory_results.format_ai_brief(
-            data, "script-gas"))
+        self.assertNotIn("script-gas", inventory_results.format_ai_brief(data, "script-gas"))
+        self.assertNotIn("sheet-target", inventory_results.format_ai_brief(data, "script-gas"))
 
         from_sheet = inventory_results.trace_result(data, "sheet-target")
         self.assertEqual(
-            [(hop["direction"], hop["edge"]["relation"], hop["node"][1],
-              hop["repeated"], hop["cycle"]) for hop in from_sheet["hops"]],
-            [("upstream", "openById", "script-gas", False, False),
-             ("upstream", "readCandidate", "script-gas", True, False)])
+            [
+                (hop["direction"], hop["edge"]["relation"], hop["node"][1], hop["repeated"], hop["cycle"])
+                for hop in from_sheet["hops"]
+            ],
+            [
+                ("upstream", "openById", "script-gas", False, False),
+                ("upstream", "readCandidate", "script-gas", True, False),
+            ],
+        )
         sheet_shown = inventory_results.format_trace(data, "sheet-target")
         self.assertIn("到達済みのため展開しません", sheet_shown)
         self.assertNotIn("循環のため展開しません", sheet_shown)
 
     def test_trace_merge_edges_are_not_cycle(self):
-        data = result_data(relations=[
-            {"fromKind": "spreadsheet", "fromId": "sheet-root", "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": "sheet-left", "resolved": True},
-            {"fromKind": "spreadsheet", "fromId": "sheet-root", "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": "sheet-right", "resolved": True},
-            {"fromKind": "spreadsheet", "fromId": "sheet-left", "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": "sheet-merged", "resolved": True},
-            {"fromKind": "spreadsheet", "fromId": "sheet-right", "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": "sheet-merged", "resolved": True},
-        ])
+        data = result_data(
+            relations=[
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": "sheet-root",
+                    "relation": "IMPORTRANGE",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-left",
+                    "resolved": True,
+                },
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": "sheet-root",
+                    "relation": "IMPORTRANGE",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-right",
+                    "resolved": True,
+                },
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": "sheet-left",
+                    "relation": "IMPORTRANGE",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-merged",
+                    "resolved": True,
+                },
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": "sheet-right",
+                    "relation": "IMPORTRANGE",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-merged",
+                    "resolved": True,
+                },
+            ]
+        )
         result = inventory_results.trace_result(data, "sheet-root")
         self.assertEqual(
-            [(hop["fromNode"][1], hop["node"][1], hop["depth"],
-              hop["repeated"], hop["cycle"]) for hop in result["hops"]],
-            [("sheet-root", "sheet-left", 1, False, False),
-             ("sheet-root", "sheet-right", 1, False, False),
-             ("sheet-left", "sheet-merged", 2, False, False),
-             ("sheet-right", "sheet-merged", 2, True, False)])
+            [
+                (hop["fromNode"][1], hop["node"][1], hop["depth"], hop["repeated"], hop["cycle"])
+                for hop in result["hops"]
+            ],
+            [
+                ("sheet-root", "sheet-left", 1, False, False),
+                ("sheet-root", "sheet-right", 1, False, False),
+                ("sheet-left", "sheet-merged", 2, False, False),
+                ("sheet-right", "sheet-merged", 2, True, False),
+            ],
+        )
 
         shown = inventory_results.format_trace(data, "sheet-root")
         self.assertIn("到達済みのため展開しません", shown)
@@ -604,21 +791,46 @@ class InventoryResultsTest(unittest.TestCase):
         self.assertEqual(brief["counts"]["edges"], 4)
 
     def test_trace_directed_ring_is_cycle(self):
-        data = result_data(relations=[
-            {"fromKind": "spreadsheet", "fromId": "sheet-a", "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": "sheet-b", "resolved": True},
-            {"fromKind": "spreadsheet", "fromId": "sheet-b", "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": "sheet-c", "resolved": True},
-            {"fromKind": "spreadsheet", "fromId": "sheet-c", "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": "sheet-a", "resolved": True},
-        ])
+        data = result_data(
+            relations=[
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": "sheet-a",
+                    "relation": "IMPORTRANGE",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-b",
+                    "resolved": True,
+                },
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": "sheet-b",
+                    "relation": "IMPORTRANGE",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-c",
+                    "resolved": True,
+                },
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": "sheet-c",
+                    "relation": "IMPORTRANGE",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-a",
+                    "resolved": True,
+                },
+            ]
+        )
         result = inventory_results.trace_result(data, "sheet-a")
         self.assertEqual(
-            [(hop["fromNode"][1], hop["toNode"][1], hop["node"][1],
-              hop["repeated"], hop["cycle"]) for hop in result["hops"]],
-            [("sheet-a", "sheet-b", "sheet-b", False, False),
-             ("sheet-c", "sheet-a", "sheet-c", False, False),
-             ("sheet-b", "sheet-c", "sheet-c", True, True)])
+            [
+                (hop["fromNode"][1], hop["toNode"][1], hop["node"][1], hop["repeated"], hop["cycle"])
+                for hop in result["hops"]
+            ],
+            [
+                ("sheet-a", "sheet-b", "sheet-b", False, False),
+                ("sheet-c", "sheet-a", "sheet-c", False, False),
+                ("sheet-b", "sheet-c", "sheet-c", True, True),
+            ],
+        )
 
         shown = inventory_results.format_trace(data, "sheet-a")
         self.assertEqual(shown.count("循環のため展開しません"), 1)
@@ -628,22 +840,47 @@ class InventoryResultsTest(unittest.TestCase):
         # 同一ブック内の別タブへの参照はブック単位では自己参照に見えるが，
         # 別タブへの参照であり循環ではない．位置でタブが特定できない
         # 構造JSON由来の参照も同じブック内の参照として扱う．
-        data = result_data(relations=[
-            {"fromKind": "spreadsheet", "fromId": "sheet-a", "relation": "reference",
-             "toKind": "spreadsheet", "toId": "sheet-a", "resolved": True,
-             "location": {"sheetId": 7, "cell": "A1", "targetSheetId": 9}},
-            {"fromKind": "spreadsheet", "fromId": "sheet-a", "relation": "reference",
-             "toKind": "spreadsheet", "toId": "sheet-a", "resolved": True},
-            {"fromKind": "spreadsheet", "fromId": "sheet-a", "relation": "IMPORTRANGE",
-             "toKind": "spreadsheet", "toId": "sheet-a", "resolved": True},
-        ])
+        data = result_data(
+            relations=[
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": "sheet-a",
+                    "relation": "reference",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-a",
+                    "resolved": True,
+                    "location": {"sheetId": 7, "cell": "A1", "targetSheetId": 9},
+                },
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": "sheet-a",
+                    "relation": "reference",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-a",
+                    "resolved": True,
+                },
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": "sheet-a",
+                    "relation": "IMPORTRANGE",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-a",
+                    "resolved": True,
+                },
+            ]
+        )
         result = inventory_results.trace_result(data, "sheet-a")
         self.assertEqual(
-            [(hop["edge"]["relation"], hop["node"][1], hop["depth"],
-              hop["repeated"], hop["cycle"]) for hop in result["hops"]],
-            [("IMPORTRANGE", "sheet-a", 1, True, True),
-             ("reference", "sheet-a", 1, True, False),
-             ("reference", "sheet-a", 1, True, False)])
+            [
+                (hop["edge"]["relation"], hop["node"][1], hop["depth"], hop["repeated"], hop["cycle"])
+                for hop in result["hops"]
+            ],
+            [
+                ("IMPORTRANGE", "sheet-a", 1, True, True),
+                ("reference", "sheet-a", 1, True, False),
+                ("reference", "sheet-a", 1, True, False),
+            ],
+        )
 
         shown = inventory_results.format_trace(data, "sheet-a")
         # 本当に自分を指すIMPORTRANGEだけが循環であり，別タブ参照は循環としない．
@@ -655,44 +892,79 @@ class InventoryResultsTest(unittest.TestCase):
         self.assertEqual(brief["counts"]["edges"], 2)
 
     def test_trace_truncated_only_when_unexplored_edge_remains(self):
-        leaf = result_data(relations=[
-            {"fromKind": "form", "fromId": "form-leaf", "relation": "responsesTo",
-             "toKind": "spreadsheet", "toId": "sheet-leaf", "resolved": True}])
+        leaf = result_data(
+            relations=[
+                {
+                    "fromKind": "form",
+                    "fromId": "form-leaf",
+                    "relation": "responsesTo",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-leaf",
+                    "resolved": True,
+                }
+            ]
+        )
         result = inventory_results.trace_result(leaf, "form-leaf", max_depth=1)
         self.assertFalse(result["truncated"])
-        self.assertNotIn("段数の上限で打ち切られています",
-                         inventory_results.format_trace(leaf, "form-leaf", max_depth=1))
-        self.assertFalse(inventory_results.build_ai_brief(
-            leaf, "form-leaf", max_depth=1)["truncated"])
-        self.assertTrue(inventory_results.trace_result(
-            leaf, "form-leaf", max_depth=0)["truncated"])
-        self.assertFalse(inventory_results.trace_result(
-            result_data(), "sheet-a", max_depth=0)["truncated"])
+        self.assertNotIn(
+            "段数の上限で打ち切られています", inventory_results.format_trace(leaf, "form-leaf", max_depth=1)
+        )
+        self.assertFalse(inventory_results.build_ai_brief(leaf, "form-leaf", max_depth=1)["truncated"])
+        self.assertTrue(inventory_results.trace_result(leaf, "form-leaf", max_depth=0)["truncated"])
+        self.assertFalse(inventory_results.trace_result(result_data(), "sheet-a", max_depth=0)["truncated"])
 
-        chain = result_data(relations=[
-            {"fromKind": "form", "fromId": "form-chain", "relation": "responsesTo",
-             "toKind": "spreadsheet", "toId": "sheet-chain-a", "resolved": True},
-            {"fromKind": "spreadsheet", "fromId": "sheet-chain-b",
-             "relation": "IMPORTRANGE", "toKind": "spreadsheet",
-             "toId": "sheet-chain-a", "resolved": True}])
+        chain = result_data(
+            relations=[
+                {
+                    "fromKind": "form",
+                    "fromId": "form-chain",
+                    "relation": "responsesTo",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-chain-a",
+                    "resolved": True,
+                },
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": "sheet-chain-b",
+                    "relation": "IMPORTRANGE",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-chain-a",
+                    "resolved": True,
+                },
+            ]
+        )
         limited = inventory_results.trace_result(chain, "form-chain", max_depth=1)
         self.assertTrue(limited["truncated"])
-        self.assertEqual({node[1] for node in limited["visited"]},
-                         {"form-chain", "sheet-chain-a"})
-        self.assertIn("段数の上限で打ち切られています",
-                      inventory_results.format_trace(chain, "form-chain", max_depth=1))
+        self.assertEqual({node[1] for node in limited["visited"]}, {"form-chain", "sheet-chain-a"})
+        self.assertIn(
+            "段数の上限で打ち切られています", inventory_results.format_trace(chain, "form-chain", max_depth=1)
+        )
         brief = inventory_results.build_ai_brief(chain, "form-chain", max_depth=1)
         self.assertTrue(brief["truncated"])
         self.assertEqual(brief["counts"]["nodes"], 2)
         self.assertEqual(brief["counts"]["edges"], 1)
 
     def test_trace_omits_unresolved_beyond_depth_but_marks_truncated(self):
-        data = result_data(relations=[
-            {"fromKind": "form", "fromId": "form-open", "relation": "responsesTo",
-             "toKind": "spreadsheet", "toId": "sheet-open", "resolved": True},
-            {"fromKind": "spreadsheet", "fromId": "sheet-open",
-             "relation": "IMPORTRANGE", "toKind": "spreadsheet",
-             "toId": None, "resolved": False}])
+        data = result_data(
+            relations=[
+                {
+                    "fromKind": "form",
+                    "fromId": "form-open",
+                    "relation": "responsesTo",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-open",
+                    "resolved": True,
+                },
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": "sheet-open",
+                    "relation": "IMPORTRANGE",
+                    "toKind": "spreadsheet",
+                    "toId": None,
+                    "resolved": False,
+                },
+            ]
+        )
         limited = inventory_results.trace_result(data, "form-open", max_depth=1)
         self.assertEqual(limited["unresolved"], [])
         self.assertTrue(limited["truncated"])
@@ -708,8 +980,7 @@ class InventoryResultsTest(unittest.TestCase):
         within = inventory_results.trace_result(data, "form-open", max_depth=2)
         self.assertEqual(len(within["unresolved"]), 1)
         self.assertFalse(within["truncated"])
-        self.assertIn("未確定の関係（辿れません）:",
-                      inventory_results.format_trace(data, "form-open", max_depth=2))
+        self.assertIn("未確定の関係（辿れません）:", inventory_results.format_trace(data, "form-open", max_depth=2))
         brief = inventory_results.build_ai_brief(data, "form-open", max_depth=2)
         self.assertFalse(brief["truncated"])
         self.assertEqual(brief["counts"]["unresolvedEdges"], 1)
@@ -727,9 +998,12 @@ class InventoryResultsTest(unittest.TestCase):
             shown = stdout.getvalue()
             self.assertIn("script-bound", shown)
             self.assertNotIn("form-responses", shown)
-            for argv in (["--trace", "sheet-a", "--search", "x"],
-                         ["--trace", "sheet-a", "--depth", "-1"],
-                         ["--depth", "1"], ["--ai-brief"]):
+            for argv in (
+                ["--trace", "sheet-a", "--search", "x"],
+                ["--trace", "sheet-a", "--depth", "-1"],
+                ["--depth", "1"],
+                ["--ai-brief"],
+            ):
                 with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                     self.assertEqual(inventory_results.main(argv), 1, argv)
 
@@ -748,17 +1022,25 @@ class InventoryResultsTest(unittest.TestCase):
         brief = json.loads(text)
         self.assertEqual(brief["format"], "spsheet-inventory-ai-brief-v1")
         self.assertTrue(brief["found"])
-        for raw in ("sheet-a", "sheet-b", "sheet-c", "script-bound", "form-responses",
-                    "Responses form", "Bound job", "Candidate job", "Other job", "drive-1"):
+        for raw in (
+            "sheet-a",
+            "sheet-b",
+            "sheet-c",
+            "script-bound",
+            "form-responses",
+            "Responses form",
+            "Bound job",
+            "Candidate job",
+            "Other job",
+            "drive-1",
+        ):
             self.assertNotIn(raw, text)
-        self.assertTrue(all(node["kind"] in {"script", "form", "spreadsheet", "unknown"}
-                            for node in brief["nodes"]))
-        self.assertTrue(all(edge["relation"] in {"boundTo", "responsesTo", "IMPORTRANGE", "other"}
-                            for edge in brief["edges"]))
-        self.assertTrue(all(edge["traversal"] in {"upstream", "downstream", "unresolved"}
-                            for edge in brief["edges"]))
-        self.assertTrue(all(edge["dataFlow"] in {"forward", "reverse", "none", "unknown"}
-                            for edge in brief["edges"]))
+        self.assertTrue(all(node["kind"] in {"script", "form", "spreadsheet", "unknown"} for node in brief["nodes"]))
+        self.assertTrue(
+            all(edge["relation"] in {"boundTo", "responsesTo", "IMPORTRANGE", "other"} for edge in brief["edges"])
+        )
+        self.assertTrue(all(edge["traversal"] in {"upstream", "downstream", "unresolved"} for edge in brief["edges"]))
+        self.assertTrue(all(edge["dataFlow"] in {"forward", "reverse", "none", "unknown"} for edge in brief["edges"]))
         relations = {edge["relation"] for edge in brief["edges"]}
         self.assertIn("IMPORTRANGE", relations)
         self.assertIn("boundTo", relations)
@@ -777,12 +1059,10 @@ class InventoryResultsTest(unittest.TestCase):
             with redirect_stdout(stdout):
                 code = inventory_results.main(["--trace", "sheet-a", "--ai-brief"])
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(stdout.getvalue())["format"],
-                             "spsheet-inventory-ai-brief-v1")
+            self.assertEqual(json.loads(stdout.getvalue())["format"], "spsheet-inventory-ai-brief-v1")
             stdout, stderr = StringIO(), StringIO()
             with redirect_stdout(stdout), redirect_stderr(stderr):
-                code = inventory_results.main(
-                    ["--trace", "sheet-a", "--ai-brief", "--search", "x"])
+                code = inventory_results.main(["--trace", "sheet-a", "--ai-brief", "--search", "x"])
             self.assertEqual(code, 1)
             self.assertEqual(stdout.getvalue(), "")
             stdout = StringIO()
@@ -796,26 +1076,44 @@ class InventoryResultsTest(unittest.TestCase):
     def test_ai_brief_never_leaks_malicious_strings(self):
         marker = "LEAKME_SECRET_9"
         data = result_data(
-            spreadsheets=[{"id": f"{marker}-sheet",
-                           "name": f'=IMPORTRANGE("{marker}")',
-                           "modifiedTime": "2026-01-01T00:00:00Z"}],
-            forms=[{"id": f"{marker}-form", "name": f"C:\\Users\\{marker}\\secret",
-                    "modifiedTime": "2026-01-01T00:00:00Z"}],
-            relations=[
-                {"fromKind": f"script{marker}", "fromId": f"{marker}-gas",
-                 "relation": f"boundTo{marker}", "toKind": "spreadsheet",
-                 "toId": f"{marker}-sheet", "resolved": True},
-                {"fromKind": "form", "fromId": f"{marker}-form", "relation": "responsesTo",
-                 "toKind": f"spreadsheet{marker}", "toId": f"{marker}-sheet",
-                 "resolved": False},
-                {"fromKind": "spreadsheet", "fromId": f"{marker}-sheet",
-                 "relation": f"IMPORTRANGE {marker}", "toKind": "spreadsheet",
-                 "toId": None, "resolved": False},
+            spreadsheets=[
+                {"id": f"{marker}-sheet", "name": f'=IMPORTRANGE("{marker}")', "modifiedTime": "2026-01-01T00:00:00Z"}
             ],
-            relationChecks=[{"kind": f"x{marker}", "id": f"{marker}-sheet",
-                             "status": f"ok {marker}"}],
-            scriptCandidates={"candidates": [{"name": f"{marker}-candidate", "count": 7}],
-                              "truncated": False, "status": "ok"},
+            forms=[
+                {"id": f"{marker}-form", "name": f"C:\\Users\\{marker}\\secret", "modifiedTime": "2026-01-01T00:00:00Z"}
+            ],
+            relations=[
+                {
+                    "fromKind": f"script{marker}",
+                    "fromId": f"{marker}-gas",
+                    "relation": f"boundTo{marker}",
+                    "toKind": "spreadsheet",
+                    "toId": f"{marker}-sheet",
+                    "resolved": True,
+                },
+                {
+                    "fromKind": "form",
+                    "fromId": f"{marker}-form",
+                    "relation": "responsesTo",
+                    "toKind": f"spreadsheet{marker}",
+                    "toId": f"{marker}-sheet",
+                    "resolved": False,
+                },
+                {
+                    "fromKind": "spreadsheet",
+                    "fromId": f"{marker}-sheet",
+                    "relation": f"IMPORTRANGE {marker}",
+                    "toKind": "spreadsheet",
+                    "toId": None,
+                    "resolved": False,
+                },
+            ],
+            relationChecks=[{"kind": f"x{marker}", "id": f"{marker}-sheet", "status": f"ok {marker}"}],
+            scriptCandidates={
+                "candidates": [{"name": f"{marker}-candidate", "count": 7}],
+                "truncated": False,
+                "status": "ok",
+            },
         )
         text = inventory_results.format_ai_brief(data, f"{marker}-sheet")
         self.assertNotIn(marker, text)
@@ -825,16 +1123,29 @@ class InventoryResultsTest(unittest.TestCase):
         self.assertIn("other", {edge["relation"] for edge in brief["edges"]})
         # 通常の要約・検索は候補名を確認できる（除外されるのはブリーフだけ）．
         self.assertIn(f"{marker}-candidate", inventory_results.summarize_result(data))
-        self.assertIn(f"{marker}-candidate",
-                      inventory_results.format_search(data, marker))
+        self.assertIn(f"{marker}-candidate", inventory_results.format_search(data, marker))
 
     def test_trace_static_gas_reference_is_not_treated_as_io(self):
-        data = result_data(relations=[
-            {"fromKind": "script", "fromId": "script-bound", "relation": "openById",
-             "toKind": "spreadsheet", "toId": "sheet-a", "resolved": True},
-            {"fromKind": "script", "fromId": "script-bound", "relation": "library",
-             "toKind": "script", "toId": "script-standalone", "resolved": True},
-        ])
+        data = result_data(
+            relations=[
+                {
+                    "fromKind": "script",
+                    "fromId": "script-bound",
+                    "relation": "openById",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-a",
+                    "resolved": True,
+                },
+                {
+                    "fromKind": "script",
+                    "fromId": "script-bound",
+                    "relation": "library",
+                    "toKind": "script",
+                    "toId": "script-standalone",
+                    "resolved": True,
+                },
+            ]
+        )
         shown = inventory_results.format_trace(data, "script-bound")
         self.assertIn("静的な参照であり，入出力は確定しません", shown)
         brief = inventory_results.build_ai_brief(data, "script-bound")
@@ -843,16 +1154,38 @@ class InventoryResultsTest(unittest.TestCase):
         self.assertEqual(by_relation["library"]["dataFlow"], "unknown")
 
     def test_read_write_candidates_show_estimated_direction(self):
-        imports = [{"fromKind": "spreadsheet", "fromId": "sheet-a", "relation": name,
-                    "toKind": "unknown", "toId": None, "resolved": False}
-                   for name in ("IMPORTXML", "IMPORTHTML", "IMPORTDATA", "IMPORTFEED")]
-        data = result_data(relations=[
-            {"fromKind": "script", "fromId": "script-cand", "relation": "readCandidate",
-             "toKind": "spreadsheet", "toId": "sheet-a", "resolved": True},
-            {"fromKind": "script", "fromId": "script-cand", "relation": "writeCandidate",
-             "toKind": "spreadsheet", "toId": "sheet-b", "resolved": True},
-            *imports,
-        ])
+        imports = [
+            {
+                "fromKind": "spreadsheet",
+                "fromId": "sheet-a",
+                "relation": name,
+                "toKind": "unknown",
+                "toId": None,
+                "resolved": False,
+            }
+            for name in ("IMPORTXML", "IMPORTHTML", "IMPORTDATA", "IMPORTFEED")
+        ]
+        data = result_data(
+            relations=[
+                {
+                    "fromKind": "script",
+                    "fromId": "script-cand",
+                    "relation": "readCandidate",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-a",
+                    "resolved": True,
+                },
+                {
+                    "fromKind": "script",
+                    "fromId": "script-cand",
+                    "relation": "writeCandidate",
+                    "toKind": "spreadsheet",
+                    "toId": "sheet-b",
+                    "resolved": True,
+                },
+                *imports,
+            ]
+        )
         shown = inventory_results.format_trace(data, "script-cand")
         self.assertIn("--読み込み候補(readCandidate)-->", shown)
         self.assertIn("--書き込み候補(writeCandidate)-->", shown)

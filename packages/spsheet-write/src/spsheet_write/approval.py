@@ -1,12 +1,22 @@
 """Immutable approval values for a reviewed Sheets batch."""
+
+import hashlib
 from dataclasses import dataclass, replace
 from datetime import datetime
-import hashlib
 
 from spsheet_core.outcome import REASONS
+
+from .changes import (
+    ReviewError,
+    ReviewRow,
+    canonical,
+    check_batch_budget,
+    check_ordered_cell_budget,
+    compile_changes,
+    omit_unchanged,
+    review_rows,
+)
 from .plan import proposal_fields
-from .changes import (ReviewError, ReviewRow, canonical, review_rows, compile_changes,
-                      check_ordered_cell_budget, omit_unchanged, check_batch_budget)
 
 
 def observation(reviewed):
@@ -27,6 +37,7 @@ def observation(reviewed):
 @dataclass(frozen=True)
 class ReviewTicket:
     """Compare frozen values directly; ``observed`` is a SHA-256 digest."""
+
     proposal_ref: str
     proposed_count: int
     ordered_op_ids: tuple[int, ...]
@@ -55,20 +66,28 @@ class Approved:
         if self.ticket.impacts and (self.origin != "human" or self.impact_ticket is not self.ticket):
             raise ReviewError("現在の削除対象と影響先への追加承認が必要です．", reason="manual_review_required")
         if self.append_permission is not None and (
-                self.origin != "human"
-                or not isinstance(self.append_permission, tuple)
-                or len(self.append_permission) != 2
-                or not all(isinstance(item, str) and item for item in self.append_permission)):
+            self.origin != "human"
+            or not isinstance(self.append_permission, tuple)
+            or len(self.append_permission) != 2
+            or not all(isinstance(item, str) and item for item in self.append_permission)
+        ):
             raise ReviewError("同じ内容の追記の許可は確認画面でのみ付けられます．", reason="manual_review_required")
 
 
 def backup_sources(plan, unchanged=()):
     """Existing tabs the selection changes; `unchanged` holds change indices that send nothing."""
-    covered = {item["source"] for item in plan.changes if item["op"] == "duplicate"
-               and item.get("hidden") and item["sheet"].startswith("_BACKUP_")}
-    return list(dict.fromkeys(item["sheet"] for index, item in enumerate(plan.changes)
-                              if item["sheet"] in plan.tabs and item["sheet"] not in covered
-                              and index not in unchanged))
+    covered = {
+        item["source"]
+        for item in plan.changes
+        if item["op"] == "duplicate" and item.get("hidden") and item["sheet"].startswith("_BACKUP_")
+    }
+    return list(
+        dict.fromkeys(
+            item["sheet"]
+            for index, item in enumerate(plan.changes)
+            if item["sheet"] in plan.tabs and item["sheet"] not in covered and index not in unchanged
+        )
+    )
 
 
 def _unique_backup_name(prefix, title, used):
@@ -77,28 +96,34 @@ def _unique_backup_name(prefix, title, used):
     while name.casefold() in used:
         suffix += 1
         tail = f"_{suffix}"
-        name = base[:100 - len(tail)].rstrip() + tail
+        name = base[: 100 - len(tail)].rstrip() + tail
     used.add(name.casefold())
     return name
 
 
 def _request_allocations(requests):
-    allocations = tuple((r["addSheet"]["properties"]["title"],
-                         r["addSheet"]["properties"]["sheetId"])
-                        for r in requests if "addSheet" in r)
-    allocations += tuple((r["duplicateSheet"]["newSheetName"], r["duplicateSheet"]["newSheetId"])
-                         for r in requests if "duplicateSheet" in r)
+    allocations = tuple(
+        (r["addSheet"]["properties"]["title"], r["addSheet"]["properties"]["sheetId"])
+        for r in requests
+        if "addSheet" in r
+    )
+    allocations += tuple(
+        (r["duplicateSheet"]["newSheetName"], r["duplicateSheet"]["newSheetId"])
+        for r in requests
+        if "duplicateSheet" in r
+    )
     return allocations
 
 
 def _check_selection(source, plan, selected, proposed_count):
     if source is not plan and (
-            any(type(i) is not int or not 0 <= i < proposed_count for i in selected)
-            or tuple(sorted(set(selected))) != selected
-            or source.spreadsheet_id != plan.spreadsheet_id
-            or canonical(source.checks) != canonical(plan.checks)
-            or canonical(source.tabs) != canonical(plan.tabs)
-            or canonical([source.changes[i] for i in selected]) != canonical(plan.changes)):
+        any(type(i) is not int or not 0 <= i < proposed_count for i in selected)
+        or tuple(sorted(set(selected))) != selected
+        or source.spreadsheet_id != plan.spreadsheet_id
+        or canonical(source.checks) != canonical(plan.checks)
+        or canonical(source.tabs) != canonical(plan.tabs)
+        or canonical([source.changes[i] for i in selected]) != canonical(plan.changes)
+    ):
         raise ReviewError(REASONS["selection_changed"], reason="selection_changed")
 
 
@@ -118,21 +143,27 @@ def _prepare_backup(plan, source, reviewed, ticket_allocations, previous_ticket)
             used.add(item["sheet"].casefold())
         if isinstance(item.get("title"), str):
             used.add(item["title"].casefold())
-    copies = [dict(op="duplicate", source=key, hidden=True,
-                   sheet=_unique_backup_name(prefix, reviewed.batch.names[plan.tabs[key]], used))
-              for key in sources]
+    copies = [
+        dict(
+            op="duplicate",
+            source=key,
+            hidden=True,
+            sheet=_unique_backup_name(prefix, reviewed.batch.names[plan.tabs[key]], used),
+        )
+        for key in sources
+    ]
     backup_plan = replace(plan, changes=copies, checks=[])
-    batch = compile_changes(backup_plan, reviewed.meta,
-                            allocations=dict(previous_ticket.backups) if previous_ticket else None)
-    backups = tuple((r["duplicateSheet"]["newSheetName"], r["duplicateSheet"]["newSheetId"])
-                    for r in batch.requests)
-    if ({gid for _, gid in backups} & {gid for _, gid in ticket_allocations}
-            or {n.casefold() for n, _ in backups} & {n.casefold() for n, _ in ticket_allocations}):
+    batch = compile_changes(
+        backup_plan, reviewed.meta, allocations=dict(previous_ticket.backups) if previous_ticket else None
+    )
+    backups = tuple((r["duplicateSheet"]["newSheetName"], r["duplicateSheet"]["newSheetId"]) for r in batch.requests)
+    if {gid for _, gid in backups} & {gid for _, gid in ticket_allocations} or {n.casefold() for n, _ in backups} & {
+        n.casefold() for n, _ in ticket_allocations
+    }:
         raise ReviewError("バックアップと新規タブが重複します．", reason="request_invalid")
     combined_allocations = dict(ticket_allocations)
     combined_allocations.update(backups)
-    check_ordered_cell_budget(plan, reviewed.meta, copies + plan.changes,
-                              allocations=combined_allocations)
+    check_ordered_cell_budget(plan, reviewed.meta, copies + plan.changes, allocations=combined_allocations)
     omit_unchanged(backup_plan, batch, {})
     payload = check_batch_budget(replace(batch, requests=batch.requests + reviewed.batch.requests))
     return stamp, backups, payload, tuple(batch.lines)
@@ -147,32 +178,49 @@ def issue(plan, reviewed, *, backup=False, previous_ticket=None):
     proposed_count = len(source.changes)
     _check_selection(source, plan, selected, proposed_count)
     ids = {**plan.tabs, **dict(allocations)}
-    targets = [{"sheet": item["sheet"], "id": ids[item["sheet"]],
-                "op": item["op"], "range": item.get("range")}
-               for item in plan.changes]
+    targets = [
+        {"sheet": item["sheet"], "id": ids[item["sheet"]], "op": item["op"], "range": item.get("range")}
+        for item in plan.changes
+    ]
     prerequisites = [plan.tabs, plan.checks]
     render = list(review_rows(plan, reviewed.batch, reviewed.previous, reviewed.removed))
-    impacts = tuple(f"{reviewed.batch.lines[number-1]}　→　{detail}" for number, detail in reviewed.impacts)
+    impacts = tuple(f"{reviewed.batch.lines[number - 1]}　→　{detail}" for number, detail in reviewed.impacts)
     render.extend(ReviewRow("削除の影響　" + text, "danger") for text in impacts)
-    warnings = tuple(name for name, active in (
-        ("deletion_or_clear", bool(reviewed.batch.deletions)),
-        ("existing_value_overwrite", bool(reviewed.batch.overwrites)),
-        ("formula", reviewed.batch.formulas),
-        ("rich_text_loss", bool(reviewed.batch.rich)),
-    ) if active)
+    warnings = tuple(
+        name
+        for name, active in (
+            ("deletion_or_clear", bool(reviewed.batch.deletions)),
+            ("existing_value_overwrite", bool(reviewed.batch.overwrites)),
+            ("formula", reviewed.batch.formulas),
+            ("rich_text_loss", bool(reviewed.batch.rich)),
+        )
+        if active
+    )
     payload = reviewed.batch.payload
     stamp, backups, notes = "", (), ()
     if backup and requests:
-        stamp, backups, backup_payload, lines = _prepare_backup(
-            plan, source, reviewed, allocations, previous_ticket)
+        stamp, backups, backup_payload, lines = _prepare_backup(plan, source, reviewed, allocations, previous_ticket)
         if backup_payload is not None:
             payload = backup_payload
             notes = tuple(ReviewRow("変更前にバックアップ　" + line, "warn") for line in lines)
     if notes:
         render[2:2] = notes
     ref = hashlib.sha256(canonical(proposal_fields(source))).hexdigest()
-    return ReviewTicket(ref, proposed_count, selected, canonical(targets), canonical(prerequisites),
-                        observed, tuple(render), warnings, payload, allocations, impacts, stamp, backups)
+    return ReviewTicket(
+        ref,
+        proposed_count,
+        selected,
+        canonical(targets),
+        canonical(prerequisites),
+        observed,
+        tuple(render),
+        warnings,
+        payload,
+        allocations,
+        impacts,
+        stamp,
+        backups,
+    )
 
 
 def approve(ticket, origin="human", *, impact_ticket=None, append_permission=None):
@@ -208,8 +256,9 @@ def _mismatch_reason(fresh, ticket):
 
 def validate(approved, plan, reviewed):
     ticket = approved.ticket
-    fresh = issue(plan, _reviewed_for_validation(plan, reviewed, ticket),
-                  backup=bool(ticket.backups), previous_ticket=ticket)
+    fresh = issue(
+        plan, _reviewed_for_validation(plan, reviewed, ticket), backup=bool(ticket.backups), previous_ticket=ticket
+    )
     if fresh != ticket:
         # Diagnose only after the full immutable-ticket comparison failed. Never
         # return differing values, sheet names, labels or raw payload bytes.

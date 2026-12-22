@@ -3,6 +3,7 @@
 Synthetic spreadsheet only: the Google reader is mocked and every store and
 project lives in the temporary workspace from OfflineProject.
 """
+
 import json
 import time
 from unittest.mock import patch
@@ -12,11 +13,17 @@ from spsheet_get import cli as read
 
 SID = "synthetic-spreadsheet"
 REQUEST = ["request", "header", "--project", "demo", "--id", SID, "--suggest", "Tab!A1"]
-PROPS = {"title": "Tab", "sheetType": "GRID", "sheetId": 0,
-         "gridProperties": {"rowCount": 1, "columnCount": 2}}
+PROPS = {"title": "Tab", "sheetType": "GRID", "sheetId": 0, "gridProperties": {"rowCount": 1, "columnCount": 2}}
 METADATA = {"spreadsheetId": SID, "sheets": [{"properties": PROPS}]}
-VALUES = {"spreadsheetId": SID, "sheets": [{"properties": PROPS, "data": [{"rowData": [
-    {"values": [{"userEnteredValue": {"stringValue": "synthetic-heading"}}]}]}]}]}
+VALUES = {
+    "spreadsheetId": SID,
+    "sheets": [
+        {
+            "properties": PROPS,
+            "data": [{"rowData": [{"values": [{"userEnteredValue": {"stringValue": "synthetic-heading"}}]}]}],
+        }
+    ],
+}
 
 
 class RegisteredHeaderTabNamesTest(OfflineProject):
@@ -31,13 +38,14 @@ class RegisteredHeaderTabNamesTest(OfflineProject):
     def run_request(self):
         self.fetch.side_effect = [METADATA, VALUES]
         self.assertEqual(read.main(REQUEST), 0)
-        saved, = [p for p in self.output.glob("*.json")]
-        cell, = json.loads(saved.read_text(encoding="utf-8"))["cells"]
+        (saved,) = [p for p in self.output.glob("*.json")]
+        (cell,) = json.loads(saved.read_text(encoding="utf-8"))["cells"]
         return saved, cell
 
     def register(self, structure, auto):
-        self.store.update(SID, {"header": ("許可", 0), "structure": structure},
-                          headers=[(0, 1, 1, 2)], auto_disclosure=auto)
+        self.store.update(
+            SID, {"header": ("許可", 0), "structure": structure}, headers=[(0, 1, 1, 2)], auto_disclosure=auto
+        )
 
     def test_real_name_only_when_structure_allowed_with_full_auto(self):
         self.register(("許可", 0), "full")
@@ -93,15 +101,15 @@ class RegisteredHeaderTabNamesTest(OfflineProject):
 
         self.register(("許可", 0), "full")
         self.store.set_paused(True)
-        with patch.object(execution, "_review_cells",
-                          return_value={"ok": False, "status": "見送り"}) as review:
+        with patch.object(execution, "_review_cells", return_value={"ok": False, "status": "見送り"}) as review:
             self.assertEqual(read.main(REQUEST), 1)
         self.assertTrue(review.call_args.kwargs["mask_sheet_names"])
         self.assertEqual(self.store.snapshot_policy(SID).mode("structure"), "確認")
 
     def test_forbidden_header_never_fetches(self):
-        self.store.update(SID, {"header": ("禁止", 0), "structure": ("許可", 0)},
-                          headers=[(0, 1, 1, 2)], auto_disclosure="full")
+        self.store.update(
+            SID, {"header": ("禁止", 0), "structure": ("許可", 0)}, headers=[(0, 1, 1, 2)], auto_disclosure="full"
+        )
         self.assertEqual(read.main(REQUEST), 1)
         self.reader.assert_not_called()
         self.assertEqual(list(self.output.iterdir()), [])

@@ -1,12 +1,17 @@
 """Shared proposal validation and pivot request construction."""
+
 import re
 from dataclasses import dataclass, fields
 
 from spsheet_core import MAX_COLUMN, column_number
 
 FUNCTIONS = {
-    "SUM": "合計", "AVERAGE": "平均", "COUNT": "数値の個数",
-    "COUNTA": "空白以外の個数", "MIN": "最小値", "MAX": "最大値",
+    "SUM": "合計",
+    "AVERAGE": "平均",
+    "COUNT": "数値の個数",
+    "COUNTA": "空白以外の個数",
+    "MIN": "最小値",
+    "MAX": "最大値",
 }
 RANGE = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,7}):([A-Z]{1,3})([1-9][0-9]{0,7})?")
 
@@ -32,8 +37,12 @@ def integer(n, low=1, high=LOCAL_TAB_CELLS):
 
 
 def label(value, size=100):
-    return (isinstance(value, str) and 0 < len(value) <= size
-            and value.strip() == value and all(c.isprintable() or c == "　" for c in value))
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= size
+        and value.strip() == value
+        and all(c.isprintable() or c == "　" for c in value)
+    )
 
 
 def proposal_fields(plan):
@@ -84,19 +93,24 @@ class Pivot:
 
     def request(self, sheet_id):
         left, top, right, bottom = self.bounds
-        source = dict(sheetId=self.source_id, startColumnIndex=left, endColumnIndex=right,
-                      startRowIndex=top - 1)
+        source = dict(sheetId=self.source_id, startColumnIndex=left, endColumnIndex=right, startRowIndex=top - 1)
         if bottom is not None:
             source["endRowIndex"] = bottom
         pivot = {
             "source": source,
-            "rows": [dict(sourceColumnOffset=self.offset(col), showTotals=True,
-                          sortOrder="ASCENDING") for col in self.groups],
-            "values": [dict(sourceColumnOffset=self.offset(col), summarizeFunction=op, name=name)
-                       for op, col, name in self.metrics],
+            "rows": [
+                dict(sourceColumnOffset=self.offset(col), showTotals=True, sortOrder="ASCENDING") for col in self.groups
+            ],
+            "values": [
+                dict(sourceColumnOffset=self.offset(col), summarizeFunction=op, name=name)
+                for op, col, name in self.metrics
+            ],
             "valueLayout": "HORIZONTAL",
         }
-        return {"updateCells": {
-            "start": {"sheetId": sheet_id, "rowIndex": 0, "columnIndex": 0},
-            "rows": [{"values": [{"pivotTable": pivot}]}], "fields": "pivotTable",
-        }}
+        return {
+            "updateCells": {
+                "start": {"sheetId": sheet_id, "rowIndex": 0, "columnIndex": 0},
+                "rows": [{"values": [{"pivotTable": pivot}]}],
+                "fields": "pivotTable",
+            }
+        }

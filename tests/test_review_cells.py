@@ -6,26 +6,45 @@ import os
 import re
 import tempfile
 import tkinter as tk
-from tkinter import filedialog, messagebox
 import unittest
 from pathlib import Path
+from tkinter import filedialog, messagebox
 from types import SimpleNamespace
 from unittest import mock
 
 import as_person  # noqa: F401
-from spsheet_core import column as column_label, projects
-from spsheet_get import cell_exports, review_cells, review_cells_logic as rcl
-from spsheet_get.cell_args import (MAX_REASON, MAX_SUGGESTIONS, Suggestion,
-                                   build_parser, extract_spreadsheet_id, suggestion_from_args)
+from spsheet_core import column as column_label
+from spsheet_core import projects
+from spsheet_get import cell_exports, review_cells
+from spsheet_get import review_cells_logic as rcl
+from spsheet_get.cell_args import (
+    MAX_REASON,
+    MAX_SUGGESTIONS,
+    Suggestion,
+    build_parser,
+    extract_spreadsheet_id,
+    suggestion_from_args,
+)
 from spsheet_get.cell_fetch import candidates_from_response, fetch_book_sheets, fetch_candidates, typed_value
 from spsheet_get.cell_grid import GridView
-from spsheet_get.cell_selection import (MAX_FETCH_CELLS, TILE_COLS, TILE_ROWS, Candidate, CellRange,
-                                        SelectionStore, SheetInfo, approved_payload,
-                                        parse_range, proposal_keys, ranges_union_size, split_cell)
+from spsheet_get.cell_selection import (
+    MAX_FETCH_CELLS,
+    TILE_COLS,
+    TILE_ROWS,
+    Candidate,
+    CellRange,
+    SelectionStore,
+    SheetInfo,
+    approved_payload,
+    parse_range,
+    proposal_keys,
+    ranges_union_size,
+    split_cell,
+)
+from spsheet_get.redact import Pseudonyms
 from spsheet_get.review_cells import CellReview, CommandDialog, ConfirmDialog, main
 from spsheet_get.review_cells_logic import follow_up_command, write_payload
 from spsheet_get.structure import describe_error
-from spsheet_get.redact import Pseudonyms
 from tk_support import ImmediateWorker, find_named, pump, tk_root, tree_row, wait_until
 
 SID = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
@@ -46,35 +65,57 @@ class CellReviewTest(unittest.TestCase):
     def test_preserve_scalar_types_and_show_source_without_formula_text(self):
         requested = parse_range("'明細'!A1:C2")
         response = {
-            "sheets": [{
-                "properties": {"title": "明細"},
-                "data": [{
-                    "startRow": 0,
-                    "startColumn": 0,
-                    "rowData": [
-                        {"values": [
-                            {"userEnteredValue": {"formulaValue": "=秘密文字列"},
-                             "effectiveValue": {"numberValue": 12.345}, "formattedValue": "12.35"},
-                            {"userEnteredValue": {"numberValue": 12},
-                             "effectiveValue": {"numberValue": 12}, "formattedValue": "12.0"},
-                            {"userEnteredValue": {"boolValue": True},
-                             "effectiveValue": {"boolValue": True}, "formattedValue": "TRUE"},
-                        ]},
-                        {"values": [
-                            {"effectiveValue": {"errorValue": {"type": "REF", "message": "sensitive"}},
-                             "formattedValue": "#REF!"},
-                            {},
-                        ]},
+            "sheets": [
+                {
+                    "properties": {"title": "明細"},
+                    "data": [
+                        {
+                            "startRow": 0,
+                            "startColumn": 0,
+                            "rowData": [
+                                {
+                                    "values": [
+                                        {
+                                            "userEnteredValue": {"formulaValue": "=秘密文字列"},
+                                            "effectiveValue": {"numberValue": 12.345},
+                                            "formattedValue": "12.35",
+                                        },
+                                        {
+                                            "userEnteredValue": {"numberValue": 12},
+                                            "effectiveValue": {"numberValue": 12},
+                                            "formattedValue": "12.0",
+                                        },
+                                        {
+                                            "userEnteredValue": {"boolValue": True},
+                                            "effectiveValue": {"boolValue": True},
+                                            "formattedValue": "TRUE",
+                                        },
+                                    ]
+                                },
+                                {
+                                    "values": [
+                                        {
+                                            "effectiveValue": {"errorValue": {"type": "REF", "message": "sensitive"}},
+                                            "formattedValue": "#REF!",
+                                        },
+                                        {},
+                                    ]
+                                },
+                            ],
+                        }
                     ],
-                }],
-            }]
+                }
+            ]
         }
         candidates = candidates_from_response(response, requested)
-        self.assertEqual([(item.value_type, item.value, item.source) for item in candidates[:3]], [
-            ("number", 12.345, "formula"),
-            ("number", 12, "input"),
-            ("boolean", True, "input"),
-        ])
+        self.assertEqual(
+            [(item.value_type, item.value, item.source) for item in candidates[:3]],
+            [
+                ("number", 12.345, "formula"),
+                ("number", 12, "input"),
+                ("boolean", True, "input"),
+            ],
+        )
         self.assertEqual(candidates[3].value_type, "error")
         self.assertFalse(candidates[3].selectable)
         self.assertEqual(candidates[0].display_value, "12.35")
@@ -84,32 +125,52 @@ class CellReviewTest(unittest.TestCase):
 
     def test_candidates_can_be_bound_to_the_approved_tab_id(self):
         requested = parse_range("'名簿'!A1")
-        response = {"sheets": [{"properties": {"sheetId": 12, "title": "名簿"},
-                                "data": [{"rowData": [{"values": [{
-                                    "effectiveValue": {"stringValue": "合成値"}
-                                }]}]}]}]}
+        response = {
+            "sheets": [
+                {
+                    "properties": {"sheetId": 12, "title": "名簿"},
+                    "data": [{"rowData": [{"values": [{"effectiveValue": {"stringValue": "合成値"}}]}]}],
+                }
+            ]
+        }
         self.assertEqual(candidates_from_response(response, requested, expected_gid=12)[0].value, "合成値")
         with self.assertRaisesRegex(ValueError, "タブが変わりました"):
             candidates_from_response(response, requested, expected_gid=13)
 
     def test_cell_fetch_validates_grid_identity_bounds_and_epoch_request(self):
         requested = parse_range("'名簿'!A1")
-        payload = {"spreadsheetId": SID,
-                   "sheets": [{"properties": {"sheetId": 12, "title": "名簿", "sheetType": "GRID"},
-                              "data": [{"startRow": 0, "startColumn": 0, "rowData": [{"values": [
-                                  {"effectiveValue": {"stringValue": "合成値"}}
-                              ]}]}]}]}
+        payload = {
+            "spreadsheetId": SID,
+            "sheets": [
+                {
+                    "properties": {"sheetId": 12, "title": "名簿", "sheetType": "GRID"},
+                    "data": [
+                        {
+                            "startRow": 0,
+                            "startColumn": 0,
+                            "rowData": [{"values": [{"effectiveValue": {"stringValue": "合成値"}}]}],
+                        }
+                    ],
+                }
+            ],
+        }
         http = SimpleNamespace(fetch_sheet_metadata=mock.Mock(return_value=payload))
         client = SimpleNamespace(http_client=http)
-        self.assertEqual(fetch_candidates(client, SID, requested, expected_gid=12, epoch="epoch-1")[0].value,
-                         "合成値")
+        self.assertEqual(fetch_candidates(client, SID, requested, expected_gid=12, epoch="epoch-1")[0].value, "合成値")
         http.fetch_sheet_metadata.assert_called_once()
         self.assertIn("sheetType", http.fetch_sheet_metadata.call_args.kwargs["params"]["fields"])
         for invalid in (
             {"spreadsheetId": SID, "sheets": [{"properties": {"sheetId": 12, "title": "名簿", "sheetType": "OBJECT"}}]},
             {"spreadsheetId": SID, "sheets": [{"properties": {"sheetId": 13, "title": "名簿", "sheetType": "GRID"}}]},
-            {"spreadsheetId": SID, "sheets": [{"properties": {"sheetId": 12, "title": "名簿", "sheetType": "GRID"},
-                          "data": [{"startRow": 0, "startColumn": 1, "rowData": [{"values": [{}]}]}]}]},
+            {
+                "spreadsheetId": SID,
+                "sheets": [
+                    {
+                        "properties": {"sheetId": 12, "title": "名簿", "sheetType": "GRID"},
+                        "data": [{"startRow": 0, "startColumn": 1, "rowData": [{"values": [{}]}]}],
+                    }
+                ],
+            },
         ):
             http.fetch_sheet_metadata.return_value = invalid
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
@@ -141,36 +202,76 @@ class CellReviewTest(unittest.TestCase):
             Candidate("明細", "C1", "input", "boolean", True, "TRUE"),
         ]
         payload = approved_payload("sheet-id", candidates)
-        self.assertEqual(payload, {
-            "spreadsheet_id": "sheet-id",
-            "cells": [
-                {"sheet": "明細", "cell": "A1", "source": "formula",
-                 "value_type": "string", "value": "承認", "display_value": "承認"},
-                {"sheet": "明細", "cell": "C1", "source": "input",
-                 "value_type": "boolean", "value": True, "display_value": "TRUE"},
-            ],
-        })
+        self.assertEqual(
+            payload,
+            {
+                "spreadsheet_id": "sheet-id",
+                "cells": [
+                    {
+                        "sheet": "明細",
+                        "cell": "A1",
+                        "source": "formula",
+                        "value_type": "string",
+                        "value": "承認",
+                        "display_value": "承認",
+                    },
+                    {
+                        "sheet": "明細",
+                        "cell": "C1",
+                        "source": "input",
+                        "value_type": "boolean",
+                        "value": True,
+                        "display_value": "TRUE",
+                    },
+                ],
+            },
+        )
         self.assertIs(type(payload["cells"][1]["value"]), bool)
 
     def test_non_finite_number_and_unsupported_scalars_are_not_selectable(self):
-        for value in ({"numberValue": math.inf}, {"numberValue": False}, {"stringValue": None},
-                      {"boolValue": 1}, {"futureType": 1}):
+        for value in (
+            {"numberValue": math.inf},
+            {"numberValue": False},
+            {"stringValue": None},
+            {"boolValue": 1},
+            {"futureType": 1},
+        ):
             self.assertEqual(typed_value(value), ("unsupported", None))
 
 
 class SheetListTest(unittest.TestCase):
     def test_fetch_book_sheets_reads_grid_size_hidden_and_non_grid_sheets(self):
-        response = {"spreadsheetId": "sheet-id", "sheets": [
-            {"properties": {"title": "名簿", "sheetType": "GRID", "gridProperties": {"rowCount": 1000, "columnCount": 26}}},
-            {"properties": {"sheetId": 5, "title": "旧", "sheetType": "GRID", "hidden": True, "gridProperties": {"rowCount": 5, "columnCount": 3}}},
-            {"properties": {"sheetId": 7, "title": "グラフ", "sheetType": "OBJECT"}},
-        ]}
+        response = {
+            "spreadsheetId": "sheet-id",
+            "sheets": [
+                {
+                    "properties": {
+                        "title": "名簿",
+                        "sheetType": "GRID",
+                        "gridProperties": {"rowCount": 1000, "columnCount": 26},
+                    }
+                },
+                {
+                    "properties": {
+                        "sheetId": 5,
+                        "title": "旧",
+                        "sheetType": "GRID",
+                        "hidden": True,
+                        "gridProperties": {"rowCount": 5, "columnCount": 3},
+                    }
+                },
+                {"properties": {"sheetId": 7, "title": "グラフ", "sheetType": "OBJECT"}},
+            ],
+        }
         client = SimpleNamespace(http_client=SimpleNamespace(fetch_sheet_metadata=mock.Mock(return_value=response)))
-        self.assertEqual(fetch_book_sheets(client, "sheet-id")[1], [
-            SheetInfo("名簿", 1000, 26, False, True, 0),
-            SheetInfo("旧", 5, 3, True, True, 5),
-            SheetInfo("グラフ", 0, 0, False, False, 7),
-        ])
+        self.assertEqual(
+            fetch_book_sheets(client, "sheet-id")[1],
+            [
+                SheetInfo("名簿", 1000, 26, False, True, 0),
+                SheetInfo("旧", 5, 3, True, True, 5),
+                SheetInfo("グラフ", 0, 0, False, False, 7),
+            ],
+        )
         params = client.http_client.fetch_sheet_metadata.call_args.kwargs["params"]
         self.assertNotIn("data", params["fields"])
         self.assertIn("spreadsheetId", params["fields"])
@@ -188,36 +289,72 @@ class PureHelperTest(unittest.TestCase):
 
     def test_launch_arguments_become_a_suggestion_and_bad_ones_are_refused(self):
         parser = build_parser("x")
-        args = parser.parse_args(["--id", f"https://docs.google.com/spreadsheets/d/{SID}/edit", "--suggest", "'名簿'!A1:D1",
-                                  "--suggest", "'評価'!B2:C3", "--reason", "列の意味を\n確認する", "--save-as", "output/r.json"])
+        args = parser.parse_args(
+            [
+                "--id",
+                f"https://docs.google.com/spreadsheets/d/{SID}/edit",
+                "--suggest",
+                "'名簿'!A1:D1",
+                "--suggest",
+                "'評価'!B2:C3",
+                "--reason",
+                "列の意味を\n確認する",
+                "--save-as",
+                "output/r.json",
+            ]
+        )
         suggestion = suggestion_from_args(parser, args)
         self.assertEqual(suggestion.spreadsheet_id, SID)
         self.assertEqual([r.cells_a1 for r in suggestion.ranges], ["A1:D1", "B2:C3"])
         self.assertEqual(suggestion.reason, "列の意味を 確認する")
         self.assertEqual(suggestion.save_as, Path("output/r.json"))
         self.assertEqual(suggestion_from_args(parser, parser.parse_args([])), Suggestion())
-        for bad in (["--id", "nope"], ["--suggest", "A1:B2"], ["--suggest", "S!A1:Z999"],
-                    ["--reason", "あ" * (MAX_REASON + 1)], ["--suggest", "S!A1"] * (MAX_SUGGESTIONS + 1)):
+        for bad in (
+            ["--id", "nope"],
+            ["--suggest", "A1:B2"],
+            ["--suggest", "S!A1:Z999"],
+            ["--reason", "あ" * (MAX_REASON + 1)],
+            ["--suggest", "S!A1"] * (MAX_SUGGESTIONS + 1),
+        ):
             with self.subTest(bad=bad), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
                 suggestion_from_args(parser, parser.parse_args(bad))
 
     def test_structured_proposal_limits_and_conflicts(self):
         parser = build_parser()
-        args = ["--suggest", "S!A1:C3", "--purpose", "照合", "--range-note", "S!A1:C3", "氏名と点数",
-                "--mask-group", "生徒", "S!A1:A3"]
+        args = [
+            "--suggest",
+            "S!A1:C3",
+            "--purpose",
+            "照合",
+            "--range-note",
+            "S!A1:C3",
+            "氏名と点数",
+            "--mask-group",
+            "生徒",
+            "S!A1:A3",
+        ]
         suggestion = suggestion_from_args(parser, parser.parse_args(args))
         for part in ("照合", "氏名と点数", "生徒", "A1:A3"):
             self.assertIn(part, suggestion.description())
-        for extra in (["--mask-group", "別", "S!A2"], ["--mask-group", "別", "S!B4"],
-                      ["--range-note", "X!A1", "例"], ["--purpose", "長" * 101]):
+        for extra in (
+            ["--mask-group", "別", "S!A2"],
+            ["--mask-group", "別", "S!B4"],
+            ["--range-note", "X!A1", "例"],
+            ["--purpose", "長" * 101],
+        ):
             with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
                 suggestion_from_args(parser, parser.parse_args(args + extra))
 
     def test_main_opens_the_screen_and_prints_the_outcome_only_for_a_suggestion(self):
         for argv, prints in (([], False), (["--reason", "確認"], True)):
-            with self.subTest(argv=argv), mock.patch.object(tk, "Tk"), \
-                 mock.patch.object(review_cells, "CellReview", return_value=SimpleNamespace(saves=[], unsaved_at_close=0)), \
-                 contextlib.redirect_stdout(io.StringIO()) as out:
+            with (
+                self.subTest(argv=argv),
+                mock.patch.object(tk, "Tk"),
+                mock.patch.object(
+                    review_cells, "CellReview", return_value=SimpleNamespace(saves=[], unsaved_at_close=0)
+                ),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
                 main(argv, "x")
             self.assertEqual("保存: なし" in out.getvalue(), prints)
 
@@ -226,14 +363,17 @@ class PureHelperTest(unittest.TestCase):
         report = rcl.outcome_report(suggestion, [], 0)
         self.assertIn("保存: なし", report)
         self.assertIn("'名簿'!A1:B2: 保存なし", report)
-        saves = [(SID, frozenset({("名簿", 1, 1), ("名簿", 2, 2), ("名簿", 9, 9)})), ("other" * 6, frozenset({("評価", 1, 1)}))]
+        saves = [
+            (SID, frozenset({("名簿", 1, 1), ("名簿", 2, 2), ("名簿", 9, 9)})),
+            ("other" * 6, frozenset({("評価", 1, 1)})),
+        ]
         report = rcl.outcome_report(suggestion, saves, 2)
-        self.assertIn("保存: 1 回，計 3 セル", report)                  # the other spreadsheet's save is not counted
+        self.assertIn("保存: 1 回，計 3 セル", report)  # the other spreadsheet's save is not counted
         self.assertIn("'名簿'!A1:B2: 2/4 セルを保存", report)
         self.assertIn("'評価'!A1:A3: 保存なし", report)
         self.assertIn("提案範囲の外で保存: 1 セル", report)
         self.assertIn("保存されないまま閉じた選択: 2 件", report)
-        self.assertNotIn("json", report.lower())          # no file path, and no cell values
+        self.assertNotIn("json", report.lower())  # no file path, and no cell values
 
     def test_error_messages_are_actionable_and_do_not_echo_response_bodies(self):
         def api_error(status, body="秘密の本文 https://sheets.example/secret"):
@@ -241,9 +381,14 @@ class PureHelperTest(unittest.TestCase):
             exc.response = SimpleNamespace(status_code=status, text=body)
             return exc
 
-        for error, hint in ((api_error(403), "共有"), (api_error(404), "見つかりません"),
-                            (api_error(429), "待って"), (api_error(503), "HTTP 503"),
-                            (FileNotFoundError("C:/secret/key.json"), "鍵"), (TimeoutError("secret"), "タイムアウト")):
+        for error, hint in (
+            (api_error(403), "共有"),
+            (api_error(404), "見つかりません"),
+            (api_error(429), "待って"),
+            (api_error(503), "HTTP 503"),
+            (FileNotFoundError("C:/secret/key.json"), "鍵"),
+            (TimeoutError("secret"), "タイムアウト"),
+        ):
             message = describe_error(error)
             self.assertIn(hint, message)
             for private in ("秘密", "secret", "key.json"):
@@ -260,7 +405,9 @@ class PureHelperTest(unittest.TestCase):
             self.assertIn("spsheet-read structure", command)
             self.assertIn(f"--reviewed-cells '{destination}'", command)
             self.assertIn(f"-o '{destination.with_name('structure-reviewed.json')}'", command)
-            self.assertIn("'$(calc) `x.json'", follow_up_command(SID, Path("$(calc) `x.json")))  # nothing expands inside single quotes
+            self.assertIn(
+                "'$(calc) `x.json'", follow_up_command(SID, Path("$(calc) `x.json"))
+            )  # nothing expands inside single quotes
 
     def test_quoted_always_uses_literal_single_quotes(self):
         # PowerShell also ends a literal at ‘ ’ ‚ ‛, so those are doubled too.
@@ -311,17 +458,29 @@ class SelectionStoreTest(unittest.TestCase):
         store = SelectionStore()
         store.reset(SID, ["名簿", "評価"])
         store.update(CellRange("評価", 1, 1, 2, 2), [number("評価", "A1", 80), string("評価", "B1", "山田")])
-        store.update(CellRange("名簿", 1, 1, 2, 2), [string("名簿", "B2", "山田"), string("名簿", "A1", "氏名"),
-                                                   Candidate("名簿", "A2", "blank", "blank", None, "")])
+        store.update(
+            CellRange("名簿", 1, 1, 2, 2),
+            [
+                string("名簿", "B2", "山田"),
+                string("名簿", "A1", "氏名"),
+                Candidate("名簿", "A2", "blank", "blank", None, ""),
+            ],
+        )
         return store
 
     def test_proposal_uses_the_union_and_distinguishes_reasons_for_absence(self):
         store = self.make()
         row = CellRange("名簿", 1, 1, 1, 5)
         store.mark_loaded(row)
-        store.update(row, [string("名簿", "A1", "private-canary"), number("名簿", "B1", 1),
-                           Candidate("名簿", "C1", "formula", "error", None, "#N/A"),
-                           Candidate("名簿", "D1", "input", "unsupported", None, "")])
+        store.update(
+            row,
+            [
+                string("名簿", "A1", "private-canary"),
+                number("名簿", "B1", 1),
+                Candidate("名簿", "C1", "formula", "error", None, "#N/A"),
+                Candidate("名簿", "D1", "input", "unsupported", None, ""),
+            ],
+        )
         store.set_selected([("評価", 1, 1), ("名簿", 1, 2)], True)
         issues = " ".join(rcl.proposal_issues(store, [row, row, CellRange("名簿", 21, 1, 21, 1)]))
         for item in ("提案範囲外", "提案内 1/6", "未取得 1", "空欄 1", "未選択 1", "エラー 1", "非対応 1"):
@@ -340,13 +499,13 @@ class SelectionStoreTest(unittest.TestCase):
         store.set_selected([("S", i, 1) for i in range(1, 5)] + [("T", 1, 1)], True)
         found = list(store.search_matches("^N[0-9]{7}$", "正規表現"))
         self.assertEqual(found, [("S", 2, 1), ("S", 4, 1), ("T", 1, 1)])
-        self.assertEqual(list(store.search_matches("N9999999", "完全一致", areas=[CellRange("S", 1, 1, 5, 1)])),
-                         [("S", 5, 1)])
+        self.assertEqual(
+            list(store.search_matches("N9999999", "完全一致", areas=[CellRange("S", 1, 1, 5, 1)])), [("S", 5, 1)]
+        )
         store.apply_groups(dict.fromkeys(found, "ID"))
         self.assertEqual(list(store.search_matches("N0123456", "完全一致")), found[:2])
         self.assertEqual(list(store.search_matches("N", "部分一致", sheet="T")), found[-1:])
-        self.assertEqual(list(store.search_matches("N", "部分一致", areas=[CellRange("S", 3, 1, 3, 1)])),
-                         [("S", 3, 1)])
+        self.assertEqual(list(store.search_matches("N", "部分一致", areas=[CellRange("S", 3, 1, 3, 1)])), [("S", 3, 1)])
         shared = [c.value for c in store.selected_candidates()]
         self.assertEqual(shared, ["team123456", "〈仮名1〉", "担当：N0123456", "〈仮名1〉", "〈仮名2〉"])
 
@@ -359,8 +518,10 @@ class SelectionStoreTest(unittest.TestCase):
         self.assertTrue(store.is_masked(name))
         store.apply_groups({num: "標準"})
         store.set_selected([("名簿", 1, 1)], True)
-        self.assertEqual([(c.value_type, c.value) for c in store.selected_candidates()],
-                         [("string", "氏名"), ("string", "〈仮名1〉"), ("string", "〈仮名2〉")])
+        self.assertEqual(
+            [(c.value_type, c.value) for c in store.selected_candidates()],
+            [("string", "氏名"), ("string", "〈仮名1〉"), ("string", "〈仮名2〉")],
+        )
         store.apply_groups({num: None, name: None})
         self.assertEqual([c.value for c in store.selected_candidates()], ["氏名", "山田", 80])
 
@@ -377,9 +538,15 @@ class SelectionStoreTest(unittest.TestCase):
         store = SelectionStore()
         store.reset(SID, ["A", "B"])
         for tab in store.sheet_order:
-            store.update(CellRange(tab, 1, 1, 1, 4), [
-                number(tab, "A1", 123), string(tab, "B1", "123"),
-                number(tab, "C1", 123), string(tab, "D1", "〈仮名1〉")])
+            store.update(
+                CellRange(tab, 1, 1, 1, 4),
+                [
+                    number(tab, "A1", 123),
+                    string(tab, "B1", "123"),
+                    number(tab, "C1", 123),
+                    string(tab, "D1", "〈仮名1〉"),
+                ],
+            )
             store.set_selected([(tab, 1, i) for i in range(1, 5)], True)
         before = store.count
         areas = [(parse_range(f"{tab}!A1:B1"), "生徒") for tab in store.sheet_order]
@@ -389,10 +556,13 @@ class SelectionStoreTest(unittest.TestCase):
         store.apply_groups(targets)
         self.assertEqual(store.count, before)
         saved = store.selected_candidates()
-        self.assertEqual([c.value for c in saved], ["〈仮名2〉", "〈仮名3〉", "〈仮名4〉", "〈仮名1〉",
-                                                     "〈仮名2〉", "〈仮名3〉", 123, "〈仮名1〉"])
-        self.assertTrue(all(c.value_type == "string" and c.display_value == c.value
-                            for c in saved if store.is_masked(store.key(c))))
+        self.assertEqual(
+            [c.value for c in saved],
+            ["〈仮名2〉", "〈仮名3〉", "〈仮名4〉", "〈仮名1〉", "〈仮名2〉", "〈仮名3〉", 123, "〈仮名1〉"],
+        )
+        self.assertTrue(
+            all(c.value_type == "string" and c.display_value == c.value for c in saved if store.is_masked(store.key(c)))
+        )
         keys = store.selected_keys()
         store.apply_groups({("A", 1, 1): "別"})
         self.assertNotEqual(keys, store.selected_keys())
@@ -403,8 +573,10 @@ class SelectionStoreTest(unittest.TestCase):
         store = SelectionStore()
         store.reset(SID, ["S"])
         loaded = CellRange("S", 1, 1, 1, 3)
-        store.update(loaded, [Candidate("S", "A1", "formula", "blank", None, ""),
-                              Candidate("S", "B1", "formula", "string", "", "")])
+        store.update(
+            loaded,
+            [Candidate("S", "A1", "formula", "blank", None, ""), Candidate("S", "B1", "formula", "string", "", "")],
+        )
         store.mark_loaded(loaded)
         area = CellRange("S", 1, 1, 1, 4)
         store.include_loaded_blanks(area)
@@ -425,8 +597,9 @@ class SelectionStoreTest(unittest.TestCase):
         store.set_selected([("評価", 1, 1), ("名簿", 2, 2), ("名簿", 1, 1)], True)
         payload = store.payload()
         self.assertEqual(payload["spreadsheet_id"], SID)
-        self.assertEqual([(c["sheet"], c["cell"]) for c in payload["cells"]],
-                         [("名簿", "A1"), ("名簿", "B2"), ("評価", "A1")])
+        self.assertEqual(
+            [(c["sheet"], c["cell"]) for c in payload["cells"]], [("名簿", "A1"), ("名簿", "B2"), ("評価", "A1")]
+        )
 
     def test_read_plan_splits_around_loaded_tiles_and_caps_each_request(self):
         store = SelectionStore()
@@ -439,23 +612,28 @@ class SelectionStoreTest(unittest.TestCase):
         next_box = store.plan(area, 1000, 1000)
         self.assertIsNotNone(next_box)
         self.assertLessEqual(next_box.size, MAX_FETCH_CELLS)
-        self.assertFalse(any(store.is_loaded("大表", row, col)
-                             for row in range(next_box.first_row, next_box.last_row + 1, 20)
-                             for col in range(next_box.first_col, next_box.last_col + 1, 10)))
+        self.assertFalse(
+            any(
+                store.is_loaded("大表", row, col)
+                for row in range(next_box.first_row, next_box.last_row + 1, 20)
+                for col in range(next_box.first_col, next_box.last_col + 1, 10)
+            )
+        )
         self.assertIsNone(store.plan(CellRange("大表", 1001, 1, 1100, 10), 1000, 1000))
 
     def test_reloading_a_range_drops_choices_whose_value_changed(self):
         store = self.make()
         store.set_selected([("名簿", 1, 1), ("名簿", 2, 2)], True)
-        dropped = store.update(CellRange("名簿", 1, 1, 2, 2),
-                               [string("名簿", "A1", "氏名"), string("名簿", "B2", "別人")])
+        dropped = store.update(
+            CellRange("名簿", 1, 1, 2, 2), [string("名簿", "A1", "氏名"), string("名簿", "B2", "別人")]
+        )
         self.assertEqual(dropped, 1)
         self.assertTrue(store.is_selected(("名簿", 1, 1)))
         self.assertFalse(store.is_selected(("名簿", 2, 2)))
 
     def test_masked_strings_get_stable_pseudonyms_and_numbers_stay_readable(self):
         store = self.make()
-        store.set_selected([("名簿", 1, 1)], True)                                   # header, kept as is
+        store.set_selected([("名簿", 1, 1)], True)  # header, kept as is
         store.set_selected([("名簿", 2, 2), ("評価", 1, 2), ("評価", 1, 1)], True)
         store.apply_groups({("名簿", 2, 2): "生徒", ("評価", 1, 2): "生徒"})
         cells = {(c["sheet"], c["cell"]): c for c in store.payload()["cells"]}
@@ -470,7 +648,9 @@ class SelectionStoreTest(unittest.TestCase):
     def test_pseudonyms_differ_per_string_and_never_leak_through_the_shown_list(self):
         store = SelectionStore()
         store.reset(SID, ["S"])
-        store.update(CellRange("S", 1, 1, 3, 1), [string("S", "A1", "甲"), string("S", "A2", "乙"), string("S", "A3", "甲")])
+        store.update(
+            CellRange("S", 1, 1, 3, 1), [string("S", "A1", "甲"), string("S", "A2", "乙"), string("S", "A3", "甲")]
+        )
         store.set_selected([("S", 1, 1), ("S", 2, 1), ("S", 3, 1)], True)
         store.apply_groups(store.mask_targets([(None, "共通")]))
         self.assertEqual([c.value for c in store.selected_candidates()], ["〈仮名1〉", "〈仮名2〉", "〈仮名1〉"])
@@ -524,8 +704,10 @@ class SelectionStoreTest(unittest.TestCase):
         self.assertTrue(store.is_masked(key))
         store.apply_delta(delta)
         self.assertEqual(store.group_for(key), "生徒")
-        for item in (Candidate("名簿", "B2", "input", "string", "山田", "別表示"),
-                     Candidate("名簿", "B2", "formula", "string", "山田", "山田")):
+        for item in (
+            Candidate("名簿", "B2", "input", "string", "山田", "別表示"),
+            Candidate("名簿", "B2", "formula", "string", "山田", "山田"),
+        ):
             self.assertEqual(store.update(area, [item]), 1)
             store.apply_delta(delta)
             self.assertFalse(store.is_selected(key))
@@ -563,17 +745,14 @@ class SelectionStoreTest(unittest.TestCase):
                 boxes, covered = [], set()
                 while (box := store.plan(area, rows, cols)) is not None:
                     self.assertLessEqual(box.size, MAX_FETCH_CELLS)
-                    tile_rows = range((box.first_row - 1) // TILE_ROWS,
-                                      (box.last_row - 1) // TILE_ROWS + 1)
-                    tile_cols = range((box.first_col - 1) // TILE_COLS,
-                                      (box.last_col - 1) // TILE_COLS + 1)
+                    tile_rows = range((box.first_row - 1) // TILE_ROWS, (box.last_row - 1) // TILE_ROWS + 1)
+                    tile_cols = range((box.first_col - 1) // TILE_COLS, (box.last_col - 1) // TILE_COLS + 1)
                     tiles = {(row, col) for row in tile_rows for col in tile_cols}
                     self.assertFalse(covered & tiles)
                     covered |= tiles
                     boxes.append(box)
                     store.mark_loaded(box)
-                expected = ((rows + TILE_ROWS - 1) // TILE_ROWS
-                            * ((cols + TILE_COLS - 1) // TILE_COLS))
+                expected = (rows + TILE_ROWS - 1) // TILE_ROWS * ((cols + TILE_COLS - 1) // TILE_COLS)
                 self.assertEqual(len(covered), expected)
                 self.assertTrue(boxes)
 
@@ -602,20 +781,31 @@ class SelectionStoreTest(unittest.TestCase):
         store = SelectionStore()
         store.reset(SID, ["S"])
         box = CellRange("S", 2, 1, 5, 2)
-        store.update(box, [string("S", "A5", "a5"), string("S", "B2", "b2"), string("S", "B3", "b3"),
-                           string("S", "B4", "b4"), string("S", "B5", "b5")])
+        store.update(
+            box,
+            [
+                string("S", "A5", "a5"),
+                string("S", "B2", "b2"),
+                string("S", "B3", "b3"),
+                string("S", "B4", "b4"),
+                string("S", "B5", "b5"),
+            ],
+        )
         store.mark_loaded(box)
         store.apply_groups({("S", 3, 2): "先行", ("S", 5, 2): "先行"})
         selected = [("S", 2, 2), ("S", 4, 2), ("S", 5, 1)]
         store.set_selected(selected, True)
         areas = [CellRange("S", 2, 2, 5, 2), CellRange("S", 3, 2, 4, 2), CellRange("S", 2, 2, 2, 2)]
-        self.assertEqual(store.selected_keys_in_areas(areas),
-                         [("S", 2, 2), ("S", 4, 2)])
+        self.assertEqual(store.selected_keys_in_areas(areas), [("S", 2, 2), ("S", 4, 2)])
         self.assertEqual(ranges_union_size(areas), 4)
-        self.assertEqual(store.mask_targets([(area, "後") for area in areas], selected_only=True),
-                         {("S", 2, 2): "後", ("S", 4, 2): "後"})
-        self.assertEqual(set(store.mask_targets([(area, "全体") for area in areas])),
-                         {("S", 2, 2), ("S", 3, 2), ("S", 4, 2), ("S", 5, 2)})
+        self.assertEqual(
+            store.mask_targets([(area, "後") for area in areas], selected_only=True),
+            {("S", 2, 2): "後", ("S", 4, 2): "後"},
+        )
+        self.assertEqual(
+            set(store.mask_targets([(area, "全体") for area in areas])),
+            {("S", 2, 2), ("S", 3, 2), ("S", 4, 2), ("S", 5, 2)},
+        )
         store.apply_groups(store.mask_targets([(area, "後") for area in areas], selected_only=True))
         self.assertEqual([store.group_for(key) for key in selected], ["後", "後", None])
         self.assertEqual((store.group_for(("S", 3, 2)), store.group_for(("S", 5, 2))), ("先行", "先行"))
@@ -629,9 +819,15 @@ class SelectionStoreTest(unittest.TestCase):
         store = SelectionStore()
         store.reset(SID, ["S"])
         box = CellRange("S", 2, 2, 6, 2)
-        store.update(box, [string("S", "B2", "a"), number("S", "B3", 1),
-                           Candidate("S", "B5", "input", "boolean", True, "TRUE"),
-                           string("S", "B6", "late")])
+        store.update(
+            box,
+            [
+                string("S", "B2", "a"),
+                number("S", "B3", 1),
+                Candidate("S", "B5", "input", "boolean", True, "TRUE"),
+                string("S", "B6", "late"),
+            ],
+        )
         store.mark_loaded(box)
         store.include_loaded_blanks(box)
         store.set_selected([("S", 2, 2), ("S", 3, 2), ("S", 4, 2), ("S", 5, 2)], True)
@@ -639,22 +835,44 @@ class SelectionStoreTest(unittest.TestCase):
         targets = store.mask_targets([(area, "g") for area in areas], selected_only=True)
         self.assertEqual(set(targets), {("S", 2, 2), ("S", 3, 2)})
         report = rcl.mask_change_report(store, areas, targets, targets, selected_only=True)
-        self.assertEqual((report.added_changed, report.unadded_changed, report.unchanged,
-                          report.blank_excluded, report.boolean_excluded, report.added_total,
-                          report.unadded_total), (2, 0, 0, 1, 1, 4, 0))
+        self.assertEqual(
+            (
+                report.added_changed,
+                report.unadded_changed,
+                report.unchanged,
+                report.blank_excluded,
+                report.boolean_excluded,
+                report.added_total,
+                report.unadded_total,
+            ),
+            (2, 0, 0, 1, 1, 4, 0),
+        )
         store.apply_groups({("S", 2, 2): "g"})
-        changed = {key: value for key, value in targets.items()
-                   if store.group_for(key) != value or store.is_proposed_mask(key)}
+        changed = {
+            key: value for key, value in targets.items() if store.group_for(key) != value or store.is_proposed_mask(key)
+        }
         report = rcl.mask_change_report(store, areas, targets, changed, selected_only=True)
         self.assertEqual((report.added_changed, report.unchanged), (1, 1))
 
         whole_targets = store.mask_targets([(box, "g")])
-        whole_changed = {key: value for key, value in whole_targets.items()
-                         if store.group_for(key) != value or store.is_proposed_mask(key)}
+        whole_changed = {
+            key: value
+            for key, value in whole_targets.items()
+            if store.group_for(key) != value or store.is_proposed_mask(key)
+        }
         report = rcl.mask_change_report(store, [box], whole_targets, whole_changed, fully_loaded=True)
-        self.assertEqual((report.added_changed, report.unadded_changed, report.unchanged,
-                          report.blank_excluded, report.boolean_excluded, report.added_total,
-                          report.unadded_total), (1, 1, 1, 1, 1, 4, 1))
+        self.assertEqual(
+            (
+                report.added_changed,
+                report.unadded_changed,
+                report.unchanged,
+                report.blank_excluded,
+                report.boolean_excluded,
+                report.added_total,
+                report.unadded_total,
+            ),
+            (1, 1, 1, 1, 1, 4, 1),
+        )
 
     def test_mask_report_never_infers_unread_cells_as_blank_for_clear(self):
         store = SelectionStore()
@@ -679,10 +897,20 @@ def fake_client(sheets, log):
     def fetch(spreadsheet_id, params):
         log.append((spreadsheet_id, params))
         if "ranges" not in params:
-            return {"spreadsheetId": spreadsheet_id,
-                    "sheets": [{"properties": {"sheetId": sheet_id(s.title), "title": s.title, "sheetType": "GRID",
-                                               "gridProperties": {"rowCount": s.rows, "columnCount": s.cols}}}
-                               for s in sheets]}
+            return {
+                "spreadsheetId": spreadsheet_id,
+                "sheets": [
+                    {
+                        "properties": {
+                            "sheetId": sheet_id(s.title),
+                            "title": s.title,
+                            "sheetType": "GRID",
+                            "gridProperties": {"rowCount": s.rows, "columnCount": s.cols},
+                        }
+                    }
+                    for s in sheets
+                ],
+            }
         sheet_part, cells_part = params["ranges"].rsplit("!", 1)
         first, last = (split_cell(part) for part in cells_part.split(":"))
         requested = CellRange(sheet_part.strip("'").replace("''", "'"), first[0], first[1], last[0], last[1])
@@ -697,11 +925,17 @@ def fake_client(sheets, log):
                 typed = {"stringValue" if isinstance(value, str) else "numberValue": value}
                 values.append({"userEnteredValue": typed, "effectiveValue": typed.copy(), "formattedValue": str(value)})
             rows.append({"values": values})
-        return {"spreadsheetId": spreadsheet_id,
-                "sheets": [{"properties": {"sheetId": sheet_id(requested.sheet), "title": requested.sheet,
-                                              "sheetType": "GRID"},
-                            "data": [{"startRow": requested.first_row - 1, "startColumn": requested.first_col - 1,
-                                      "rowData": rows}]}]}
+        return {
+            "spreadsheetId": spreadsheet_id,
+            "sheets": [
+                {
+                    "properties": {"sheetId": sheet_id(requested.sheet), "title": requested.sheet, "sheetType": "GRID"},
+                    "data": [
+                        {"startRow": requested.first_row - 1, "startColumn": requested.first_col - 1, "rowData": rows}
+                    ],
+                }
+            ],
+        }
 
     return SimpleNamespace(http_client=SimpleNamespace(fetch_sheet_metadata=fetch))
 
@@ -730,7 +964,9 @@ class MaskScopeActionTest(unittest.TestCase):
         app.refresh_selection = mock.Mock()
         app._load_calls = []
         app._load_ranges_then = lambda areas, on_complete, **kw: (
-            app._load_calls.append((tuple(areas), kw)), on_complete())
+            app._load_calls.append((tuple(areas), kw)),
+            on_complete(),
+        )
         return app
 
     def load(self, app, cells, *, loaded=True):
@@ -742,9 +978,17 @@ class MaskScopeActionTest(unittest.TestCase):
 
     def test_added_only_scope_never_loads_unread_tiles_and_preserves_other_masks(self):
         app = self.make_app("added")
-        self.load(app, [(2, 2, string("S", "B2", "b2")), (3, 2, string("S", "B3", "b3")),
-                        (4, 2, string("S", "B4", "b4")),
-                        (5, 2, string("S", "B5", "b5")), (5, 1, string("S", "A5", "a5"))], loaded=False)
+        self.load(
+            app,
+            [
+                (2, 2, string("S", "B2", "b2")),
+                (3, 2, string("S", "B3", "b3")),
+                (4, 2, string("S", "B4", "b4")),
+                (5, 2, string("S", "B5", "b5")),
+                (5, 1, string("S", "A5", "a5")),
+            ],
+            loaded=False,
+        )
         app.store.mark_loaded(CellRange("S", 2, 2, 2, 2))
         app.store.mark_loaded(CellRange("S", 4, 2, 4, 2))
         app.store.mark_loaded(CellRange("S", 5, 1, 5, 1))
@@ -802,8 +1046,16 @@ class MaskScopeActionTest(unittest.TestCase):
 
     def test_added_only_is_default_and_never_switches_to_whole_or_loads(self):
         app = self.make_app(None)
-        self.load(app, [(2, 2, string("S", "B2", "b2")), (3, 2, string("S", "B3", "b3")),
-                        (4, 2, string("S", "B4", "b4")), (5, 2, string("S", "B5", "b5"))], loaded=False)
+        self.load(
+            app,
+            [
+                (2, 2, string("S", "B2", "b2")),
+                (3, 2, string("S", "B3", "b3")),
+                (4, 2, string("S", "B4", "b4")),
+                (5, 2, string("S", "B5", "b5")),
+            ],
+            loaded=False,
+        )
         app.store.mark_loaded(CellRange("S", 2, 2, 2, 2))
         app.store.mark_loaded(CellRange("S", 4, 2, 4, 2))
         app.range_text.set("B2:B5")
@@ -825,9 +1077,16 @@ class MaskScopeActionTest(unittest.TestCase):
 
     def test_whole_range_includes_unselected_with_one_undo_redo(self):
         app = self.make_app("whole")
-        self.load(app, [(2, 2, string("S", "B2", "b2")), (3, 2, string("S", "B3", "b3")),
-                        (4, 2, string("S", "B4", "b4")), (5, 2, string("S", "B5", "b5")),
-                        (5, 1, string("S", "A5", "a5"))])
+        self.load(
+            app,
+            [
+                (2, 2, string("S", "B2", "b2")),
+                (3, 2, string("S", "B3", "b3")),
+                (4, 2, string("S", "B4", "b4")),
+                (5, 2, string("S", "B5", "b5")),
+                (5, 1, string("S", "A5", "a5")),
+            ],
+        )
         app.store.set_selected([("S", 2, 2), ("S", 4, 2), ("S", 5, 1)], True)
         app.range_text.set("B2:B5, B3:B4")
         app.change_mask()
@@ -878,9 +1137,9 @@ class MaskScopeActionTest(unittest.TestCase):
     def test_added_only_mask_skips_blank_and_boolean_and_undoes_once(self):
         app = self.make_app("added")
         box = CellRange("S", 2, 2, 5, 2)
-        app.store.update(box, [string("S", "B2", "b2"),
-                               Candidate("S", "B3", "input", "boolean", True, "TRUE"),
-                               number("S", "B5", 5)])
+        app.store.update(
+            box, [string("S", "B2", "b2"), Candidate("S", "B3", "input", "boolean", True, "TRUE"), number("S", "B5", 5)]
+        )
         app.store.mark_loaded(box)
         app.store.include_loaded_blanks(box)
         app.store.set_selected([("S", row, 2) for row in range(2, 6)], True)
@@ -897,11 +1156,11 @@ class MaskScopeActionTest(unittest.TestCase):
 
     def test_added_only_keeps_proposed_vs_manual_and_unselected_proposed_mask(self):
         app = self.make_app("added")
-        self.load(app, [(2, 2, string("S", "B2", "b2")), (4, 2, string("S", "B4", "b4")),
-                        (5, 2, string("S", "B5", "b5"))])
+        self.load(
+            app, [(2, 2, string("S", "B2", "b2")), (4, 2, string("S", "B4", "b4")), (5, 2, string("S", "B5", "b5"))]
+        )
         app.store.set_selected([("S", 2, 2), ("S", 4, 2)], True)
-        app.store.apply_groups({("S", 2, 2): "受講者", ("S", 4, 2): "受講者", ("S", 5, 2): "受講者"},
-                               proposed=True)
+        app.store.apply_groups({("S", 2, 2): "受講者", ("S", 4, 2): "受講者", ("S", 5, 2): "受講者"}, proposed=True)
         app.store.apply_groups({("S", 4, 2): "受講者"})
         app.range_text.set("B2:B5")
         with mock.patch.object(messagebox, "askokcancel", return_value=True):
@@ -931,8 +1190,11 @@ class MaskScopeActionTest(unittest.TestCase):
 
     def test_right_click_quick_mask_uses_current_scope_without_loading(self):
         app = self.make_app("added")
-        self.load(app, [(2, 2, string("S", "B2", "b2")), (4, 2, string("S", "B4", "b4")),
-                        (5, 2, string("S", "B5", "b5"))], loaded=False)
+        self.load(
+            app,
+            [(2, 2, string("S", "B2", "b2")), (4, 2, string("S", "B4", "b4")), (5, 2, string("S", "B5", "b5"))],
+            loaded=False,
+        )
         app.store.mark_loaded(CellRange("S", 2, 2, 2, 2))
         app.store.mark_loaded(CellRange("S", 4, 2, 4, 2))
         app.store.apply_groups({("S", 5, 2): "先行"})
@@ -995,6 +1257,7 @@ class MaskScopeActionTest(unittest.TestCase):
         self.assertEqual(app.range_text.get(), "B2:B5")
         self.assertEqual(len(app._undo_stack), 1)
 
+
 class SearchResultsUsableTest(unittest.TestCase):
     def test_stale_generation_changed_values_or_empty_hits_are_not_actionable(self):
         store = SelectionStore()
@@ -1004,29 +1267,29 @@ class SearchResultsUsableTest(unittest.TestCase):
         store.mark_loaded(box)
         hits = [("S", 1, 1), ("S", 2, 1)]
         originals = {key: store.get(*key) for key in hits}
-        self.assertTrue(rcl.search_results_usable(hits, originals, store,
-                                                 results_generation=3, search_generation=3))
-        self.assertFalse(rcl.search_results_usable(hits, originals, store,
-                                                  results_generation=2, search_generation=3))
-        self.assertFalse(rcl.search_results_usable([], {}, store,
-                                                  results_generation=3, search_generation=3))
+        self.assertTrue(rcl.search_results_usable(hits, originals, store, results_generation=3, search_generation=3))
+        self.assertFalse(rcl.search_results_usable(hits, originals, store, results_generation=2, search_generation=3))
+        self.assertFalse(rcl.search_results_usable([], {}, store, results_generation=3, search_generation=3))
         store.update(CellRange("S", 1, 1, 1, 1), [string("S", "A1", "changed")])
-        self.assertFalse(rcl.search_results_usable(hits, originals, store,
-                                                  results_generation=3, search_generation=3))
+        self.assertFalse(rcl.search_results_usable(hits, originals, store, results_generation=3, search_generation=3))
 
 
 class StaleRevalidationTest(unittest.TestCase):
     def test_still_matching_search_keys_rechecks_loaded_values_only(self):
         store = SelectionStore()
         store.reset(SID, ["S"])
-        store.update(CellRange("S", 1, 1, 3, 1), [
-            string("S", "A1", "対象"), string("S", "A2", "対象y"), string("S", "A3", "別物")])
+        store.update(
+            CellRange("S", 1, 1, 3, 1),
+            [string("S", "A1", "対象"), string("S", "A2", "対象y"), string("S", "A3", "別物")],
+        )
         store.mark_loaded(CellRange("S", 1, 1, 4, 1))  # A4 is loaded and blank; A9 was never loaded
-        matches = {("S", 1, 1): string("S", "A1", "対象"),
-                   ("S", 2, 1): string("S", "A2", "対象x"),
-                   ("S", 3, 1): string("S", "A3", "対象"),
-                   ("S", 4, 1): string("S", "A4", "対象"),
-                   ("S", 9, 1): string("S", "A9", "対象")}
+        matches = {
+            ("S", 1, 1): string("S", "A1", "対象"),
+            ("S", 2, 1): string("S", "A2", "対象x"),
+            ("S", 3, 1): string("S", "A3", "対象"),
+            ("S", 4, 1): string("S", "A4", "対象"),
+            ("S", 9, 1): string("S", "A9", "対象"),
+        }
         kept, excluded = rcl.still_matching_search_keys(list(matches), matches, "対象", "部分一致", store)
         self.assertEqual(set(kept), {("S", 1, 1), ("S", 2, 1), ("S", 9, 1)})
         self.assertEqual(excluded, 2)
@@ -1034,10 +1297,8 @@ class StaleRevalidationTest(unittest.TestCase):
     def test_still_matching_search_keys_rechecks_regex_changes(self):
         store = SelectionStore()
         store.reset(SID, ["S"])
-        store.update(CellRange("S", 1, 1, 2, 1), [
-            string("S", "A1", "N7654321"), string("S", "A2", "別物")])
-        matches = {("S", 1, 1): string("S", "A1", "N1234567"),
-                   ("S", 2, 1): string("S", "A2", "N1234567")}
+        store.update(CellRange("S", 1, 1, 2, 1), [string("S", "A1", "N7654321"), string("S", "A2", "別物")])
+        matches = {("S", 1, 1): string("S", "A1", "N1234567"), ("S", 2, 1): string("S", "A2", "N1234567")}
         kept, excluded = rcl.still_matching_search_keys(list(matches), matches, r"^N[0-9]{7}$", "正規表現", store)
         self.assertEqual(set(kept), {("S", 1, 1)})
         self.assertEqual(excluded, 1)
@@ -1045,8 +1306,9 @@ class StaleRevalidationTest(unittest.TestCase):
     def test_regex_mask_revalidation_skips_stale_and_flags_changed_unmatched(self):
         store = SelectionStore()
         store.reset(SID, ["S"])
-        store.update(CellRange("S", 1, 1, 3, 1), [
-            string("S", "A1", "one"), string("S", "A2", "two"), string("S", "A3", "three")])
+        store.update(
+            CellRange("S", 1, 1, 3, 1), [string("S", "A1", "one"), string("S", "A2", "two"), string("S", "A3", "three")]
+        )
         keys = [("S", 1, 1), ("S", 2, 1), ("S", 3, 1)]
         captured = [store.get(*key) for key in keys]
         store.update(CellRange("S", 1, 1, 1, 1), [string("S", "A1", "changed")])
@@ -1058,8 +1320,9 @@ class StaleRevalidationTest(unittest.TestCase):
     def test_selection_snapshot_detects_only_target_changes(self):
         store = SelectionStore()
         store.reset(SID, ["S"])
-        store.update(CellRange("S", 1, 1, 2, 2), [
-            string("S", "A1", "one"), string("S", "A2", "two"), string("S", "B1", "other")])
+        store.update(
+            CellRange("S", 1, 1, 2, 2), [string("S", "A1", "one"), string("S", "A2", "two"), string("S", "B1", "other")]
+        )
         store.set_selected([("S", 1, 1), ("S", 2, 1)], True)
         snapshot = rcl.selection_snapshot(store)
         self.assertFalse(rcl.selection_snapshot_changed(store, snapshot))
@@ -1217,6 +1480,7 @@ class SheetSwitchTest(unittest.TestCase):
         def confirm(_candidates):
             app._include_sheet_names = include
             return action
+
         return confirm
 
     def test_sheet_name_choice_is_one_time_and_independent_of_value_masking(self):
@@ -1250,9 +1514,12 @@ class SheetSwitchTest(unittest.TestCase):
                 self.assertIsNone(app.release)
                 # The private save keeps the legacy payload, unaffected by the choice.
                 app.confirm_values = self._decide(app, "private", include=True)
-                with mock.patch.object(cell_exports, "save_private",
-                                        return_value=Path("synthetic-private.json")) as save_private, \
-                        mock.patch.object(messagebox, "showinfo"):
+                with (
+                    mock.patch.object(
+                        cell_exports, "save_private", return_value=Path("synthetic-private.json")
+                    ) as save_private,
+                    mock.patch.object(messagebox, "showinfo"),
+                ):
                     app.save()
                 private_payload = save_private.call_args.args[0]
                 if mask_sheet_names:
@@ -1276,10 +1543,19 @@ class SheetSwitchTest(unittest.TestCase):
         app._cancel_timers = mock.Mock()
         key = ("名簿", 1, 1)
         app.pending_denials = {key}
-        payload = {"spreadsheet_id": SID, "cells": [
-            {"sheet": "名簿", "cell": "A1", "source": "input", "value_type": "string",
-             "value": "ok", "display_value": "ok"},
-        ]}
+        payload = {
+            "spreadsheet_id": SID,
+            "cells": [
+                {
+                    "sheet": "名簿",
+                    "cell": "A1",
+                    "source": "input",
+                    "value_type": "string",
+                    "value": "ok",
+                    "display_value": "ok",
+                },
+            ],
+        }
         # Even if store selection shrinks after confirmation, the confirmed snapshot governs denials.
         app.confirm_release(payload, selected_keys=frozenset({(key, None)}))
         self.assertEqual(app.confirmed_denials, set())
@@ -1328,8 +1604,13 @@ class CellInteractionTest(unittest.TestCase):
         app.grid.winfo_exists = lambda: True
         app.grid.visible_range = lambda: None
         app.retry_button, app.retry_id = mock.Mock(), None
-        for action, expected in (("range", []), ("sheet", []), ("all", []),
-                                 ("cancel", ["A1"]), ("complete", [f"A{i}" for i in range(1, 41)])):
+        for action, expected in (
+            ("range", []),
+            ("sheet", []),
+            ("all", []),
+            ("cancel", ["A1"]),
+            ("complete", [f"A{i}" for i in range(1, 41)]),
+        ):
             with self.subTest(action=action):
                 store.reset(SID, ["S"], epoch="epoch", sheet_ids={"S": 8})
                 store.update(initial, [number("S", "A1", 1)])
@@ -1386,10 +1667,12 @@ class CellInteractionTest(unittest.TestCase):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         old, saved = folder / "used.json", folder / "new.json"
         old.write_bytes(b"retained")
-        with (mock.patch.object(app, "confirm_values", return_value=True) as confirm,
-              mock.patch.object(app, "choose_destination", side_effect=[old, saved]),
-              mock.patch.object(messagebox, "askokcancel", return_value=True),
-              mock.patch.object(review_cells, "CommandDialog") as dialog):
+        with (
+            mock.patch.object(app, "confirm_values", return_value=True) as confirm,
+            mock.patch.object(app, "choose_destination", side_effect=[old, saved]),
+            mock.patch.object(messagebox, "askokcancel", return_value=True),
+            mock.patch.object(review_cells, "CommandDialog") as dialog,
+        ):
             app.save()
         confirm.assert_called_once()
         self.assertEqual(old.read_bytes(), b"retained")
@@ -1419,9 +1702,12 @@ class CellInteractionTest(unittest.TestCase):
         for share in (False, True):
             app.share, app.project = share, project if share else None
             self.select_sample("A1:A2")
-            with (self.subTest(share=share), mock.patch.object(app, "confirm_values", confirm),
-                  mock.patch.object(app, "choose_destination", return_value=saved),
-                  mock.patch.object(review_cells, "CommandDialog")):
+            with (
+                self.subTest(share=share),
+                mock.patch.object(app, "confirm_values", confirm),
+                mock.patch.object(app, "choose_destination", return_value=saved),
+                mock.patch.object(review_cells, "CommandDialog"),
+            ):
                 app.save()
                 self.assertIsNone(app.release)
                 self.assertFalse(saved.exists())
@@ -1461,10 +1747,12 @@ class CellInteractionTest(unittest.TestCase):
         app = self.app
         self.select_sample()
         private = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        with (mock.patch.object(app, "confirm_values", side_effect=[False, "private"]),
-              mock.patch.object(cell_exports.access, "home", return_value=private),
-              mock.patch.object(app, "choose_destination") as choose,
-              mock.patch.object(messagebox, "showinfo")):
+        with (
+            mock.patch.object(app, "confirm_values", side_effect=[False, "private"]),
+            mock.patch.object(cell_exports.access, "home", return_value=private),
+            mock.patch.object(app, "choose_destination") as choose,
+            mock.patch.object(messagebox, "showinfo"),
+        ):
             app.share = False
             app.save()
             self.assertEqual(list(private.iterdir()), [])
@@ -1474,7 +1762,7 @@ class CellInteractionTest(unittest.TestCase):
         choose.assert_not_called()
         app.root.destroy.assert_called_once()
         self.assertIsNone(app.release)
-        saved, = private.rglob("*.json")
+        (saved,) = private.rglob("*.json")
         self.assertEqual(saved.parent, private / "private")
         self.assertEqual(json.loads(saved.read_bytes()), app.store.payload())
 
@@ -1482,10 +1770,20 @@ class CellInteractionTest(unittest.TestCase):
         app = self.app
         self.select_sample()
         payload = app.store.payload()
-        blank_payload = dict(payload, cells=[{"sheet": "名簿", "cell": "A2", "source": "blank",
-                                              "value_type": "blank", "value": None, "display_value": ""}])
-        for invalid in (dict(payload, cells=[]),
-                        dict(payload, spreadsheet_id="Z" * 24)):
+        blank_payload = dict(
+            payload,
+            cells=[
+                {
+                    "sheet": "名簿",
+                    "cell": "A2",
+                    "source": "blank",
+                    "value_type": "blank",
+                    "value": None,
+                    "display_value": "",
+                }
+            ],
+        )
+        for invalid in (dict(payload, cells=[]), dict(payload, spreadsheet_id="Z" * 24)):
             app.confirm_release(invalid)
             self.assertIsNone(app.release)
             app.root.destroy.assert_not_called()
@@ -1518,7 +1816,8 @@ class CellInteractionTest(unittest.TestCase):
         area = CellRange("大表", 1, 1, 100, 30)
         cands = [
             Candidate("大表", f"{column_label(c)}{r}", "literal", "number", r * 100 + c, str(r * 100 + c))
-            for r in range(1, 101) for c in range(1, 31)
+            for r in range(1, 101)
+            for c in range(1, 31)
         ]
         store.update(area, cands)
         store.mark_loaded(area)
@@ -1576,8 +1875,9 @@ class CellInteractionTest(unittest.TestCase):
                 store, grid = app.store, app.grid
                 store.reset(SID, ["S"])
                 box = CellRange("S", 1, 1, 300, 4)
-                store.update(box, [string("S", f"{c}{r}", f"{c}-private-{r}") for r in range(1, rows + 1)
-                                   for c in "ABC"])
+                store.update(
+                    box, [string("S", f"{c}{r}", f"{c}-private-{r}") for r in range(1, rows + 1) for c in "ABC"]
+                )
                 store.mark_loaded(box)
                 app.range_text.set("A1:C269")
                 app.goto_range_input()
@@ -1608,15 +1908,18 @@ class CellInteractionTest(unittest.TestCase):
                 self.assertEqual(app.range_text.get(), "A1:C3")
                 self.assertEqual(store.selected_keys(), before)
                 with mock.patch.object(review_cells, "ConfirmDialog") as dialog:
+
                     def accept():
                         return "share"
+
                     dialog.return_value.show.side_effect = accept
                     app.save()
                 shown = dialog.call_args.args[1]
                 payload, _ = app.release
                 self.assertEqual([c["value"] for c in payload["cells"]], [c.value for c in shown])
-                self.assertEqual({c["cell"] for c in payload["cells"]},
-                                 {f"{c}{r}" for c in "ABC" for r in range(1, 270)})
+                self.assertEqual(
+                    {c["cell"] for c in payload["cells"]}, {f"{c}{r}" for c in "ABC" for r in range(1, 270)}
+                )
                 self.assertNotIn("A-private-", json.dumps(payload))
                 self.assertEqual(payload["cells"][1]["value"], "B-private-1")
                 self.assertEqual(payload["cells"][-1]["value"], "C-private-269")
@@ -1649,9 +1952,11 @@ class CellInteractionTest(unittest.TestCase):
         app.store.apply_groups({("S", 1, 1): "生徒", ("S", 2, 1): "生徒"})
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "reviewed.json"
-            with mock.patch.object(CellReview, "confirm_values", return_value=True), \
-                 mock.patch.object(CellReview, "choose_destination", return_value=str(destination)), \
-                 mock.patch.object(review_cells, "CommandDialog"):
+            with (
+                mock.patch.object(CellReview, "confirm_values", return_value=True),
+                mock.patch.object(CellReview, "choose_destination", return_value=str(destination)),
+                mock.patch.object(review_cells, "CommandDialog"),
+            ):
                 app.save()
             saved = [c["value"] for c in json.loads(destination.read_text(encoding="utf-8"))["cells"]]
         self.assertEqual(saved, [f"〈{Pseudonyms(key).cell_value('生徒', 'string', v)}〉" for v in ("乙", "甲")])
@@ -1659,9 +1964,13 @@ class CellInteractionTest(unittest.TestCase):
     def test_direct_launch_passes_project_pseudonyms_only_with_a_project(self):
         for project in (None, Path("projects/demo")):
             suggestion = Suggestion(project=project)
-            with self.subTest(project=project), mock.patch.object(review_cells, "suggestion_from_args", return_value=suggestion), \
-                    mock.patch.object(tk, "Tk"), mock.patch.object(review_cells, "CellReview") as review, \
-                    mock.patch.object(cell_exports, "project_pseudonyms", return_value="names") as names:
+            with (
+                self.subTest(project=project),
+                mock.patch.object(review_cells, "suggestion_from_args", return_value=suggestion),
+                mock.patch.object(tk, "Tk"),
+                mock.patch.object(review_cells, "CellReview") as review,
+                mock.patch.object(cell_exports, "project_pseudonyms", return_value="names") as names,
+            ):
                 main([])
                 factory = review.call_args.kwargs["pseudonyms_factory"]
                 if project is None:
@@ -1693,7 +2002,9 @@ class ScreenTest(unittest.TestCase):
         self.root.update()
         self.log = []
         self.sheets = [SheetInfo("名簿", 100, 26), SheetInfo("評価", 30, 5)]
-        self.app = CellReview(self.root, client_factory=lambda: fake_client(self.sheets, self.log), worker=ImmediateWorker())
+        self.app = CellReview(
+            self.root, client_factory=lambda: fake_client(self.sheets, self.log), worker=ImmediateWorker()
+        )
         self.settle()
 
     def settle(self):
@@ -1747,7 +2058,7 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual((first_row, first_col), (1, 1))
         for row, col in ((first_row, first_col), (last_row, last_col)):
             self.assertTrue(store.is_loaded("名簿", row, col))
-        self.assertEqual(len(self.requested()), 1)                    # one request covers the whole window
+        self.assertEqual(len(self.requested()), 1)  # one request covers the whole window
         self.assertTrue(self.requested()[0].startswith("'名簿'!A1:"))
         self.assertEqual(self.app.viewport_text.get(), f"表示 {grid.visible_range().cells_a1}")
 
@@ -1762,12 +2073,16 @@ class ScreenTest(unittest.TestCase):
         self.load()
         grid = self.app.grid
         self.app.failed_box = CellRange("名簿", 1, 3, 1, 3)
-        with mock.patch.object(grid, "get_cell", side_effect=lambda s, r, c:
-                          self.app.store.get(s, r, c) if c == 1 else None), \
-                mock.patch.object(grid, "is_loaded", side_effect=lambda s, r, c: c <= 2):
+        with (
+            mock.patch.object(
+                grid, "get_cell", side_effect=lambda s, r, c: self.app.store.get(s, r, c) if c == 1 else None
+            ),
+            mock.patch.object(grid, "is_loaded", side_effect=lambda s, r, c: c <= 2),
+        ):
             grid.refresh()
-            texts = {grid.body.itemcget(i, "text") for i in grid.body.find_withtag("cell")
-                     if grid.body.type(i) == "text"}
+            texts = {
+                grid.body.itemcget(i, "text") for i in grid.body.find_withtag("cell") if grid.body.type(i) == "text"
+            }
             self.assertTrue({"空欄", "取得失敗", "未取得"}.issubset(texts))
             self.assertIn(self.app.store.get("名簿", 1, 1).display_value, texts)
 
@@ -1798,19 +2113,19 @@ class ScreenTest(unittest.TestCase):
         self.assertTrue(store.is_loaded("名簿", first_row, 1) and store.is_loaded("名簿", last_row, last_col))
         self.assertEqual(store.get("名簿", first_row, 1).value, f"サンプル{first_row}")
         self.assertEqual(len(self.requested()) - before, 1)
-        self.assertNotIn("A1:", self.requested()[-1])                  # the top of the sheet is not read again
+        self.assertNotIn("A1:", self.requested()[-1])  # the top of the sheet is not read again
 
     def test_wheel_and_keys_move_the_view_and_the_focus(self):
         self.load()
         grid = self.app.grid
-        grid._wheel(SimpleNamespace(delta=-120), False)                 # one notch down
+        grid._wheel(SimpleNamespace(delta=-120), False)  # one notch down
         self.settle()
         self.assertEqual(grid.window()[0], 4)
         grid._wheel(SimpleNamespace(delta=120), False)
         self.settle()
         self.assertEqual(grid.window()[0], 1)
         grid.focus_pos = (grid.window()[1], 1)
-        grid._move(1, 0)                                                # arrow down at the last visible row
+        grid._move(1, 0)  # arrow down at the last visible row
         self.settle()
         # The next row may be partially visible. The focused row must fit in full.
         _, visible_top, _, height = grid._view()
@@ -1986,9 +2301,11 @@ class ScreenTest(unittest.TestCase):
 
     def test_ignore_only_removes_masks_applied_by_the_proposal(self):
         area = parse_range("'名簿'!A2:A4")
-        for options in (dict(groups=((area, "生徒"),)),
-                        dict(mask_rules=((area, "生徒", "部分一致", "サンプル"),)),
-                        dict(mask_rules=((area, "生徒", "正規表現", "^サンプル"),))):
+        for options in (
+            dict(groups=((area, "生徒"),)),
+            dict(mask_rules=((area, "生徒", "部分一致", "サンプル"),)),
+            dict(mask_rules=((area, "生徒", "正規表現", "^サンプル"),)),
+        ):
             with self.subTest(options=options):
                 self.make_suggested(Suggestion(SID, (area,), **options))
                 app = self.app
@@ -2005,8 +2322,7 @@ class ScreenTest(unittest.TestCase):
                 app.redo()
                 app.toggle_ignore_proposed_masks()
                 self.assertEqual(app.store.count, 3)
-                self.assertEqual(app.store.masked_metadata(),
-                                 {first: ("生徒", "string"), second: ("生徒", "string")})
+                self.assertEqual(app.store.masked_metadata(), {first: ("生徒", "string"), second: ("生徒", "string")})
                 self.assertFalse(app.store.is_masked(third))
                 after = app.store.payload()
                 self.assertEqual([c.get("masked", False) for c in after["cells"]], [True, True, False])
@@ -2072,6 +2388,7 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(len(dialog.table.get_children()), 1)
         if os.environ.get("SPSHEET_CAPTURE_TK") == "1" and os.name == "nt":
             from tk_screenshot import capture_tk_window
+
             dialog.filter_text.set("")
             dialog._populate()
             dialog.title("spsheet-test-cells-review")
@@ -2233,9 +2550,11 @@ class ScreenTest(unittest.TestCase):
         self.assertIn("仮名化 1", self.app.count_text.get())
         with tempfile.TemporaryDirectory() as directory:
             destination = str(Path(directory) / "reviewed.json")
-            with mock.patch.object(CellReview, "confirm_values", return_value=True) as confirm, \
-                 mock.patch.object(CellReview, "choose_destination", return_value=destination), \
-                 mock.patch.object(review_cells, "CommandDialog") as command_dialog:
+            with (
+                mock.patch.object(CellReview, "confirm_values", return_value=True) as confirm,
+                mock.patch.object(CellReview, "choose_destination", return_value=destination),
+                mock.patch.object(review_cells, "CommandDialog") as command_dialog,
+            ):
                 self.app.save()
             shown = confirm.call_args.args[0]
             self.assertEqual([c.value for c in shown], ["見出し1", "〈仮名1〉", 20])
@@ -2259,8 +2578,12 @@ class ScreenTest(unittest.TestCase):
         for child in self.root.winfo_children():
             child.destroy()
         self.log.clear()
-        self.app = CellReview(self.root, client_factory=lambda: fake_client(self.sheets, self.log),
-                              worker=ImmediateWorker(), suggestion=suggestion)
+        self.app = CellReview(
+            self.root,
+            client_factory=lambda: fake_client(self.sheets, self.log),
+            worker=ImmediateWorker(),
+            suggestion=suggestion,
+        )
         self.settle()
 
     def test_a_suggested_id_loads_by_itself_and_shows_the_first_range_but_selects_nothing(self):
@@ -2268,15 +2591,15 @@ class ScreenTest(unittest.TestCase):
         self.make_suggested(Suggestion(SID, (suggested, parse_range("'名簿'!A1:B2")), "点数を確認する"))
         app = self.app
         self.assertEqual(app.id_text.get(), SID)
-        self.assertEqual(len(app.sheets), 2)                         # no button press needed
-        self.assertEqual(app.current.title, "評価")                  # the first suggested range, not the first sheet
+        self.assertEqual(len(app.sheets), 2)  # no button press needed
+        self.assertEqual(app.current.title, "評価")  # the first suggested range, not the first sheet
         first_row, _last_row, first_col, _last_col = app.grid.window()
-        self.assertEqual(first_row, 2)                               # scrolled to it (a 5-column sheet cannot scroll sideways)
+        self.assertEqual(first_row, 2)  # scrolled to it (a 5-column sheet cannot scroll sideways)
         self.assertLessEqual(first_col, 2)
-        self.assertEqual(app.grid.highlight, suggested)              # and outlined
-        self.assertEqual(app.store.count, 0)                         # no auto-selection
+        self.assertEqual(app.grid.highlight, suggested)  # and outlined
+        self.assertEqual(app.store.count, 0)  # no auto-selection
         self.assertEqual(app.sheet_list.curselection(), (1,))
-        app.show_suggested(parse_range("'名簿'!A1:B2"))              # a suggestion button for another sheet
+        app.show_suggested(parse_range("'名簿'!A1:B2"))  # a suggestion button for another sheet
         self.settle()
         self.assertEqual((app.current.title, app.sheet_list.curselection()), ("名簿", (0,)))
         self.assertEqual(app.store.count, 0)
@@ -2296,8 +2619,9 @@ class ScreenTest(unittest.TestCase):
             name = "売上・返品（12月）"
             folder = projects.project(name, create=True).absolute() / "reviewed"
             parser = build_parser()
-            args = parser.parse_args(["--project", name, "--id", SID, "--save-as", "選択 (1).json",
-                                      "--suggest", "'名簿'!A1:B2"])
+            args = parser.parse_args(
+                ["--project", name, "--id", SID, "--save-as", "選択 (1).json", "--suggest", "'名簿'!A1:B2"]
+            )
             self.make_suggested(suggestion_from_args(parser, args))
             self.assertIn(name, self.root.title())
             initial = []
@@ -2311,11 +2635,13 @@ class ScreenTest(unittest.TestCase):
                     return str(folder / "invalid!.json")
                 return str(folder / ".." / "reviewed" / initial[-1])
 
-            with mock.patch.object(filedialog, "asksaveasfilename", side_effect=pick), \
-                 mock.patch.object(messagebox, "askokcancel", return_value=True) as retry, \
-                 mock.patch.object(self.app, "confirm_values", return_value=True), \
-                 mock.patch.object(projects, "timestamp", return_value="same-time"), \
-                 mock.patch.object(review_cells, "CommandDialog") as dialog:
+            with (
+                mock.patch.object(filedialog, "asksaveasfilename", side_effect=pick),
+                mock.patch.object(messagebox, "askokcancel", return_value=True) as retry,
+                mock.patch.object(self.app, "confirm_values", return_value=True),
+                mock.patch.object(projects, "timestamp", return_value="same-time"),
+                mock.patch.object(review_cells, "CommandDialog") as dialog,
+            ):
                 self.add_cell(1, 1)
                 self.app.save()
                 self.assertIn(f"--project '{name}' --reviewed-cells '選択 (1).json'", dialog.call_args.args[-1])
@@ -2334,14 +2660,22 @@ class ScreenTest(unittest.TestCase):
             self.assertEqual(len(self.app.saves), 3)
             self.assertEqual(len(set(initial[-3:])), 3)
             self.assertEqual({p.name for p in folder.iterdir()}, set(initial[-3:]))
+            from spsheet_get import structure
             from test_cli import run_cli
             from test_structure import FakeHTTP
-            from spsheet_get import structure
 
             with mock.patch.object(structure.google, "reader") as auth:
                 auth.return_value.http_client = FakeHTTP()
-                code, _, err = run_cli("structure", SID, "--project", name, "--reviewed-cells", "選択 (1).json",
-                                       "-o", "structure-選択 (1).json")
+                code, _, err = run_cli(
+                    "structure",
+                    SID,
+                    "--project",
+                    name,
+                    "--reviewed-cells",
+                    "選択 (1).json",
+                    "-o",
+                    "structure-選択 (1).json",
+                )
                 self.assertEqual(code, 0, err)
             merged = folder.parent / "data/structure-選択 (1).json"
             self.assertEqual(len(json.loads(merged.read_text(encoding="utf-8"))["reviewed_cells"]), 1)
@@ -2352,8 +2686,9 @@ class ScreenTest(unittest.TestCase):
             self.make_suggested(Suggestion(save_as=Path(directory) / "mine.json"))
             with mock.patch.object(filedialog, "asksaveasfilename", return_value="") as ask:
                 self.app.choose_destination()
-            self.assertEqual((ask.call_args.kwargs["initialdir"], ask.call_args.kwargs["initialfile"]),
-                             (directory, "mine.json"))
+            self.assertEqual(
+                (ask.call_args.kwargs["initialdir"], ask.call_args.kwargs["initialfile"]), (directory, "mine.json")
+            )
             self.make_suggested(Suggestion(save_as=Path(directory) / "missing" / "mine.json"))
             with mock.patch.object(filedialog, "asksaveasfilename", return_value="") as ask:
                 self.app.choose_destination()
@@ -2428,7 +2763,7 @@ class ScreenTest(unittest.TestCase):
 
         self.app.show_shortcuts()
         self.settle()
-        dialog, = [child for child in self.root.winfo_children() if isinstance(child, tk.Toplevel)]
+        (dialog,) = [child for child in self.root.winfo_children() if isinstance(child, tk.Toplevel)]
         press_escape(dialog)
         self.assertFalse(dialog.winfo_exists())
 
@@ -2445,9 +2780,16 @@ class ScreenTest(unittest.TestCase):
         self.add_cell(1, 1)
         self.app.store.apply_groups({("名簿", 1, 1): "共通"})
         candidates = self.app.store.selected_candidates()
-        dialog = ConfirmDialog(self.root, candidates, 1, groups={("名簿", 1, 1): "共通"}, share=True,
-                                  mask_sheet_names=True, sheet_labels={"名簿": "シート_仮名"},
-                                  sheet_name_choice=True)
+        dialog = ConfirmDialog(
+            self.root,
+            candidates,
+            1,
+            groups={("名簿", 1, 1): "共通"},
+            share=True,
+            mask_sheet_names=True,
+            sheet_labels={"名簿": "シート_仮名"},
+            sheet_name_choice=True,
+        )
         self.settle()
         # Initially off: the preview shows the pseudonym, never the real tab name.
         self.assertFalse(dialog.sheet_name_var.get())

@@ -1,11 +1,13 @@
 """Public result vocabulary. Private display text never enters the wire projection."""
-from contextvars import ContextVar
+
 import json
 import re
 import secrets
 import sys
+from contextvars import ContextVar
 
-from . import feedback as notes, projects
+from . import feedback as notes
+from . import projects
 
 SCHEMA = "spsheet.result/7"
 HEADER_NAME = re.compile(r"header-\d{8}-\d{6}-\d{6}-[0-9a-f]{10}\.json")
@@ -15,15 +17,27 @@ request_ref = ContextVar("request_ref", default=None)
 proposal_file = ContextVar("proposal_file", default=None)
 # Exit code, effect. Unknown status is a protocol error, never a success.
 RESULTS = {
-    "proposal_saved": (0, "none"), "applied": (0, "applied"),
-    "applied_subset": (0, "applied"), "no_change": (0, "none"),
-    "gas_candidate_exported": (0, "exported"), "artifact_released": (0, "published"),
-    "verified": (0, "none"), "duplicate": (1, "none"), "declined": (1, "none"),
-    "rejected": (1, "none"), "mixed": (1, "none"), "unsupported": (1, "none"), "invalid": (2, "none"),
-    "unknown": (3, "unknown"), "applied_unrecorded": (3, "applied"),
-    "exported_unrecorded": (3, "exported"), "published_unrecorded": (3, "published"),
-    "publication_unknown": (3, "possibly_visible"), "busy": (4, "none"),
-    "connection_unconfirmed": (1, "none"), "not_sent": (1, "none"),
+    "proposal_saved": (0, "none"),
+    "applied": (0, "applied"),
+    "applied_subset": (0, "applied"),
+    "no_change": (0, "none"),
+    "gas_candidate_exported": (0, "exported"),
+    "artifact_released": (0, "published"),
+    "verified": (0, "none"),
+    "duplicate": (1, "none"),
+    "declined": (1, "none"),
+    "rejected": (1, "none"),
+    "mixed": (1, "none"),
+    "unsupported": (1, "none"),
+    "invalid": (2, "none"),
+    "unknown": (3, "unknown"),
+    "applied_unrecorded": (3, "applied"),
+    "exported_unrecorded": (3, "exported"),
+    "published_unrecorded": (3, "published"),
+    "publication_unknown": (3, "possibly_visible"),
+    "busy": (4, "none"),
+    "connection_unconfirmed": (1, "none"),
+    "not_sent": (1, "none"),
 }
 
 
@@ -71,12 +85,23 @@ REASONS = {
     "gas_publish_volume": "作業領域と共有先のボリュームが異なります",
 }
 STAGES = {
-    "admission": "受付", "history": "履歴の準備", "execute": "処理",
-    "prepare": "対象の取得・準備", "review": "確認画面", "revalidate": "適用直前の再照合",
-    "dispatch": "Googleへの変更送信", "publish": "ファイルの配置・共有", "reconcile": "結果と履歴の照合",
+    "admission": "受付",
+    "history": "履歴の準備",
+    "execute": "処理",
+    "prepare": "対象の取得・準備",
+    "review": "確認画面",
+    "revalidate": "適用直前の再照合",
+    "dispatch": "Googleへの変更送信",
+    "publish": "ファイルの配置・共有",
+    "reconcile": "結果と履歴の照合",
 }
-HTTP_REASONS = {400: "google_bad_request", 401: "google_auth", 403: "google_permission",
-                404: "google_not_found", 429: "google_rate_limit"}
+HTTP_REASONS = {
+    400: "google_bad_request",
+    401: "google_auth",
+    403: "google_permission",
+    404: "google_not_found",
+    429: "google_rate_limit",
+}
 
 
 def http_reason(status):
@@ -97,8 +122,7 @@ def reason_for(exc):
         return "history_db"
     if "_tkinter.TclError" in names:
         return "review_ui"
-    if isinstance(exc, (ConnectionError, TimeoutError)) or {"requests.RequestException",
-                                                            "urllib3.HTTPError"} & names:
+    if isinstance(exc, (ConnectionError, TimeoutError)) or {"requests.RequestException", "urllib3.HTTPError"} & names:
         return "connection"
     if isinstance(exc, OSError):
         return "local_io"
@@ -106,28 +130,41 @@ def reason_for(exc):
 
 
 READ_ONLY = {"verified", "artifact_released", "published_unrecorded", "publication_unknown"}
-WRITE_ONLY = {"proposal_saved", "applied", "applied_subset", "no_change", "gas_candidate_exported",
-              "applied_unrecorded", "exported_unrecorded", "duplicate", "mixed"}
+WRITE_ONLY = {
+    "proposal_saved",
+    "applied",
+    "applied_subset",
+    "no_change",
+    "gas_candidate_exported",
+    "applied_unrecorded",
+    "exported_unrecorded",
+    "duplicate",
+    "mixed",
+}
 
 
 def validate_public_artifact_ref(public_artifact_ref):
-    if (type(public_artifact_ref) is not dict
-            or set(public_artifact_ref) != {"project", "scope", "locator", "sha256"}):
+    if type(public_artifact_ref) is not dict or set(public_artifact_ref) != {"project", "scope", "locator", "sha256"}:
         raise ValueError
-    project, scope, locator, sha256 = (public_artifact_ref[key] for key in
-                                       ("project", "scope", "locator", "sha256"))
+    project, scope, locator, sha256 = (public_artifact_ref[key] for key in ("project", "scope", "locator", "sha256"))
     parts = locator.split("/") if isinstance(locator, str) else ()
     if scope == "structure":
-        path_ok = (len(parts) == 2 and parts[0] == "data"
-                   and re.fullmatch(r"structure-\d{8}-\d{6}-\d{6}\.json", parts[1]) is not None)
+        path_ok = (
+            len(parts) == 2
+            and parts[0] == "data"
+            and re.fullmatch(r"structure-\d{8}-\d{6}-\d{6}\.json", parts[1]) is not None
+        )
     elif scope == "header":
-        path_ok = (len(parts) == 2 and parts[0] == "shared"
-                   and HEADER_NAME.fullmatch(parts[1]) is not None)
+        path_ok = len(parts) == 2 and parts[0] == "shared" and HEADER_NAME.fullmatch(parts[1]) is not None
     elif scope == "cells":
         path_ok = len(parts) == 2 and parts[0] == "shared" and parts[1].endswith(".json")
     elif scope == "gas":
-        path_ok = (len(parts) == 4 and parts[0] == "sources" and parts[2] == "releases"
-                   and re.fullmatch(r"rel-[0-9a-f]{32}", parts[3]) is not None)
+        path_ok = (
+            len(parts) == 4
+            and parts[0] == "sources"
+            and parts[2] == "releases"
+            and re.fullmatch(r"rel-[0-9a-f]{32}", parts[3]) is not None
+        )
     else:
         path_ok = False
     try:
@@ -135,17 +172,35 @@ def validate_public_artifact_ref(public_artifact_ref):
         if path_ok:
             for part in parts:
                 projects.component(part)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         path_ok = False
-    if (not path_ok or not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
+    if not path_ok or not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
         raise ValueError
 
 
 class Outcome:
-    def __init__(self, status, message="", *, selected_count=0, unselected_count=0,
-                grant_result="unchanged", attempt_id=None, backend=None, release_handle=None,
-                public_artifact_ref=None, reason=None, stage=None, proposed_count=None, denied_cells=None,
-                applied_ops=None, hint=None, skipped_cells=None, denied_ops=None, feedback=None):
+    def __init__(
+        self,
+        status,
+        message="",
+        *,
+        selected_count=0,
+        unselected_count=0,
+        grant_result="unchanged",
+        attempt_id=None,
+        backend=None,
+        release_handle=None,
+        public_artifact_ref=None,
+        reason=None,
+        stage=None,
+        proposed_count=None,
+        denied_cells=None,
+        applied_ops=None,
+        hint=None,
+        skipped_cells=None,
+        denied_ops=None,
+        feedback=None,
+    ):
         if reason is not None and reason not in REASONS:
             raise ValueError
         if stage is not None and stage not in STAGES:
@@ -157,32 +212,49 @@ class Outcome:
             notes.validate(feedback)
         self.feedback = feedback
         if denied_ops is not None and (
-                not isinstance(denied_ops, list) or not denied_ops or proposed_count is None
-                or any(type(i) is not int or not 1 <= i <= proposed_count for i in denied_ops)
-                or denied_ops != sorted(set(denied_ops))):
+            not isinstance(denied_ops, list)
+            or not denied_ops
+            or proposed_count is None
+            or any(type(i) is not int or not 1 <= i <= proposed_count for i in denied_ops)
+            or denied_ops != sorted(set(denied_ops))
+        ):
             raise ValueError
         # mixed: some operations were rejected and the rest were closed unsent.
         if status == "mixed" and not (denied_ops and len(denied_ops) < proposed_count):
             raise ValueError
         self.denied_ops = denied_ops
         self.skipped_cells = skipped_cells
-        if any(items is not None and (not isinstance(items, list) or not items)
-               for items in (denied_cells, skipped_cells)):
+        if any(
+            items is not None and (not isinstance(items, list) or not items) for items in (denied_cells, skipped_cells)
+        ):
             raise ValueError
         positions = (denied_cells or []) + (skipped_cells or [])
         if positions:
-            if (status not in ("artifact_released", "declined")
-                    or not 1 <= len(positions) <= min(2400, unselected_count)
-                    or any(not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
-                           or not 1 <= pair[0] <= 12 or not isinstance(pair[1], str)
-                           or not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,9}", pair[1]) for pair in positions)
-                    or len(set(map(tuple, positions))) != len(positions)):
+            if (
+                status not in ("artifact_released", "declined")
+                or not 1 <= len(positions) <= min(2400, unselected_count)
+                or any(
+                    not isinstance(pair, list)
+                    or len(pair) != 2
+                    or type(pair[0]) is not int
+                    or not 1 <= pair[0] <= 12
+                    or not isinstance(pair[1], str)
+                    or not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,9}", pair[1])
+                    for pair in positions
+                )
+                or len(set(map(tuple, positions))) != len(positions)
+            ):
                 raise ValueError
         if status == "applied_subset":
-            if (not isinstance(applied_ops, list) or not selected_count or not unselected_count
-                    or len(applied_ops) != selected_count or proposed_count != selected_count + unselected_count
-                    or any(type(i) is not int or not 1 <= i <= proposed_count for i in applied_ops)
-                    or applied_ops != sorted(set(applied_ops))):
+            if (
+                not isinstance(applied_ops, list)
+                or not selected_count
+                or not unselected_count
+                or len(applied_ops) != selected_count
+                or proposed_count != selected_count + unselected_count
+                or any(type(i) is not int or not 1 <= i <= proposed_count for i in applied_ops)
+                or applied_ops != sorted(set(applied_ops))
+            ):
                 raise ValueError
         elif applied_ops is not None:
             raise ValueError
@@ -196,8 +268,11 @@ class Outcome:
             raise ValueError
         self.status, self.grant_result = status, grant_result
         self.selected_count, self.unselected_count = selected_count, unselected_count
-        if release_handle is not None and (status not in ("verified", "artifact_released")
-                or not isinstance(release_handle, str) or not re.fullmatch("rel-[0-9a-f]{32}", release_handle)):
+        if release_handle is not None and (
+            status not in ("verified", "artifact_released")
+            or not isinstance(release_handle, str)
+            or not re.fullmatch("rel-[0-9a-f]{32}", release_handle)
+        ):
             raise ValueError
         self.release_handle = release_handle
         if public_artifact_ref is not None:
@@ -212,26 +287,52 @@ class Outcome:
             raise ValueError
         if command not in ("read", "write") or self.status in (WRITE_ONLY if command == "read" else READ_ONLY):
             raise ValueError
-        retry_review = (self.status == "duplicate" and self.reason == "retry_available"
-                        and self.stage == "admission" and self.proposed_count and not self.selected_count)
-        reconcile = (self.code == 3 or (self.status == "duplicate" and not retry_review)
-                     or self.stage == "reconcile" or self.reason in {
-                         "already_submitted", "gas_receipt_missing", "gas_history_unconfirmed",
-                         "gas_release_mismatch", "cells_release_mismatch"})
+        retry_review = (
+            self.status == "duplicate"
+            and self.reason == "retry_available"
+            and self.stage == "admission"
+            and self.proposed_count
+            and not self.selected_count
+        )
+        reconcile = (
+            self.code == 3
+            or (self.status == "duplicate" and not retry_review)
+            or self.stage == "reconcile"
+            or self.reason
+            in {
+                "already_submitted",
+                "gas_receipt_missing",
+                "gas_history_unconfirmed",
+                "gas_release_mismatch",
+                "cells_release_mismatch",
+            }
+        )
         action = "ask_human_reconcile" if reconcile else "none" if not self.code else "ask_human_review"
-        if (self.status == "invalid" and self.attempt_id is None and self.stage == "prepare"
-                and self.reason == f"{command}_arguments_invalid"):
+        if (
+            self.status == "invalid"
+            and self.attempt_id is None
+            and self.stage == "prepare"
+            and self.reason == f"{command}_arguments_invalid"
+        ):
             action = "correct_arguments"
         if self.status == "unsupported":
             action = "update_receiver"
         if self.public_artifact_ref is not None:
             action = "use_public_artifact_ref"
-        result = dict(schema=SCHEMA, command=command, request_ref=ref, status=self.status,
-                    phase="terminal", effect=self.effect, history="unverified" if reconcile else
-                    "recorded" if self.effect != "none" else "not_asserted",
-                    retryability="never_same_attempt", safe_next=action,
-                    selected_count=self.selected_count, unselected_count=self.unselected_count,
-                    grant_result=self.grant_result)
+        result = dict(
+            schema=SCHEMA,
+            command=command,
+            request_ref=ref,
+            status=self.status,
+            phase="terminal",
+            effect=self.effect,
+            history="unverified" if reconcile else "recorded" if self.effect != "none" else "not_asserted",
+            retryability="never_same_attempt",
+            safe_next=action,
+            selected_count=self.selected_count,
+            unselected_count=self.unselected_count,
+            grant_result=self.grant_result,
+        )
         for key in ("release_handle", "public_artifact_ref", "reason", "stage", "proposed_count"):
             if getattr(self, key) is not None:
                 result[key] = getattr(self, key)
@@ -286,16 +387,18 @@ def attach_feedback(result):
             result.feedback = items
     except Exception as exc:
         from . import access
+
         access.record_error(exc, stage="execute")
     return result
 
 
 def json_requested(argv):
-    options = argv[:argv.index("--")] if "--" in argv else argv
+    options = argv[: argv.index("--")] if "--" in argv else argv
     return not {"-h", "--help"}.intersection(options) and any(
         option == "--result-format=json"
         or (option == "--result-format" and i + 1 < len(options) and options[i + 1] == "json")
-        for i, option in enumerate(options))
+        for i, option in enumerate(options)
+    )
 
 
 def run_json(command, invoke):
@@ -306,8 +409,9 @@ def run_json(command, invoke):
     report, so an exception reaching here never settled a result: it becomes
     "unknown" (or the exit-code result for a parser's SystemExit).
     """
-    from contextlib import redirect_stdout, redirect_stderr
+    from contextlib import redirect_stderr, redirect_stdout
     from io import StringIO
+
     ref = "R-" + secrets.token_hex(16)
     with request_ref.set(ref), notes.messages.set(None):
         print(ref, file=sys.stderr, flush=True)
@@ -320,6 +424,7 @@ def run_json(command, invoke):
                 result = _from_exit_code(exc.code)
             except (Exception, KeyboardInterrupt) as exc:
                 from . import access
+
                 access.record_error(exc, stage="execute")
                 result = Outcome("unknown", reason=reason_for(exc), stage="execute")
         attach_feedback(result)
@@ -327,7 +432,6 @@ def run_json(command, invoke):
         if result.status == "invalid":
             # Never echo argparse stderr: it may include paths, proposal text or values.
             hint = projected.get("hint")
-            print(hint or REASONS.get(result.reason, "引数と提案形式を確認してください．"),
-                  file=sys.stderr, flush=True)
+            print(hint or REASONS.get(result.reason, "引数と提案形式を確認してください．"), file=sys.stderr, flush=True)
         print(json.dumps(projected, separators=(",", ":")))
         return result.code

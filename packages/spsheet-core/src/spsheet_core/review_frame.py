@@ -8,8 +8,8 @@
 Only the body differs between screens. The footer is packed first so the decision
 buttons stay visible on small or scaled screens.
 """
-from dataclasses import dataclass, field
 
+from dataclasses import dataclass, field
 
 DECLINE = "今回は見送る"
 REJECT = "却下"
@@ -31,6 +31,7 @@ def build(parent, title, rows=(), *, scroll=False):
     """Lay out the common regions inside *parent*. rows: (text, style) lines for the target card."""
     import tkinter as tk
     from tkinter import ttk
+
     from spsheet_core import review_style as ui
 
     footer = ttk.Frame(parent)
@@ -107,9 +108,7 @@ def build(parent, title, rows=(), *, scroll=False):
                 anchor = toggles if toggles.winfo_height() > 1 else divider
                 slot_bottom = anchor.winfo_y()
                 available = (
-                    slot_bottom - header_bottom
-                    if header.winfo_height() > 1 and slot_bottom > header_bottom
-                    else 0
+                    slot_bottom - header_bottom if header.winfo_height() > 1 and slot_bottom > header_bottom else 0
                 )
             except tk.TclError:
                 body_content = 0
@@ -156,10 +155,19 @@ def build(parent, title, rows=(), *, scroll=False):
     return ReviewFrame(header, card, body, options, footer, toggles, title_widget=title_label)
 
 
-def reason_block(parent, text, *, heading="AIからの依頼（理由）", badge="",
-                 collapsed_lines=3, max_lines=8, badge_style="WarnStrong.TLabel"):
+def reason_block(
+    parent,
+    text,
+    *,
+    heading="AIからの依頼（理由）",
+    badge="",
+    collapsed_lines=3,
+    max_lines=8,
+    badge_style="WarnStrong.TLabel",
+):
     """Independent, collapsible AI reason panel placed directly under the target card."""
     from tkinter import ttk
+
     from spsheet_core import review_style as ui
 
     box = ttk.Frame(parent, style="Card.TFrame", padding=(10, 4))
@@ -170,8 +178,7 @@ def reason_block(parent, text, *, heading="AIからの依頼（理由）", badge
         ttk.Label(head, text=badge, style=badge_style, padding=(6, 0)).pack(side="left", padx=(6, 0))
     body = ttk.Frame(box, style="CardRow.TFrame")
     body.pack(fill="x", pady=(1, 0))
-    reason_text = ui.text_box(body, readonly=True, height=collapsed_lines, wrap="word",
-                              border=False, padx=0, pady=0)
+    reason_text = ui.text_box(body, readonly=True, height=collapsed_lines, wrap="word", border=False, padx=0, pady=0)
     reason_text.insert("1.0", text)
     reason_text.configure(state="disabled")
     reason_text.pack(side="left", fill="x", expand=True)
@@ -222,10 +229,10 @@ def confirm_reject(parent, effect):
     return messagebox.askyesno("却下", effect + "\n却下しますか？", parent=parent, default="no")
 
 
-def decisions(frame, *, on_decline, on_execute, execute_label, on_reject=None, reject_label=REJECT,
-              reject_effect=None):
+def decisions(frame, *, on_decline, on_execute, execute_label, on_reject=None, reject_label=REJECT, reject_effect=None):
     """The same three decisions, in the same places, on every screen."""
     from tkinter import ttk
+
     from spsheet_core import review_style as ui
 
     buttons = frame.buttons
@@ -238,7 +245,8 @@ def decisions(frame, *, on_decline, on_execute, execute_label, on_reject=None, r
         buttons["reject"] = ttk.Button(frame.footer, name="reject", text=reject_label, command=on_reject)
         buttons["reject"].pack(side="left", padx=(6, 0))
         ui.tooltip(buttons["reject"], reject_effect or "管理画面で解除するまで止め続けます．")
-    buttons["execute"] = ttk.Button(frame.footer, name="execute", text=execute_label,
-                                   style="Primary.TButton", command=on_execute)
+    buttons["execute"] = ttk.Button(
+        frame.footer, name="execute", text=execute_label, style="Primary.TButton", command=on_execute
+    )
     buttons["execute"].pack(side="right")
     return buttons

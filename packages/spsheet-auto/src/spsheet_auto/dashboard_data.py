@@ -1,15 +1,15 @@
 """Tk-independent data, formatting and judgments for the management dashboard."""
-from contextlib import closing
+
 import json
 import re
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 from spsheet_core import access, management_reads, outcome, projects, quote_sheet
 
 from . import diagnostics
-
 
 RECOVERY = {
     "DISPATCHING": "処理が続いている可能性があります．再送せず，実行側で処理が終わったかを確認し，対象の状態を調べてください．",
@@ -19,11 +19,20 @@ RECOVERY = {
 }
 # Display names for recorded codes. The code itself stays visible where people reconcile records.
 ATTEMPT_STATES = {
-    "DISPATCHING": "送信中・要照合", "UNKNOWN": "結果不明", "VISIBLE_UNCONFIRMED": "共有の結果不明",
-    "APPLIED": "適用済み", "REJECTED_NOT_APPLIED": "送信拒否", "ABORTED_PRE_SEND": "適用前に停止",
-    "NOOP": "変更なし", "DECLINED": "見送り", "EXPORTED": "候補出力済み",
-    "PRIVATE_STAGE": "非公開で準備中", "READY": "共有準備済み", "PUBLISHED": "共有済み",
-    "PREPARED": "準備中", "REVIEW": "確認中",
+    "DISPATCHING": "送信中・要照合",
+    "UNKNOWN": "結果不明",
+    "VISIBLE_UNCONFIRMED": "共有の結果不明",
+    "APPLIED": "適用済み",
+    "REJECTED_NOT_APPLIED": "送信拒否",
+    "ABORTED_PRE_SEND": "適用前に停止",
+    "NOOP": "変更なし",
+    "DECLINED": "見送り",
+    "EXPORTED": "候補出力済み",
+    "PRIVATE_STAGE": "非公開で準備中",
+    "READY": "共有準備済み",
+    "PUBLISHED": "共有済み",
+    "PREPARED": "準備中",
+    "REVIEW": "確認中",
 }
 STANDALONE_GAS = "gas-standalone:"  # History key of a standalone script, not a spreadsheet ID.
 # Unsent outcomes that `spsheet-write retry` may reopen; the engine decides again under the execution lock.
@@ -36,14 +45,34 @@ def retry_offered(action, state, *, undo=False):
     return not undo and action in ("sheets_write", "gas") and state in RETRYABLE_STATES
 
 
-ATTEMPT_ACTIONS = {"sheets_write": "Sheets変更", "pivot_create": "ピボット作成",
-                   "read": "データ取得", "gas": "GAS候補", "release": "共有"}
-EFFECTS = {"none": "反映なし", "applied": "適用済み", "unknown": "不明", "exported": "候補出力済み",
-           "published": "共有済み", "possibly_visible": "共有された可能性あり"}
-RESOLUTIONS = {"unresolved": "未照合", "verified_applied": "適用を確認済み",
-               "verified_not_applied": "未適用を確認済み", "manual_review": "人が照合中"}
-PHASES = {"INTENT": "出力前の記録", "EXPORTED": "出力済み", "ABORTED": "中止",
-          "PENDING": "確定待ち", "CONFIRMED": "確定"}
+ATTEMPT_ACTIONS = {
+    "sheets_write": "Sheets変更",
+    "pivot_create": "ピボット作成",
+    "read": "データ取得",
+    "gas": "GAS候補",
+    "release": "共有",
+}
+EFFECTS = {
+    "none": "反映なし",
+    "applied": "適用済み",
+    "unknown": "不明",
+    "exported": "候補出力済み",
+    "published": "共有済み",
+    "possibly_visible": "共有された可能性あり",
+}
+RESOLUTIONS = {
+    "unresolved": "未照合",
+    "verified_applied": "適用を確認済み",
+    "verified_not_applied": "未適用を確認済み",
+    "manual_review": "人が照合中",
+}
+PHASES = {
+    "INTENT": "出力前の記録",
+    "EXPORTED": "出力済み",
+    "ABORTED": "中止",
+    "PENDING": "確定待ち",
+    "CONFIRMED": "確定",
+}
 HISTORY_PAGE_SIZE = 100
 HISTORY_SEARCH_DELAY_MS = 180
 HISTORY_FILTERS = {
@@ -82,8 +111,15 @@ def attempt_counts(action, selected, unselected):
         return ""
     # Sheets writes record plan operations; GAS candidates record edits.
     # Other kinds record no selection counts, so stay neutral if a row has any.
-    unit = "GASの変更数" if action == "gas" else (
-        "変更番号の数（確認画面では，一緒に適用する番号を1行にまとめます）" if action in ("sheets_write", "write", "pivot_create") else "件数")
+    unit = (
+        "GASの変更数"
+        if action == "gas"
+        else (
+            "変更番号の数（確認画面では，一緒に適用する番号を1行にまとめます）"
+            if action in ("sheets_write", "write", "pivot_create")
+            else "件数"
+        )
+    )
     if not selected:
         # The pre-approval reservation stores (0, N), not a decision to exclude N.
         text = f"提案 {unselected}件・承認記録なし"
@@ -146,8 +182,13 @@ def _history_search_clause(query):
     folded = query.translate(_ASCII_FOLD)
     escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     pattern = f"%{escaped}%"
-    text_columns = ("attempts.attempt_id", "attempts.request_ref", "attempts.proposal_ref",
-                    "attempts.book", "books.title")
+    text_columns = (
+        "attempts.attempt_id",
+        "attempts.request_ref",
+        "attempts.proposal_ref",
+        "attempts.book",
+        "books.title",
+    )
     clauses = ["(" + " OR ".join(f"{column} LIKE ? ESCAPE '\\'" for column in text_columns) + ")"]
     params = [pattern] * len(text_columns)
 
@@ -156,26 +197,27 @@ def _history_search_clause(query):
             clauses.append(clause)
             params.extend(clause_params)
 
-    vetoed = ("EXISTS (SELECT 1 FROM attempt_reasons r "
-              "WHERE r.attempt_id=attempts.attempt_id AND r.reason='vetoed')")
-    add_status(attempt_state("DECLINED", "", None, "vetoed"),
-               f"attempts.state='DECLINED' AND {vetoed}")
-    add_status(attempt_state("DECLINED", "", None),
-               f"attempts.state='DECLINED' AND NOT {vetoed}")
-    add_status(attempt_state("HISTORY_PENDING", "exported", None),
-               "attempts.state='HISTORY_PENDING' AND attempts.effect='exported'")
-    add_status(attempt_state("HISTORY_PENDING", "none", None),
-               "attempts.state='HISTORY_PENDING' AND attempts.effect='none'")
-    add_status(attempt_state("HISTORY_PENDING", "", None),
-               "attempts.state='HISTORY_PENDING' AND attempts.effect NOT IN ('exported','none')")
-    add_status(attempt_state("ABORTED_PRE_SEND", "", "gas"),
-               "attempts.action='gas' AND attempts.state IN ('ABORTED_PRE_SEND','REJECTED_NOT_APPLIED')")
-    add_status(attempt_state("READY", "", "gas"),
-               "attempts.action='gas' AND attempts.state='READY'")
-    add_status(attempt_state("DISPATCHING", "", "gas"),
-               "attempts.action='gas' AND attempts.state='DISPATCHING'")
-    add_status(attempt_state("NOOP", "", "read"),
-               "attempts.action='read' AND attempts.state='NOOP'")
+    vetoed = "EXISTS (SELECT 1 FROM attempt_reasons r WHERE r.attempt_id=attempts.attempt_id AND r.reason='vetoed')"
+    add_status(attempt_state("DECLINED", "", None, "vetoed"), f"attempts.state='DECLINED' AND {vetoed}")
+    add_status(attempt_state("DECLINED", "", None), f"attempts.state='DECLINED' AND NOT {vetoed}")
+    add_status(
+        attempt_state("HISTORY_PENDING", "exported", None),
+        "attempts.state='HISTORY_PENDING' AND attempts.effect='exported'",
+    )
+    add_status(
+        attempt_state("HISTORY_PENDING", "none", None), "attempts.state='HISTORY_PENDING' AND attempts.effect='none'"
+    )
+    add_status(
+        attempt_state("HISTORY_PENDING", "", None),
+        "attempts.state='HISTORY_PENDING' AND attempts.effect NOT IN ('exported','none')",
+    )
+    add_status(
+        attempt_state("ABORTED_PRE_SEND", "", "gas"),
+        "attempts.action='gas' AND attempts.state IN ('ABORTED_PRE_SEND','REJECTED_NOT_APPLIED')",
+    )
+    add_status(attempt_state("READY", "", "gas"), "attempts.action='gas' AND attempts.state='READY'")
+    add_status(attempt_state("DISPATCHING", "", "gas"), "attempts.action='gas' AND attempts.state='DISPATCHING'")
+    add_status(attempt_state("NOOP", "", "read"), "attempts.action='read' AND attempts.state='NOOP'")
     gas_overridden = {"ABORTED_PRE_SEND", "REJECTED_NOT_APPLIED", "READY", "DISPATCHING"}
     for code, label in ATTEMPT_STATES.items():
         if code == "DECLINED" or folded not in label.translate(_ASCII_FOLD):
@@ -187,9 +229,11 @@ def _history_search_clause(query):
         else:
             add_status(label, "attempts.state=?", (code,))
     known_states = tuple(sorted(access.ATTEMPT_STATES))
-    add_status(attempt_state("\x00unknown", "", None),
-               "attempts.state NOT IN (" + ",".join("?" for _ in known_states) + ")",
-               known_states)
+    add_status(
+        attempt_state("\x00unknown", "", None),
+        "attempts.state NOT IN (" + ",".join("?" for _ in known_states) + ")",
+        known_states,
+    )
     for code, label in ATTEMPT_ACTIONS.items():
         if folded in label.translate(_ASCII_FOLD):
             clauses.append("attempts.action=?")
@@ -208,27 +252,32 @@ def search_history(store, query, *, status_class=None, cursor=None, limit=100):
 
     # Partial matching runs in SQL (title JOIN, label reverse lookup, LIMIT),
     # so only the requested page is read.
-    return store.attempt_history_page(status_class=status_class, cursor=cursor, limit=limit,
-                                      search_clause=_history_search_clause(query))
+    return store.attempt_history_page(
+        status_class=status_class, cursor=cursor, limit=limit, search_clause=_history_search_clause(query)
+    )
 
 
 def history_page(store, query, *, status_class=None, cursor=None):
-    fetched = search_history(store, query, status_class=status_class, cursor=cursor,
-                             limit=HISTORY_PAGE_SIZE + 1)
+    fetched = search_history(store, query, status_class=status_class, cursor=cursor, limit=HISTORY_PAGE_SIZE + 1)
     return fetched[:HISTORY_PAGE_SIZE], len(fetched) > HISTORY_PAGE_SIZE
 
 
 def attempt_notes(store, attempt_id, *, include_codes=True):
     """What a read attempt fetched and why an attempt stopped, as detail lines."""
     lines = ""
-    row = store.db.execute("SELECT basis FROM publication_intents WHERE attempt_id=? AND scope='structure'",
-                           (attempt_id,)).fetchone()
+    row = store.db.execute(
+        "SELECT basis FROM publication_intents WHERE attempt_id=? AND scope='structure'", (attempt_id,)
+    ).fetchone()
     if row:
         try:
             basis = json.loads(row[0])
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             basis = None
-        if isinstance(basis, dict) and basis.get("disclosure") in ("full", "limited") and type(basis.get("confirmed")) is bool:
+        if (
+            isinstance(basis, dict)
+            and basis.get("disclosure") in ("full", "limited")
+            and type(basis.get("confirmed")) is bool
+        ):
             level = "シート名や文字も共有" if basis["disclosure"] == "full" else "シート名や文字を伏せる"
             decision = "人が確認" if basis["confirmed"] else "確認なしで取得"
             if basis.get("detail_requested") is True:
@@ -242,11 +291,13 @@ def attempt_notes(store, attempt_id, *, include_codes=True):
     selection = store.db.execute(
         "SELECT o.selected_op_ids, a.selected_count, a.state FROM attempts a "
         "JOIN reservation_owners o ON o.owner_attempt=a.attempt_id "
-        "WHERE a.attempt_id=? AND a.action='sheets_write' AND a.selected_count>0", (attempt_id,))
+        "WHERE a.attempt_id=? AND a.action='sheets_write' AND a.selected_count>0",
+        (attempt_id,),
+    )
     for encoded, count, _state in selection:
         ids = json.loads(encoded)
         if len(ids) == count:
-            lines += f"\n送信した変更番号　{'・'.join(str(int(i)+1) for i in ids)}"
+            lines += f"\n送信した変更番号　{'・'.join(str(int(i) + 1) for i in ids)}"
             break
     reason = store.attempt_reason(attempt_id)
     if reason:
@@ -264,15 +315,19 @@ def attempt_evidence(store, attempt_id, state):
     candidate = store.gas_candidate_intent(attempt_id)
     if candidate:
         ident, digest, base, phase = candidate
-        return (f"\n\nGAS候補の記録　{labelled(PHASES, phase)}\n候補ID　{ident}\n元にした版　{base}\nSHA-256　{digest}"
-                + ("\n出力の有無と内容を照合し，再出力しないでください．" if phase == "INTENT" else ""))
+        return (
+            f"\n\nGAS候補の記録　{labelled(PHASES, phase)}\n候補ID　{ident}\n元にした版　{base}\nSHA-256　{digest}"
+            + ("\n出力の有無と内容を照合し，再出力しないでください．" if phase == "INTENT" else "")
+        )
     receipt = store.publication_receipt(attempt_id)
     if not receipt:
         return ""
     project, scope, locator, digest, phase = receipt
     if state == "PUBLISHED" and phase == "CONFIRMED":
-        return (f"\n\n共有の記録　{labelled(PHASES, phase)}\n案件　{project}\n範囲　{scope}\n"
-                f"保存先　{locator}\nSHA-256　{digest}")
+        return (
+            f"\n\n共有の記録　{labelled(PHASES, phase)}\n案件　{project}\n範囲　{scope}\n"
+            f"保存先　{locator}\nSHA-256　{digest}"
+        )
     if phase == "PENDING":
         return f"\n\n共有の結果不明\n案件　{project}\n範囲　{scope}\n照合先　{locator}\nSHA-256　{digest}"
     return ""
@@ -291,12 +346,15 @@ def file_proposal_ref(store, attempt_id, proposal_ref):
     """
     if not proposal_ref:
         return proposal_ref
-    row = store.db.execute(
-        "SELECT proposal_ref FROM reservation_owners WHERE digest=?", (proposal_ref,)).fetchone()
+    row = store.db.execute("SELECT proposal_ref FROM reservation_owners WHERE digest=?", (proposal_ref,)).fetchone()
     if row:
         return row[0]
-    refs = {found[0] for found in store.db.execute(
-        "SELECT proposal_ref FROM reservation_owners WHERE owner_attempt=?", (attempt_id,))}
+    refs = {
+        found[0]
+        for found in store.db.execute(
+            "SELECT proposal_ref FROM reservation_owners WHERE owner_attempt=?", (attempt_id,)
+        )
+    }
     return refs.pop() if len(refs) == 1 else proposal_ref
 
 
@@ -315,6 +373,7 @@ def find_proposal(proposal_ref, location, root=Path("projects"), *, original_ref
         return None
     from spsheet_write.changes import load_plan
     from spsheet_write.engine import fingerprint
+
     try:
         project, file = access.proposal_location(*location)
         path = projects.direct(projects.direct(root / project / "changes") / file)
@@ -364,10 +423,14 @@ def history_pending_report(applied):
     nothing is recorded automatically and nothing is resent.
     """
     if applied:
-        return ("この変更は，反映されたことを確認済みです．履歴だけが確定していません．\n"
-                "次の画面で「はい」を選ぶと確定します．")
-    return ("この変更は送信を拒否され，反映されていません．履歴だけが確定していません．\n"
-            "次の画面で「いいえ」を選ぶと確定します．")
+        return (
+            "この変更は，反映されたことを確認済みです．履歴だけが確定していません．\n"
+            "次の画面で「はい」を選ぶと確定します．"
+        )
+    return (
+        "この変更は送信を拒否され，反映されていません．履歴だけが確定していません．\n"
+        "次の画面で「いいえ」を選ぶと確定します．"
+    )
 
 
 def _count_index_entries(index):
@@ -387,12 +450,16 @@ def project_pseudonym_status(project_name):
             identity = projects.read_project_id(root)
         except FileNotFoundError:
             return {
-                "state": "missing", "slots": 0, "entries": 0,
+                "state": "missing",
+                "slots": 0,
+                "entries": 0,
                 "message": "状態：仮名生成情報はまだありません（取り込みできます）．",
             }
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return {
-            "state": "unknown", "slots": 0, "entries": 0,
+            "state": "unknown",
+            "slots": 0,
+            "entries": 0,
             "message": "状態：仮名生成情報の状態を確認できません．",
         }
 
@@ -400,45 +467,50 @@ def project_pseudonym_status(project_name):
         registry = projects.direct(access.home() / "releases.sqlite")
         if not registry.exists():
             return {
-                "state": "missing", "slots": 0, "entries": 0,
+                "state": "missing",
+                "slots": 0,
+                "entries": 0,
                 "message": "状態：仮名生成情報はまだありません（取り込みできます）．",
             }
         if not registry.is_file() or registry.stat().st_nlink != 1:
             raise ValueError("registry")
         uri = registry.absolute().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as db:
-            if not db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_keys'"
-            ).fetchone():
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_keys'").fetchone():
                 return {
-                    "state": "missing", "slots": 0, "entries": 0,
+                    "state": "missing",
+                    "slots": 0,
+                    "entries": 0,
                     "message": "状態：仮名生成情報はまだありません（取り込みできます）．",
                 }
             # Select 1 only — never load the secret key column into memory.
             if db.execute("SELECT 1 FROM project_keys WHERE project=?", (identity,)).fetchone() is None:
                 return {
-                    "state": "missing", "slots": 0, "entries": 0,
+                    "state": "missing",
+                    "slots": 0,
+                    "entries": 0,
                     "message": "状態：仮名生成情報はまだありません（取り込みできます）．",
                 }
             slots = entries = 0
-            if db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='name_index'"
-            ).fetchone():
-                for encoded, in db.execute("SELECT entries FROM name_index WHERE project=?", (identity,)):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='name_index'").fetchone():
+                for (encoded,) in db.execute("SELECT entries FROM name_index WHERE project=?", (identity,)):
                     mapping = json.loads(encoded)
                     if isinstance(mapping, dict):
                         slots += 1
                         entries += len(mapping)
             return {
-                "state": "present", "slots": slots, "entries": entries,
+                "state": "present",
+                "slots": slots,
+                "entries": entries,
                 "message": (
-                    f"状態：仮名生成情報があります（索引 {entries}件・{slots}分類）．"
-                    "別の情報では上書きできません．"
+                    f"状態：仮名生成情報があります（索引 {entries}件・{slots}分類）．別の情報では上書きできません．"
                 ),
             }
-    except (OSError, ValueError, sqlite3.Error, json.JSONDecodeError):
+    except OSError, ValueError, sqlite3.Error, json.JSONDecodeError:
         return {
-            "state": "unknown", "slots": 0, "entries": 0,
+            "state": "unknown",
+            "slots": 0,
+            "entries": 0,
             "message": "状態：仮名生成情報の状態を確認できません．",
         }
 
@@ -476,8 +548,11 @@ def import_project_pseudonyms_summary(project_name, raw):
 def history_title_updates(history_rows, row_actions, titles):
     """Only the displayed book-name column changes when metadata refreshes."""
     books = {row[0]: row[3] for row in history_rows}
-    return [(iid, titles.get(books[attempt_id], "") or "—")
-            for iid, (attempt_id, _refs) in row_actions.items() if attempt_id in books]
+    return [
+        (iid, titles.get(books[attempt_id], "") or "—")
+        for iid, (attempt_id, _refs) in row_actions.items()
+        if attempt_id in books
+    ]
 
 
 def diagnostic_text(attempt, *, version, platform_name, stage=None, reason=None):
@@ -486,10 +561,12 @@ def diagnostic_text(attempt, *, version, platform_name, stage=None, reason=None)
         return f"spsheet-auto {version}\nOS {platform_name}"
     # stage and reason are fixed codes (outcome.STAGES / REASONS), never free text.
     summary = attempt_conclusion(attempt[6], attempt[9], attempt[10], attempt[5], reason)
-    return (f"spsheet-auto {version}\nOS {platform_name}\n結論　{summary}\n\n開発者向けの記録\n"
-            f"attempt={attempt[0]}\naction={attempt[5]}\nstate={attempt[6]}\n"
-            f"stage={stage or '-'}\nreason={reason or '-'}\n"
-            f"effect={attempt[9] or '結果不明'}\nresolution={attempt[10] or 'unresolved'}")
+    return (
+        f"spsheet-auto {version}\nOS {platform_name}\n結論　{summary}\n\n開発者向けの記録\n"
+        f"attempt={attempt[0]}\naction={attempt[5]}\nstate={attempt[6]}\n"
+        f"stage={stage or '-'}\nreason={reason or '-'}\n"
+        f"effect={attempt[9] or '結果不明'}\nresolution={attempt[10] or 'unresolved'}"
+    )
 
 
 def environment_check_summary(rows):
@@ -523,8 +600,14 @@ def prepare_unresolved_write(store, attempt_id, plan):
     from spsheet_write.changes import ChangePlan
 
     attempt = store.attempt(attempt_id)
-    if (not attempt or attempt[5] != "sheets_write" or attempt[6] not in ("UNKNOWN", "DISPATCHING")
-            or not isinstance(plan, ChangePlan) or plan.spreadsheet_id != attempt[3] or not attempt[2]):
+    if (
+        not attempt
+        or attempt[5] != "sheets_write"
+        or attempt[6] not in ("UNKNOWN", "DISPATCHING")
+        or not isinstance(plan, ChangePlan)
+        or plan.spreadsheet_id != attempt[3]
+        or not attempt[2]
+    ):
         raise ValueError("依頼と変更案が一致しないため，比較しません．")
     # A partial-send reservation keeps the original proposal digest and operation IDs.
     owners = store.db.execute(
@@ -533,10 +616,10 @@ def prepare_unresolved_write(store, attempt_id, plan):
     )
     original_ids = {operation_id: index for index, operation_id in enumerate(engine.selected_op_ids(plan))}
     selections = set()
-    for encoded, in owners:
+    for (encoded,) in owners:
         try:
             ids = json.loads(encoded)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             raise ValueError("送信対象を特定できないため，比較しません．") from None
         if not isinstance(ids, list) or any(type(i) is not str or i not in original_ids for i in ids):
             raise ValueError("送信対象を特定できないため，比較しません．")
@@ -544,7 +627,7 @@ def prepare_unresolved_write(store, attempt_id, plan):
             selections.add(tuple(sorted(original_ids[i] for i in ids)))
     if len(selections) != 1:
         raise ValueError("送信対象を特定できないため，比較しません．")
-    selected, = selections
+    (selected,) = selections
     return selected
 
 
@@ -567,9 +650,14 @@ def prepare_unresolved_undo(store, attempt_id):
         prior = store.attempt(prior_id) if prior_id else None
     except sqlite3.Error:
         raise ValueError("取り消しの記録を確認できないため，比較しません．") from None
-    if (not prior_id or not attempt or not prior
-            or attempt[5] != "sheets_write" or attempt[6] not in ("UNKNOWN", "DISPATCHING")
-            or prior[3] != attempt[3]):
+    if (
+        not prior_id
+        or not attempt
+        or not prior
+        or attempt[5] != "sheets_write"
+        or attempt[6] not in ("UNKNOWN", "DISPATCHING")
+        or prior[3] != attempt[3]
+    ):
         raise ValueError("依頼と変更案が一致しないため，比較しません．")
     try:
         payload = store.undo_snapshot(prior_id)
@@ -609,14 +697,18 @@ PRE_NOT_APPLIED_LABEL = "未反映を確認（送信前の値のまま）"
 
 def _pre_send_map(pre_values):
     """{(sheetId, row, col): userEnteredValue} from a stored payload, or None."""
-    if not isinstance(pre_values, dict) or pre_values.get("v") != 1 \
-            or not isinstance(pre_values.get("cells"), list):
+    if not isinstance(pre_values, dict) or pre_values.get("v") != 1 or not isinstance(pre_values.get("cells"), list):
         return None
     mapping = {}
     for entry in pre_values["cells"]:
-        if not (isinstance(entry, list) and len(entry) == 4
-                and type(entry[0]) is int and type(entry[1]) is int and type(entry[2]) is int
-                and isinstance(entry[3], dict)):
+        if not (
+            isinstance(entry, list)
+            and len(entry) == 4
+            and type(entry[0]) is int
+            and type(entry[1]) is int
+            and type(entry[2]) is int
+            and isinstance(entry[3], dict)
+        ):
             return None
         key = (entry[0], entry[1], entry[2])
         if key in mapping:
@@ -673,19 +765,25 @@ def compare_prepared_write(plan, selected, http, *, pre_values=None):
             continue
         origin_row, origin_col, bottom, right = bounds
         height, width = bottom - origin_row + 1, right - origin_col + 1
-        if (len(rows) != height or any(len(r) != width for r in rows)
-                or height * width > 5000
-                or any(v is not None and type(v) not in (str, int, float, bool)
-                       and not (isinstance(v, dict) and set(v) == {"formula"})
-                       for r in rows for v in r)):
+        if (
+            len(rows) != height
+            or any(len(r) != width for r in rows)
+            or height * width > 5000
+            or any(
+                v is not None
+                and type(v) not in (str, int, float, bool)
+                and not (isinstance(v, dict) and set(v) == {"formula"})
+                for r in rows
+                for v in r
+            )
+        ):
             results.append((number, item["range"], "判定不能（値または範囲が比較対象外）"))
             continue
         tab = item["sheet"]
         if sheets_by_id is None:
             try:
                 catalog = observe(http, plan.spreadsheet_id)
-                sheets_by_id = {sheet["properties"]["sheetId"]: sheet["properties"]
-                                for sheet in catalog["sheets"]}
+                sheets_by_id = {sheet["properties"]["sheetId"]: sheet["properties"] for sheet in catalog["sheets"]}
             except Exception:
                 sheets_by_id = {}
                 catalog_failed = True
@@ -698,9 +796,12 @@ def compare_prepared_write(plan, selected, http, *, pre_values=None):
             continue
         title = props["title"]
         try:
-            observed = observe(http, plan.spreadsheet_id,
-                               ranges=[f"{quote_sheet(title)}!{item['range']}"],
-                               cell_fields="userEnteredValue")
+            observed = observe(
+                http,
+                plan.spreadsheet_id,
+                ranges=[f"{quote_sheet(title)}!{item['range']}"],
+                cell_fields="userEnteredValue",
+            )
         except Exception:
             results.append((number, item["range"], "判定不能（取得失敗）"))
             continue
@@ -714,16 +815,20 @@ def compare_prepared_write(plan, selected, http, *, pre_values=None):
             continue
         try:
             validate_grid_response(
-                GridReadSpec(plan.spreadsheet_id, plan.tabs[tab], title,
-                             (origin_row, origin_col, origin_row + height, origin_col + width),
-                             ("userEnteredValue",), "management-compare"),
+                GridReadSpec(
+                    plan.spreadsheet_id,
+                    plan.tabs[tab],
+                    title,
+                    (origin_row, origin_col, origin_row + height, origin_col + width),
+                    ("userEnteredValue",),
+                    "management-compare",
+                ),
                 observed,
             )
         except ValueError:
             results.append((number, item["range"], "判定不能（取得範囲を確認できない）"))
             continue
-        current_by_position = {(y, x): data.get("userEnteredValue")
-                               for y, x, data in grid_cells(sheets[0])}
+        current_by_position = {(y, x): data.get("userEnteredValue") for y, x, data in grid_cells(sheets[0])}
         if pre_map is not None:
             gid = plan.tabs[tab]
             applied_evidence = untouched_evidence = ambiguous = missing = invalid = False
@@ -757,15 +862,25 @@ def compare_prepared_write(plan, selected, http, *, pre_values=None):
                         ambiguous = True
                 if missing or invalid:
                     break
-            results.append((number, item["range"],
-                            "判定不能（値または範囲が比較対象外）" if invalid else
-                            "判定不能（送信前の値の記録にないセルがあります）" if missing else
-                            "判定不能（現在値が送信前・提案のどちらとも合わないセルがあります）" if ambiguous else
-                            "判定不能（反映と未反映の両方を示すセルがあります）"
-                            if applied_evidence and untouched_evidence else
-                            PRE_APPLIED_LABEL if applied_evidence else
-                            PRE_NOT_APPLIED_LABEL if untouched_evidence else
-                            "判定不能（送信前の値が提案値と同じです）"))
+            results.append(
+                (
+                    number,
+                    item["range"],
+                    "判定不能（値または範囲が比較対象外）"
+                    if invalid
+                    else "判定不能（送信前の値の記録にないセルがあります）"
+                    if missing
+                    else "判定不能（現在値が送信前・提案のどちらとも合わないセルがあります）"
+                    if ambiguous
+                    else "判定不能（反映と未反映の両方を示すセルがあります）"
+                    if applied_evidence and untouched_evidence
+                    else PRE_APPLIED_LABEL
+                    if applied_evidence
+                    else PRE_NOT_APPLIED_LABEL
+                    if untouched_evidence
+                    else "判定不能（送信前の値が提案値と同じです）",
+                )
+            )
             continue
         equal, invalid = True, False
         for r in range(height):
@@ -783,9 +898,17 @@ def compare_prepared_write(plan, selected, http, *, pre_values=None):
                     break
             if invalid or not equal:
                 break
-        results.append((number, item["range"],
-                        "判定不能（値または範囲が比較対象外）" if invalid else
-                        "現在値と提案値が一致" if equal else "現在値と提案値が異なる"))
+        results.append(
+            (
+                number,
+                item["range"],
+                "判定不能（値または範囲が比較対象外）"
+                if invalid
+                else "現在値と提案値が一致"
+                if equal
+                else "現在値と提案値が異なる",
+            )
+        )
     return results
 
 
@@ -806,9 +929,13 @@ def _summary_from_snapshot(book, title, policy):
     allowed = sum(policy.mode(action) == "許可" for action, _, _ in policy.rules)
     denied = sum(1 for _action, mode, _until in policy.rules if mode == "禁止")
     display = f"{title}（{_short_id(book)}）" if title else book
-    return {"book": book, "title": title, "display": display,
-            "structure": _structure_summary(policy),
-            "grants": f"許可 {allowed}・禁止 {denied}" if allowed or denied else "なし"}
+    return {
+        "book": book,
+        "title": title,
+        "display": display,
+        "structure": _structure_summary(policy),
+        "grants": f"許可 {allowed}・禁止 {denied}" if allowed or denied else "なし",
+    }
 
 
 def book_matches(item, query):
@@ -845,11 +972,16 @@ def history_action_states(attempt_id, row, *, has_refs, comparing, undo=False):
         "copy_book_id": bool(sheet),
         "open_sheet": bool(sheet),
         "review_again": bool(attempt_id and row and retry_offered(row[5], row[6], undo=undo)),
-        "compare_result": bool(not comparing and attempt_id and row
-                               and row[5] == "sheets_write"
-                               and (row[6] in ("UNKNOWN", "DISPATCHING")
-                                    or (row[6] == "HISTORY_PENDING"
-                                        and len(row) > 9 and row[9] in ("applied", "none")))),
+        "compare_result": bool(
+            not comparing
+            and attempt_id
+            and row
+            and row[5] == "sheets_write"
+            and (
+                row[6] in ("UNKNOWN", "DISPATCHING")
+                or (row[6] == "HISTORY_PENDING" and len(row) > 9 and row[9] in ("applied", "none"))
+            )
+        ),
         "restore_veto": bool(book),
     }
 
@@ -898,17 +1030,37 @@ def comparison_report(result):
     """Format compare_prepared_write output as the dialog text."""
     lines = [f"操作 {number}　{label}　{status}" for number, label, status in result]
     if resolution_verdict(result) is not None:
-        lines.extend(("", "送信前の値・提案値・現在値を比べました．強い証拠がそろったため，"
-                      "このまま記録します．自動で再送しません．"))
+        lines.extend(
+            (
+                "",
+                "送信前の値・提案値・現在値を比べました．強い証拠がそろったため，"
+                "このまま記録します．自動で再送しません．",
+            )
+        )
     elif any(status == PRE_NOT_APPLIED_LABEL for _n, _l, status in result):
-        lines.extend(("", "送信前の値・提案値・現在値を比べました．未反映は自動では記録しません．"
-                      "「いいえ」の前に，送信から十分な時間がたっているか確認してください．"))
+        lines.extend(
+            (
+                "",
+                "送信前の値・提案値・現在値を比べました．未反映は自動では記録しません．"
+                "「いいえ」の前に，送信から十分な時間がたっているか確認してください．",
+            )
+        )
     elif any(status == PRE_APPLIED_LABEL for _n, _l, status in result):
-        lines.extend(("", "送信前の値・提案値・現在値を比べました．すべての操作で強い証拠が"
-                      "そろっていないため，自動では記録しません．変更履歴も確認してください．"))
+        lines.extend(
+            (
+                "",
+                "送信前の値・提案値・現在値を比べました．すべての操作で強い証拠が"
+                "そろっていないため，自動では記録しません．変更履歴も確認してください．",
+            )
+        )
     else:
-        lines.extend(("", "現在値と提案値の比較です．元の値を保存していないため，"
-                      "変更が適用されたかは判定できません．自動で再送しません．"))
+        lines.extend(
+            (
+                "",
+                "現在値と提案値の比較です．元の値を保存していないため，"
+                "変更が適用されたかは判定できません．自動で再送しません．",
+            )
+        )
     return "\n".join(lines)
 
 
@@ -918,7 +1070,9 @@ RESOLVED_CONCLUSIONS = {
     "manual_review": "人が照合しています．照合が終わるまで再送しないでください．",
 }
 STATE_CONCLUSIONS = {
-    "APPLIED": "反映されました．", "EXPORTED": "候補を出力しました．", "PUBLISHED": "共有しました．",
+    "APPLIED": "反映されました．",
+    "EXPORTED": "候補を出力しました．",
+    "PUBLISHED": "共有しました．",
     "REJECTED_NOT_APPLIED": "Googleが送信を拒否しました．反映されていません．",
     "ABORTED_PRE_SEND": "送信する前に止まりました．反映されていません．",
     "DISPATCHING": "送信しましたが，反映されたか確認できていません．再送せず，照合してください．",
@@ -932,13 +1086,19 @@ def attempt_conclusion(state, effect, resolution, action=None, reason=None):
     if resolution in RESOLVED_CONCLUSIONS:
         return RESOLVED_CONCLUSIONS[resolution]
     if state == "DECLINED":
-        return ("却下しました．管理画面で解除するまで，同じ依頼は止まります．" if reason == "vetoed"
-                else "見送りました．次に依頼されれば，また確認します．")
+        return (
+            "却下しました．管理画面で解除するまで，同じ依頼は止まります．"
+            if reason == "vetoed"
+            else "見送りました．次に依頼されれば，また確認します．"
+        )
     if state == "NOOP":
         return "共有記録と一致しました．" if action == "read" else "変更はありませんでした．"
     if state == "HISTORY_PENDING":
-        return ("反映されていませんが，記録が確定していません．再実行しないでください．" if effect == "none"
-                else "処理は済みましたが，記録が確定していません．再実行しないでください．")
+        return (
+            "反映されていませんが，記録が確定していません．再実行しないでください．"
+            if effect == "none"
+            else "処理は済みましたが，記録が確定していません．再実行しないでください．"
+        )
     if state in ("PREPARED", "REVIEW", "READY", "PRIVATE_STAGE"):
         return "処理の途中で止まっています．"
     return STATE_CONCLUSIONS.get(state, "状態を確認できません．記録上の詳細を確認してください．")
@@ -987,7 +1147,9 @@ def attempt_detail_sections(store, row):
     else:
         receipt = store.publication_receipt(attempt_id)
         if receipt and receipt[4] == "PENDING":
-            summary_lines.extend(("", "すでに共有された可能性があります．再共有せず，共有先のファイルと共有記録を照合してください．"))
+            summary_lines.extend(
+                ("", "すでに共有された可能性があります．再共有せず，共有先のファイルと共有記録を照合してください．")
+            )
 
     developer = (
         f"状態　{attempt_state(row[6], row[9], row[5], reason)}（{row[6]}）\n"
@@ -1007,7 +1169,5 @@ def attempt_detail_sections(store, row):
 def pause_banner_text(paused):
     """(banner text, pause button label) for the global pause state."""
     if paused:
-        return ("自動実行は一時停止中です．許可済みの操作も毎回確認します．禁止設定は有効です．",
-                "自動実行を再開")
+        return ("自動実行は一時停止中です．許可済みの操作も毎回確認します．禁止設定は有効です．", "自動実行を再開")
     return ("自動実行は有効です．許可した操作だけを確認なしで実行します．", "自動実行を一時停止")
-
