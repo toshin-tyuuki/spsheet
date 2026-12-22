@@ -2104,7 +2104,7 @@ class InteractiveTest(unittest.TestCase):
                 seen["scopes"] = scopes
                 return object()
 
-            ask, _prompts = _answers(["script-bound", "", "", "", "y"])
+            ask, _prompts = _answers(["", "script-bound", "", "", "", "y"])
             stdout, stderr = StringIO(), StringIO()
             with redirect_stdout(stdout), redirect_stderr(stderr):
                 code = inventory.main(
@@ -2136,7 +2136,7 @@ class InteractiveTest(unittest.TestCase):
                 return object()
 
             transport = FakeTransport()
-            ask, _prompts = _answers(["script-standalone", "", "n", "", "y"])
+            ask, _prompts = _answers(["", "script-standalone", "", "n", "", "y"])
             with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                 code = inventory.main(
                     [],
@@ -2171,7 +2171,7 @@ class InteractiveTest(unittest.TestCase):
     def test_interactive_cancel_at_confirmation_saves_nothing(self):
         with tempfile.TemporaryDirectory() as folder, private_dir(folder):
             Path(folder, "credentials.json").write_text("{}", encoding="utf-8")
-            ask, _prompts = _answers(["", "", "y", "", "n"])
+            ask, _prompts = _answers(["", "", "", "y", "", "n"])
             with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                 code = inventory.main(
                     [],

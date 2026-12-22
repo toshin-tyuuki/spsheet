@@ -1244,6 +1244,7 @@ CLI_ARGS = {
     "auto check": {},
     "auto check-receiver": {},
     "auto inventory": {
+        "--folder": 1,
         "--script-id": 1,
         "--script-ids-file": 1,
         "--credentials": 1,

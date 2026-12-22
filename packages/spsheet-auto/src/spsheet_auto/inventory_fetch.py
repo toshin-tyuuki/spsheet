@@ -3,6 +3,8 @@
 Forms・Sheets・Apps ScriptのGET応答から，次の資源への関係だけを取り出す．
 数式そのもの，ソース本文，URL，セル値，秘密情報は結果にも例外にも残さない．
 通常のセル値は要求せず，スプレッドシート側は数式と設定式だけを解析する．
+フォルダ走査で ``save`` を渡した場合だけ，構造と見出し，設問，ソースの本文を
+``save`` に渡す．関係は同じ本文から求め，取得は1回で済ませる．
 
 ``inventory`` がこのモジュールを呼ぶため，モジュール先頭では
 ``inventory`` を読み込まない．``InventoryError`` は呼び出し時に遅延して読む．
@@ -35,6 +37,10 @@ _SPREADSHEET_FIELDS = (
     "basicFilter(filterSpecs(filterCriteria(condition(type,values(userEnteredValue,relativeDate))))),"
     "filterViews(filterViewId,filterSpecs(filterCriteria(condition(type,values(userEnteredValue,relativeDate))))))"
 )
+
+
+# 見出しとみなす行数の上限．固定行がなければ1行目だけを読む．
+_HEADER_ROWS = 5
 
 
 class _BadResponse(Exception):
@@ -113,18 +119,99 @@ def _text_id(value):
     return value if isinstance(value, str) and value else None
 
 
-def _form_links(transport, ident):
-    raw = _get_json(transport, f"{FORMS_BASE}/forms/{quote(ident, safe='')}", {"fields": "formId,linkedSheetId"})
+def _form_links(transport, ident, save=None):
+    fields = "formId,linkedSheetId" + (",info,settings,items" if save else "")
+    raw = _get_json(transport, f"{FORMS_BASE}/forms/{quote(ident, safe='')}", {"fields": fields})
     if not isinstance(raw, dict) or raw.get("formId") != ident:
         raise _bad_response()
     linked = raw.get("linkedSheetId")
     if linked is not None and not isinstance(linked, str):
         raise _bad_response()
+    if save:
+        save(_dump(raw))
     linked = _text_id(linked)
     if linked is None:
         # linkedSheetIdがないフォームは回答先を持たない．未解決として残さない．
         return []
     return [_link("form", ident, "responsesTo", "spreadsheet", linked, True)]
+
+
+def _dump(document):
+    return json.dumps(document, ensure_ascii=False, indent=1)
+
+
+class _SheetsClient:
+    """spsheet_get.structure が使うメタデータ取得を，棚卸しの接続で行う．
+
+    呼び出し側は _ANALYSIS_LOCK を持ったまま構造を解析し，通信の間だけ他の対象に譲る．
+    """
+
+    def __init__(self, transport):
+        self._transport = transport
+        self.http_client = self
+
+    def fetch_sheet_metadata(self, ident, params):
+        _ANALYSIS_LOCK.release()
+        try:
+            return self._transport.get_json(f"{SHEETS_BASE}/spreadsheets/{quote(ident, safe='')}", params)
+        finally:
+            _ANALYSIS_LOCK.acquire()
+
+
+def _headers(client, ident, sheets):
+    """各タブの固定行（なければ1行目）にある文字列を返す．"""
+    from spsheet_core import cell as a1_cell
+    from spsheet_core import quote_sheet
+    from spsheet_get.grid_read import grid_cells
+    from spsheet_get.structure import HEADER_FIELDS
+
+    rows = {}
+    for sheet in sheets:
+        props = sheet["properties"]
+        grid = props.get("gridProperties") or {}
+        if props.get("sheetType") == "GRID" and grid.get("rowCount"):
+            rows[props["title"]] = min(max(grid.get("frozenRowCount", 0), 1), _HEADER_ROWS)
+    titles, headers = list(rows), []
+    for start in range(0, len(titles), 10):  # URLが長くなりすぎないよう，タブ10件ずつ読む．
+        ranges = [f"{quote_sheet(title)}!1:{rows[title]}" for title in titles[start : start + 10]]
+        raw = client.fetch_sheet_metadata(ident, {"fields": HEADER_FIELDS, "ranges": ranges})
+        if raw["spreadsheetId"] != ident:
+            raise _BadResponse
+        for sheet in raw.get("sheets", []):
+            title = sheet["properties"]["title"]
+            for row, col, data in grid_cells(sheet):
+                value = (data.get("effectiveValue") or data.get("userEnteredValue") or {}).get("stringValue")
+                if value and row <= rows[title]:
+                    headers.append({"sheet": title, "cell": a1_cell(row, col), "value": value})
+    return headers
+
+
+def _saved_spreadsheet_links(transport, ident, save):
+    """構造の本文を保存し，関係を同じ本文から求める．"""
+    from argparse import Namespace
+    from datetime import datetime, timezone
+
+    from spsheet_get import compact
+    from spsheet_get.structure import inspect_one
+
+    from .inventory_links import structure_links
+
+    args = Namespace(include_setting_values=False, disclosure="full", no_formats=True, chunk_rows=None, header=[])
+    with _ANALYSIS_LOCK:
+        client = _SheetsClient(transport)
+        data, imports = inspect_one(client, ident, args)
+        data.pop("_decimal_comma", None)
+        data["headers"] = _headers(client, ident, data["sheets"])
+        document = {
+            "extracted_at_utc": datetime.now(timezone.utc).isoformat(),
+            "spreadsheets": [data],
+            "unfollowed_import_ids": sorted(imports - {ident}),
+        }
+        document = compact.to_v2(document)
+        document["disclosure"] = "full"
+        rows = structure_links(save(compact.dumps(document)))
+    # 参照元のタブが分からない参照も，1ブックずつ調べているため，ブックは決まる．
+    return [{**row, "fromId": ident} for row in rows]
 
 
 def _links_from_formula(formula, location, *, from_id, names, catalog, index, decimal_comma, sheet_id):
@@ -452,12 +539,11 @@ def _manifest_library_rows(source, ident):
     return rows
 
 
-def _script_links(transport, ident, parent_id, parent_kind):
+def _script_links(transport, ident, parent_id, parent_kind, save=None):
     from .inventory_links import gas_links_project
 
-    raw = _get_json(
-        transport, f"{SCRIPT_BASE}/projects/{quote(ident, safe='')}/content", {"fields": "scriptId,files(source)"}
-    )
+    fields = "scriptId,files(name,type,source)" if save else "scriptId,files(source)"
+    raw = _get_json(transport, f"{SCRIPT_BASE}/projects/{quote(ident, safe='')}/content", {"fields": fields})
     if not isinstance(raw, dict) or raw.get("scriptId") != ident:
         raise _bad_response()
     files = raw.get("files")
@@ -468,6 +554,8 @@ def _script_links(transport, ident, parent_id, parent_kind):
         if not isinstance(entry, dict) or not isinstance(entry.get("source"), str):
             raise _bad_response()
         sources.append(entry["source"])
+    if save:
+        save(_dump(raw))
     # GASの全ファイルは同じグローバルスコープを共有するため，ファイルごとに
     # 孤立させずプロジェクトとして一度に解決する（行番号は各ファイルのもの）．
     try:
@@ -491,8 +579,10 @@ def _script_links(transport, ident, parent_id, parent_kind):
     return rows
 
 
-def fetch_links(transport, kind, ident, *, parent_id=None, parent_kind=None):
+def fetch_links(transport, kind, ident, *, parent_id=None, parent_kind=None, save=None):
     """対象の詳細GETから資源間のリンク一覧を返す．
+
+    saveは本文の文字列を保存し，そのパスを返す関数である．省略時は本文を残さない．
 
     kindは "form"・"spreadsheet"・"script"．各行は共通キー
     fromKind/fromId/relation/toKind/toId/resolvedを持ち，
@@ -514,10 +604,12 @@ def fetch_links(transport, kind, ident, *, parent_id=None, parent_kind=None):
     recording = _RecordingTransport(transport)
     try:
         if kind == "form":
-            return _form_links(recording, ident)
+            return _form_links(recording, ident, save)
         if kind == "spreadsheet":
-            return _spreadsheet_links(recording, ident)
-        return _script_links(recording, ident, parent_id, parent_kind)
+            return _saved_spreadsheet_links(recording, ident, save) if save else _spreadsheet_links(recording, ident)
+        return _script_links(recording, ident, parent_id, parent_kind, save)
+    except OSError:
+        raise  # 本文を保存できない．応答の問題ではない．
     except Exception as exc:
         from .inventory import InventoryError
 
