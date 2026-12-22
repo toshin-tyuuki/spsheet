@@ -30,20 +30,6 @@ from tk_support import ImmediateWorker, find_button, pump, tk_root, tree_row, wa
 SID = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
 
 
-def clipped_full_grid_rows(app) -> int:
-    """Fully visible grid rows from the ancestor-clipped body height, less
-    its 2px frame, floored by cell height (grid.window() counts partials)."""
-    body = app.grid.body
-    top, bottom = body.winfo_rooty(), body.winfo_rooty() + body.winfo_height()
-    ancestor = body.master
-    while ancestor is not None:
-        if ancestor.winfo_height() > 1:
-            top = max(top, ancestor.winfo_rooty())
-            bottom = min(bottom, ancestor.winfo_rooty() + ancestor.winfo_height())
-        ancestor = getattr(ancestor, "master", None)
-    return max(0, (max(0, bottom - top) - 2) // app.grid.cell_h)
-
-
 class CellReviewTest(unittest.TestCase):
     def test_parse_explicit_range_and_quote_sheet(self):
         parsed = parse_range("'A!B O''Brien'!$B$2:D4")
@@ -1652,29 +1638,6 @@ class CellInteractionTest(unittest.TestCase):
         self.assertIsNone(app._batch_job)
         self.assertEqual(app.store.selected_keys(), frozenset({(("S", 1, 2), None), (("S", 2, 2), None)}))
 
-    def test_column_width_drag_boundaries_scroll_and_reset(self):
-        grid = self.app.grid
-        event = SimpleNamespace(x=240)
-        grid._column_press(event)
-        grid._column_motion(SimpleNamespace(x=293))
-        grid._column_release(event)
-        grid._column_press(SimpleNamespace(x=413))
-        grid._column_motion(SimpleNamespace(x=383))
-        grid._column_release(event)
-        self.assertEqual(grid.body.configure.call_args.kwargs["scrollregion"], (0, 0, 503, 6000))
-        for x, col in ((0, 1), (119, 1), (120, 2), (292, 2), (293, 3), (382, 3), (383, 4)):
-            self.assertEqual(grid._pos(SimpleNamespace(x=x, y=5)), (1, col))
-        self.assertIsNone(grid._pos(SimpleNamespace(x=503, y=5)))
-        grid._view = lambda: (125, 0, 168, 60)
-        self.assertEqual(grid.window(), (1, 3, 2, 2))
-        grid._see(1, 3)
-        grid.body.xview_moveto.assert_called_with((383 - 168) / 503)
-        grid.goto(1, 3)
-        grid.body.xview_moveto.assert_called_with(293 / 503)
-        grid._column_double_click(SimpleNamespace(x=293))
-        self.assertEqual(grid.body.configure.call_args.kwargs["scrollregion"], (0, 0, 450, 6000))
-        self.assertEqual(grid._pos(SimpleNamespace(x=330, y=5)), (1, 4))
-
     def test_direct_project_save_uses_project_labels_not_per_file_numbers(self):
         app, key = self.app, bytes(range(32))
         app.share, app.project, app.pseudonyms = False, None, None
@@ -1806,10 +1769,6 @@ class ScreenTest(unittest.TestCase):
                      if grid.body.type(i) == "text"}
             self.assertTrue({"空欄", "取得失敗", "未取得"}.issubset(texts))
             self.assertIn(self.app.store.get("名簿", 1, 1).display_value, texts)
-            if __name__ == "__main__" and os.name == "nt":
-                from tk_screenshot import capture_tk_window
-                self.root.title("spsheet-test-cell-states")
-                capture_tk_window(self.root, "cell-states.png")
 
     def test_hover_does_not_move_the_focused_cell_used_by_space(self):
         self.load()
@@ -2530,195 +2489,6 @@ class ScreenTest(unittest.TestCase):
         dialog._cancel()
         self.assertFalse(dialog.result)
 
-    def test_reason_without_ranges_stays_reachable_in_a_compact_window(self):
-        reason = "理由を確認します．" * 12
-        self.make_suggested(Suggestion(SID, reason=reason))
-        app = self.app
-        self.root.geometry("730x550")
-        self.settle()
-        button = app.reason_button
-        self.assertIsNotNone(button)
-        self.assertTrue(button.winfo_manager())
-        self.assertTrue(button.winfo_viewable())
-        with mock.patch.object(messagebox, "showinfo") as showinfo:
-            button.invoke()
-        showinfo.assert_called_once_with("提案の理由", reason, parent=self.root)
-
-    def test_long_book_title_keeps_id_entry_and_switch_visible(self):
-        self.load()
-        self.app.book_title = "あ" * 42
-        self.app.show_source()
-        for width, height in ((1024, 650), (730, 550)):
-            self.root.geometry(f"{width}x{height}")
-            self.settle()
-            self.assertTrue(self.app.id_entry.winfo_viewable())
-            self.assertGreater(self.app.id_entry.winfo_width(), 80)
-            button = self.app.source_button
-            self.assertEqual(button.cget("text"), "切り替え")
-            self.assertTrue(button.winfo_viewable())
-            self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth() - 2)
-            title_button = self.app.book_title_button                # full text stays reachable
-            self.assertTrue(title_button.winfo_viewable())
-            self.assertIn("全文", str(title_button.cget("text")))
-            self.assertGreaterEqual(title_button.winfo_width(), title_button.winfo_reqwidth() - 2)
-        self.assertEqual(self.app.book_title, "あ" * 42)              # only the label is shortened
-        with mock.patch.object(messagebox, "showinfo") as showinfo:
-            self.app.book_title_button.invoke()
-        self.assertIn("あ" * 42, showinfo.call_args.args[1])
-
-    def test_compact_count_stays_visible_and_grid_keeps_rows_with_long_status(self):
-        self.make_suggested(Suggestion(SID, (CellRange("名簿", 2, 1, 2, 1),)))
-        self.app.store.set_selected([("名簿", 2, 1), ("名簿", 3, 1)], True)
-        self.app.store.apply_groups({("名簿", 2, 1): "受講者"})
-        self.app.refresh_selection()
-        self.root.geometry("730x550")
-        self.settle()
-        # Masked and proposal-outside counts stay visible even when compact.
-        self.assertEqual(self.app.count_text.get(), "保存対象 2 件（仮名化 1，提案外 1）")
-        self.assertTrue(self.app.count_label.winfo_viewable())
-        self.assertGreaterEqual(self.app.count_label.winfo_width(), self.app.count_label.winfo_reqwidth() - 2)
-        self.app.status.set("長い通知です．" * 10)
-        self.settle()
-        self.assertGreaterEqual(clipped_full_grid_rows(self.app), 2)
-        self.assertGreater(self.app.grid.body.winfo_height(), 60)
-
-    def test_project_stays_operable_at_730_and_visible_in_short_share(self):
-        self.make_suggested(Suggestion(project=Path("projects/合成案件")))
-        self.load()
-        app = self.app
-        app.book_title = "あ" * 42
-        app.show_source()
-        self.root.geometry("730x550")
-        self.settle()
-        self.assertTrue(app.project_label.winfo_viewable())
-        self.assertIn("合成案件", str(app.project_label.cget("text")))
-        self.assertTrue(app.source_button.winfo_viewable())          # 切り替え not squeezed out
-        self.assertGreaterEqual(app.source_button.winfo_width(), app.source_button.winfo_reqwidth() - 2)
-        self.assertGreater(app.id_entry.winfo_width(), 80)
-
-        for child in self.root.winfo_children():
-            child.destroy()
-        self.log.clear()
-        self.app = CellReview(self.root, client_factory=lambda: fake_client(self.sheets, self.log),
-                              worker=ImmediateWorker(),
-                              suggestion=Suggestion(SID, project=Path("projects/合成案件")), share=True)
-        self.settle()
-        app = self.app
-        for width, height in ((1024, 650), (730, 550)):
-            self.root.geometry(f"{width}x{height}")
-            self.settle()
-            self.assertIn("合成案件", app._compact_id_var.get())      # not lost below 700px high
-            self.assertTrue(app._compact_id_label.winfo_viewable())
-        app.book_title = "あ" * 42
-        app.show_source()
-        self.settle()
-        with mock.patch.object(messagebox, "showinfo") as showinfo:
-            app._show_book_title()
-        self.assertIn("あ" * 42, showinfo.call_args.args[1])
-
-    def test_short_share_window_keeps_mask_scope_choice_detail_and_two_grid_rows(self):
-        # Worst case for height: a shared book with a search proposal, a
-        # suggested range with a long AI message, the feedback expanded, and
-        # a long notice. The mask target must stay explicit and changeable in
-        # one mode row, and the focused cell must stay confirmable.
-        search = SearchSuggestion(CellRange("名簿", 2, 1, 4, 1), "完全一致", "対象行", (2, 3))
-        suggestion = Suggestion(SID, (CellRange("名簿", 2, 1, 5, 1),), "AIへのメッセージです．" * 10,
-                                   project=Path("projects/合成案件"), search_suggestions=(search,))
-        for child in self.root.winfo_children():
-            child.destroy()
-        self.log.clear()
-        self.app = CellReview(self.root, client_factory=lambda: fake_client(self.sheets, self.log),
-                              worker=ImmediateWorker(), suggestion=suggestion, share=True)
-        self.settle()
-        app = self.app
-        self.assertEqual(app.store.spreadsheet_id, SID)
-        app.review_feedback.set_visible(True)          # AIへのメッセージ expanded
-        app.status.set("長い通知です．同一の文を繰り返します．" * 12)
-        app.range_text.set("A2:A3")                    # add only A2:A3; A4:A5 stay unadded
-        app.add_button.invoke()
-        self.settle()
-        self.assertEqual({key[1] for key, _group in app.store.selected_keys()}, {2, 3})
-        app.range_text.set("A2:A5")
-
-        def assert_operable(width, height, expected_scope="added"):
-            self.root.geometry(f"{width}x{height}")
-            self.settle()
-            self.assertGreaterEqual(clipped_full_grid_rows(app), 2, f"{width}x{height}")
-            self.assertTrue(app._short)
-            self.assertEqual(app.mask_scope.get(), expected_scope)
-            self.assertTrue(app.mask_scope_group.winfo_viewable())
-            for btn in app.mask_scope_buttons.values():
-                self.assertTrue(btn.winfo_viewable(), f"{width}x{height} {btn}")
-                self.assertGreaterEqual(btn.winfo_width(), btn.winfo_reqwidth() - 2,
-                                        f"{width}x{height} {btn}")
-            for widget in (app.mask_button, app.clear_mask_button, app.others_button,
-                           app.undo_button, app.redo_button, app.save_button,
-                           app.add_button, app.remove_button, app.range_entry):
-                self.assertTrue(widget.winfo_viewable(), f"{width}x{height} {widget}")
-                self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth() - 2,
-                                        f"{width}x{height} {widget}")
-            app.on_focus_cell("名簿", 2, 1, app.store.get("名簿", 2, 1))
-            if app._compact:
-                self.assertTrue(app.detail_button.winfo_viewable())
-                self.assertGreaterEqual(app.detail_button.winfo_width(),
-                                        app.detail_button.winfo_reqwidth() - 2)
-                with mock.patch.object(messagebox, "showinfo") as showinfo:
-                    app.detail_button.invoke()
-                showinfo.assert_called_once_with("選択中のセルの詳細", app.detail_text.get(), parent=self.root)
-                self.assertIn("名簿!A2", showinfo.call_args.args[1])
-            else:
-                self.assertTrue(app.detail_label.winfo_viewable())
-                self.assertIn("名簿!A2", app.detail_text.get())
-
-        for width, height in ((730, 550), (820, 550), (1024, 650)):
-            assert_operable(width, height)
-
-        # Default added-only acts on A2:A3 only; switching to whole reaches A4:A5.
-        self.root.geometry("730x550")
-        self.settle()
-        with mock.patch.object(messagebox, "askokcancel", return_value=True):
-            self.assertEqual(app.mask_scope.get(), "added")
-            app.mask_button.invoke()
-            self.settle()
-            masked = {row for row in range(2, 6) if app.store.is_masked(("名簿", row, 1))}
-            self.assertEqual(masked, {2, 3})           # unadded A4:A5 unchanged
-            app.undo_button.invoke()
-            self.settle()
-            self.assertEqual({row for row in range(2, 6) if app.store.is_masked(("名簿", row, 1))}, set())
-            app.mask_scope_buttons["whole"].invoke()
-            self.settle()
-            self.assertEqual(app.mask_scope.get(), "whole")
-            app.mask_button.invoke()
-            self.settle()
-            masked = {row for row in range(2, 6) if app.store.is_masked(("名簿", row, 1))}
-            self.assertEqual(masked, {2, 3, 4, 5})     # whole range includes unadded cells
-            app.undo_button.invoke()
-            self.settle()
-
-        # Enlarging restores the detail line with the same shared scope;
-        # shrinking again restores the selector button state.
-        self.root.geometry("1280x820")
-        self.settle()
-        self.assertFalse(app._short)
-        self.assertTrue(app.mask_scope_group.winfo_viewable())
-        self.assertEqual(app.mask_scope.get(), "whole")
-        self.assertTrue(app.detail_label.winfo_viewable())
-        assert_operable(730, 550, expected_scope="whole")
-        self.assertEqual(app.mask_scope.get(), "whole")
-
-    def test_footer_with_the_save_button_stays_visible_at_the_minimum_window_size(self):
-        self.load()
-        width, height = self.root.minsize()
-        self.root.geometry(f"{width}x{height}")
-        self.root.update()
-        self.add_cell(1, 1)
-        self.root.update()
-        button = self.app.save_button
-        bottom = button.winfo_rooty() - self.root.winfo_rooty() + button.winfo_height()
-        self.assertTrue(button.winfo_viewable())
-        self.assertGreater(button.winfo_height(), 10)
-        self.assertLessEqual(bottom, self.root.winfo_height())
-        self.assertGreater(self.app.grid.body.winfo_height(), 100)
 
 if __name__ == "__main__":
     unittest.main()

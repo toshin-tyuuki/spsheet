@@ -87,9 +87,6 @@ class PolicyEditorTest(unittest.TestCase):
         saved = {}
         with patch("spsheet_core.permissions.time.time", side_effect=[now, expires + 1]):
             editor, root = self.editor(lambda payload: saved.update(payload) or True)
-            if __name__ == "__main__":
-                from tk_screenshot import capture_tk_window
-                capture_tk_window(root, "policy-expired-permission.png")
             self.assertEqual(editor.controls["structure"].get(), "許可")
             editor.duration.set("7日")
             editor.auto_disclosure_choice.set(permissions.DISCLOSURE_FULL)

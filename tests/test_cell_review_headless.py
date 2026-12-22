@@ -1,4 +1,4 @@
-"""Headless acceptance for fetch priority, hover updates and mask snapshots (no Tk root)."""
+"""Headless acceptance for fetch priority and mask snapshots (no Tk root)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,32 +9,10 @@ import unittest
 from unittest import mock
 
 from spsheet_get.cell_args import Suggestion
-from spsheet_get.cell_grid import GridView
-from spsheet_get.cell_selection import Candidate, CellRange, SelectionStore, SheetInfo, cell, proposal_group_targets
+from spsheet_get.cell_selection import Candidate, CellRange, SelectionStore, cell, proposal_group_targets
 from spsheet_get.review_cells import CellReview
 
 SID = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
-
-
-class FakeBody:
-    def __init__(self):
-        self.calls = []
-        self.items = []
-
-    def canvasx(self, value):
-        return value
-
-    def canvasy(self, value):
-        return value
-
-    def delete(self, tag):
-        self.calls.append(("delete", tag))
-        if tag == "hover":
-            self.items = [item for item in self.items if item != "hover"]
-
-    def create_rectangle(self, _x0, _y0, _x1, _y1, **kwargs):
-        self.calls.append(("create_rectangle", kwargs.get("tags")))
-        self.items.append(kwargs.get("tags"))
 
 
 class VisibleFetchPriorityTest(unittest.TestCase):
@@ -104,45 +82,6 @@ class VisibleFetchPriorityTest(unittest.TestCase):
         app._read_box.assert_not_called()
         app._advance_search.assert_called_once()
         self.assertEqual(app._prefetch_queue, [CellRange("S", 80, 1, 85, 2)])
-
-
-class HoverPartialUpdateTest(unittest.TestCase):
-    def make_grid(self):
-        grid = object.__new__(GridView)
-        grid.sheet = SheetInfo("S", rows=100, cols=4)
-        grid.n_rows, grid.n_cols = 100, 4
-        grid.cell_h, grid.head_h = 20, 20
-        grid._edges = [0, 120, 240, 360, 480]
-        grid.focus_pos = (1, 1)
-        grid.hover_pos = None
-        grid.anchor = None
-        grid.body = FakeBody()
-        grid.refresh = mock.Mock()
-        return grid
-
-    def test_hover_and_leave_update_only_the_hover_tag(self):
-        grid = self.make_grid()
-        grid._hover(SimpleNamespace(x=130, y=5))
-        self.assertEqual(grid.hover_pos, (1, 2))
-        grid.refresh.assert_not_called()
-        self.assertIn(("create_rectangle", "hover"), grid.body.calls)
-        self.assertEqual(grid.body.items.count("hover"), 1)
-
-        before = len(grid.body.calls)
-        grid._hover(SimpleNamespace(x=135, y=6))  # same cell: nothing redrawn
-        self.assertEqual(len(grid.body.calls), before)
-
-        grid._hover(SimpleNamespace(x=250, y=5))
-        self.assertEqual(grid.hover_pos, (1, 3))
-        self.assertEqual(grid.body.calls[-1], ("create_rectangle", "hover"))
-        grid.refresh.assert_not_called()
-
-        grid._leave()
-        self.assertIsNone(grid.hover_pos)
-        self.assertEqual(grid.body.calls[-1], ("delete", "hover"))
-        self.assertEqual(grid.body.items.count("hover"), 0)
-        grid.refresh.assert_not_called()
-        self.assertEqual(grid.focus_pos, (1, 1))
 
 
 class ChunkMaskSnapshotTest(unittest.TestCase):

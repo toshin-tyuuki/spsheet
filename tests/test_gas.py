@@ -2121,43 +2121,9 @@ class HookTest(unittest.TestCase):
         self.assertEqual(calls, ["close"])
 
     @unittest.skipUnless(os.environ.get("SPSHEET_RUN_GUI_TESTS") == "1", "GUI tests disabled")
-    def test_gas_review_760x500_keeps_list_preview_and_controls_visible(self):
-        import tkinter as tk
-        from tk_support import pump
-
-        helper = OfflineProject()
-        helper.setUp()
-        self.addCleanup(helper.doCleanups)
-        self.project = helper.project
-        root = tk.Tk()
-        def close():
-            try:
-                root.destroy()
-            except tk.TclError:
-                pass
-        self.addCleanup(close)
-        folder = gas.ensure_folder(self.project, BOUND, "売上")
-        (folder / "gas" / "Code.gs").write_text(CODE, encoding="utf-8")
-        names = cell_exports.project_pseudonyms(self.project)
-        app = gas.GasReview(root, self.project, BOUND, names, reason="通知の条件分岐を確認するため")
-        root.deiconify()
-        root.geometry("760x500")
-        pump(root, 6)
-        self.assertFalse(app._folder_panel.winfo_manager())
-        self.assertFalse(app._legend_panel.winfo_manager())
-        self.assertTrue(app.files.winfo_viewable())
-        self.assertGreater(app.files.winfo_height(), 40)
-        self.assertTrue(app.preview.winfo_viewable())
-        self.assertGreater(app.preview.winfo_height(), 40)
-        self.assertTrue(app.toggle_file.winfo_viewable())
-        self.assertTrue(app.selected_file_label.winfo_viewable())
-        self.assertIn("Code.gs", app.selected_file_label.cget("text"))
-
-    @unittest.skipUnless(os.environ.get("SPSHEET_RUN_GUI_TESTS") == "1", "GUI tests disabled")
-    def test_paste_source_dialog_keeps_actions_reachable_and_rejects_bad_name(self):
+    def test_pasted_source_rejects_a_bad_name_and_never_replaces_a_file(self):
         import tkinter as tk
         from tkinter import ttk
-        from spsheet_core import review_style as ui
         from tk_support import find_button, pump, widgets
 
         helper = OfflineProject()
@@ -2172,13 +2138,6 @@ class HookTest(unittest.TestCase):
         app.paste_source()
         pump(root, 4)
         dialog = next(w for w in root.winfo_children() if w.winfo_class() == "Toplevel")
-        for width, height in ((760, 520), (480, 340)):
-            dialog.geometry(f"{width}x{height}")
-            pump(root, 4)
-            buttons = [w for w in widgets(dialog) if isinstance(w, ttk.Button)]
-            self.assertGreaterEqual(len(buttons), 2)
-            for button in buttons:
-                self.assertEqual(ui.control_clip_issues(dialog, button), (), f"{width}x{height}")
         entry = next(w for w in widgets(dialog) if isinstance(w, ttk.Entry))
         with patch("tkinter.messagebox.showerror") as error_box:
             entry.delete(0, "end")

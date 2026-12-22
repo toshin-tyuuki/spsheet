@@ -8,9 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 if __package__:
-    from .git_support import git
+    from .git_support import commit_files, git
 else:
-    from git_support import git
+    from git_support import commit_files, git
 from spsheet_get import dependencies as deps
 from spsheet_get.cli import read_main
 from spsheet_get.dependencies import read_python_repo
@@ -28,19 +28,7 @@ class DependencyGitTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def make_repo(self, name, files):
-        repo = self.root / name
-        repo.mkdir(parents=True)
-        git(repo, "init", "-q")
-        for filename, body in files.items():
-            target = repo / filename
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if isinstance(body, bytes):
-                target.write_bytes(body)
-            else:
-                target.write_text(body, encoding="utf-8")
-        git(repo, "add", "-A")
-        git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "synthetic")
-        return repo
+        return commit_files(self.root / name, files)
 
     def blob_oid(self, repo, name):
         # ls-tree line: "<mode> blob <oid>\t<name>"

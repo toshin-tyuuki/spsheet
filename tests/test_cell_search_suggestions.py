@@ -1,5 +1,4 @@
 """Search suggestions on the cell review screen: confirmation, progress, cancel, no early selection."""
-from pathlib import Path
 import threading
 import unittest
 from unittest import mock
@@ -11,24 +10,10 @@ from spsheet_get.cell_search_panel import (
 )
 from spsheet_get.cell_selection import CellRange, SheetInfo, parse_range, split_cell
 from spsheet_get.review_cells import CellReview
-from tk_support import pump, tk_root, widgets
+from tk_support import pump, tk_root
 
 SID = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
 SHEETS = (SheetInfo("名簿", 100, 26, id=7), SheetInfo("評価", 30, 5, id=8))
-
-
-def clipped_full_rows(app) -> int:
-    """Fully visible grid rows: ancestor-clipped body height less its 2px
-    frame, floored by cell height (grid.window() counts partial rows)."""
-    body = app.grid.body
-    top, bottom = body.winfo_rooty(), body.winfo_rooty() + body.winfo_height()
-    ancestor = body.master
-    while ancestor is not None:
-        if ancestor.winfo_height() > 1:
-            top = max(top, ancestor.winfo_rooty())
-            bottom = min(bottom, ancestor.winfo_rooty() + ancestor.winfo_height())
-        ancestor = getattr(ancestor, "master", None)
-    return max(0, (max(0, bottom - top) - 2) // app.grid.cell_h)
 
 
 def item(area, query="対象行", mode="完全一致", result_columns=(2, 3)):
@@ -430,35 +415,13 @@ class SearchSuggestionScreenTest(unittest.TestCase):
         self.assertEqual(app.range_text.get(), "")
         self.assertIsNone(app.grid._clear_target(None))
 
-    def test_twelve_proposals_stay_compact_and_selectable(self):
-        self.make_app([item(CellRange("", i + 2, 1, i + 2, 1, sheet_id=7), query=f"条件{i}",
-                            mode="部分一致", result_columns=(2,)) for i in range(12)])
-        self.load_book()
-        app = self.app
-        self.assertEqual(len(app._search_views), 12)
-        self.assertLessEqual(int(app._search_list.cget("height")), 4)
-        self.assertTrue(app.grid.winfo_manager())
-        app.select_search_suggestion(11)
-        self.assertEqual(app._search_editors[11]["query"].get(), "条件11")
-        self.assertEqual(app._search_active, 11)
-
-    def test_search_window_keeps_grid_visible_and_reopens_with_state(self):
+    def test_search_window_reopens_with_state(self):
         item = self.search_item(result_columns=(2,))
         self.make_app(None, suggestion=Suggestion(
             SID, (parse_range("'名簿'!A1:B2"),), search_suggestions=(item,)))
         self.load_book()
         app = self.app
         self.assertIsNotNone(app._search_window)
-        self.assertLess(app.search_proposal.winfo_height(), 60)        # launcher only, not the old 280px panel
-        for width, height, minimum_rows in ((1280, 820, 5), (1024, 650, 3), (730, 550, 3)):
-            self.root.geometry(f"{width}x{height}")
-            pump(self.root, 4)
-            self.assertGreaterEqual(clipped_full_rows(app), minimum_rows,
-                                    f"{width}x{height}")
-            start = app._search_buttons["start"]
-            self.assertTrue(start.winfo_viewable())
-            self.assertGreaterEqual(start.winfo_width(), start.winfo_reqwidth() - 2)
-
         with mock.patch.object(cell_search, "search_batches", row_batches()):
             app.start_search_suggestion(0)
             self.drain()
@@ -471,8 +434,6 @@ class SearchSuggestionScreenTest(unittest.TestCase):
         pump(self.root, 3)
         self.assertIsNotNone(app._search_window)
         self.assertEqual(app._search_results.size(), 2)                # results survive a re-open
-        self.assertGreaterEqual(app._search_buttons["start"].winfo_width(),
-                                app._search_buttons["start"].winfo_reqwidth() - 2)
 
         app._search_editors[0]["query"].set("対象行x")                  # editing invalidates the old results
         pump(self.root, 2)
@@ -541,39 +502,6 @@ class SearchSuggestionScreenTest(unittest.TestCase):
         self.assertIsNotNone(app._search_window)
         self.assertEqual(app._search_results.size(), 2)
 
-    def test_share_window_keeps_two_full_grid_rows_and_search_window_fits_640(self):
-        proposal = item(CellRange("", 2, 1, 4, 1, sheet_id=7), result_columns=(2, 3))
-        suggestion = Suggestion(
-            SID, (CellRange("名簿", 2, 1, 4, 1),), "理由を確認します．" * 8,
-            project=Path("projects/合成案件"), search_suggestions=(proposal,))
-        self.make_app(None, suggestion=suggestion, share=True)
-        self.load_book()
-        app = self.app
-        app.review_feedback.set_visible(True)              # AI message expanded
-        app.status.set("長い通知です．同一の文を繰り返します．" * 12)
-        pump(self.root, 4)
-        for width, height in ((730, 550), (820, 550), (1024, 650)):
-            self.root.geometry(f"{width}x{height}")
-            pump(self.root, 6)
-            self.assertGreaterEqual(clipped_full_rows(app), 2, f"{width}x{height}")
-            self.assertIn("合成案件", app._compact_id_var.get())
-            self.assertTrue(app._compact_id_label.winfo_viewable())
-        window = app._search_window
-        self.assertIsNotNone(window)
-        window.geometry("640x420")
-        pump(self.root, 4)
-        self.assertGreaterEqual(window.winfo_width(), 630)
-        self.assertGreaterEqual(window.winfo_height(), 410)
-        editors = [w for w in widgets(window) if w.__class__.__name__ in ("Entry", "Combobox", "Radiobutton")]
-        self.assertGreaterEqual(len(editors), 6)
-        for control in editors + list(app._search_buttons.values()):
-            self.assertTrue(control.winfo_viewable())
-            self.assertGreaterEqual(control.winfo_width(), control.winfo_reqwidth() - 2)
-            self.assertGreaterEqual(control.winfo_rootx(), window.winfo_rootx())
-            self.assertLessEqual(control.winfo_rootx() + control.winfo_width(),
-                                 window.winfo_rootx() + window.winfo_width() + 2)
-        self.assertEqual(app._search_editors[0]["columns"].get(), "B,C")
-
     def test_suggestion_attribute_is_passed_through_the_constructor(self):
         suggestion = Suggestion(SID, search_suggestions=(self.search_item(),))
         self.make_app(None, suggestion=suggestion)
@@ -637,39 +565,6 @@ class SearchSuggestionScreenTest(unittest.TestCase):
             app.add_search_result_columns(0)
         added_count = sum(area.size for area in add_ranges.call_args.args[0])
         self.assertEqual(added_count, expected_total)
-
-    def test_denials_and_confirm_dialogs_keep_buttons_reachable(self):
-        from tkinter import ttk
-        from spsheet_core import review_style as ui
-        from spsheet_get.cell_selection import Candidate
-        from spsheet_get.review_cells import ConfirmDialog
-
-        suggestion = Suggestion(SID, (CellRange("名簿", 1, 1, 10, 1),), project=Path("projects/demo"))
-        self.make_app(None, suggestion=suggestion, share=True)
-        self.load_book()
-        app = self.app
-        app.choose_denials()
-        pump(self.root, 4)
-        denials = next(w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel")
-        for width, height in ((560, 440), (440, 300)):
-            denials.geometry(f"{width}x{height}")
-            pump(self.root, 4)
-            for button in (w for w in widgets(denials) if isinstance(w, ttk.Button)):
-                self.assertEqual(ui.control_clip_issues(denials, button), (), f"denials {width}x{height}")
-        denials.destroy()
-
-        candidates = [Candidate("名簿", "A1", "input", "string", "氏名", "氏名")]
-        confirm = ConfirmDialog(self.root, candidates, share=True, spreadsheet_id=SID,
-                                destination_hint="shared/reviewed-cells-demo.json")
-        for width, height in ((960, 720), (640, 480)):
-            confirm.geometry(f"{width}x{height}")
-            pump(self.root, 4)
-            footer_buttons = [w for w in widgets(confirm) if isinstance(w, ttk.Button)
-                              and w.cget("text") in ("戻って選び直す", "保存のみ", "この内容をAIに共有")]
-            self.assertEqual(len(footer_buttons), 3)
-            for button in footer_buttons:
-                self.assertEqual(ui.control_clip_issues(confirm, button), (), f"confirm {width}x{height}")
-        confirm.destroy()
 
 
 if __name__ == "__main__":

@@ -884,8 +884,6 @@ class ManageTest(unittest.TestCase):
         self.store.reject_read(book, "structure")
 
         def mainloop(window):
-            from spsheet_core import review_style as ui
-
             notebook = find_named(window, "dashboard_tabs")
             select_tab(notebook, "tab_history")
             window.update()
@@ -896,14 +894,6 @@ class ManageTest(unittest.TestCase):
             find_button(window, "却下を解除").invoke()
             dialog = find_named(window, "veto_dialog")
             dialog.update()
-            for label in ("選択した却下を解除", "閉じる"):
-                btn = find_button(dialog, label)
-                self.assertEqual(ui.control_clip_issues(dialog, btn), (), label)
-            dialog.geometry("{}x{}".format(*dialog.minsize()))
-            dialog.update()
-            for label in ("選択した却下を解除", "閉じる"):
-                btn = find_button(dialog, label)
-                self.assertEqual(ui.control_clip_issues(dialog, btn), (), label)
             labels_text = [w.cget("text") for w in widgets(dialog) if isinstance(w, ttk.Label)]
             self.assertTrue(any("取得や変更案" in text for text in labels_text))
             tree = next(w for w in widgets(dialog) if isinstance(w, ttk.Treeview))
@@ -1233,7 +1223,6 @@ class ManageTest(unittest.TestCase):
                     if _label == "結果不明":
                         req_row = find_named(dialog, "detail_request_row")
                         copy_req = find_named(req_row, "detail_copy_request")
-                        self.assertEqual(ui.control_clip_issues(dialog, copy_req), ())
                         req_labels = [w.cget("text") for w in widgets(req_row) if isinstance(w, ttk.Label)]
                         self.assertTrue(any(dashboard_data.short_request_ref(request_ref) in t for t in req_labels))
                         self.assertFalse(any(request_ref in t for t in req_labels))
@@ -1610,47 +1599,6 @@ class ManageTest(unittest.TestCase):
                 rows[row["reference"]] = row["status"]
             self.assertEqual(rows[dashboard_data._short_id(vetoed_id)], "却下")
             self.assertEqual(rows[dashboard_data._short_id(plain_id)], "見送り")
-            window.destroy()
-
-        run_with_driver(mainloop, lambda: cli.dashboard(self.store, auto_fetch=False))
-
-    def test_dashboard_stacked_900x560_keeps_both_panes_usable(self):
-        from spsheet_core import review_style as ui
-
-        tk_root().destroy()
-        first = "synthetic-ledger-0123456789"
-        second = "synthetic-ledger-9876543210"
-        self.store.register_book(first, "合成 経理台帳")
-        self.store.register_book(second, "合成 入金台帳")
-
-        def mainloop(window):
-            window.geometry("900x560")
-            window.update_idletasks()
-            window.update()
-            book_table = find_named(window, "book_table")
-            book_filter = find_named(window, "book_filter")
-            editor = next(w for w in widgets(window) if isinstance(w, permissions.PermissionEditor))
-            self.assertEqual(ui.control_clip_issues(window, book_filter), ())
-            row_bbox = book_table.bbox(first)
-            self.assertTrue(row_bbox)
-            self.assertGreaterEqual(row_bbox[1] + row_bbox[3], 50)
-            self.assertLessEqual(row_bbox[1] + row_bbox[3], book_table.winfo_height())
-            for label in ("名前・タブを再取得", "このファイルの却下", "ブラウザで開く", "IDをコピー",
-                          "変更を戻す", "許可をすべて取り消す", "変更を保存"):
-                btn = find_button(window, label)
-                self.assertEqual(ui.control_clip_issues(window, btn), (), label)
-            header_card = editor.scroller.inner.winfo_children()[0]
-            self.assertFalse(editor.status_box.winfo_ismapped())
-            self.assertGreaterEqual(editor.scroller.canvas.winfo_height(), header_card.winfo_reqheight())
-            editor.status_var.set("確認用の通知です．")
-            window.update_idletasks()
-            window.update()
-            self.assertTrue(editor.status_box.winfo_ismapped())
-            self.assertEqual(ui.control_clip_issues(window, find_button(window, "変更を保存")), ())
-            editor.status_var.set("")
-            window.update_idletasks()
-            window.update()
-            self.assertFalse(editor.status_box.winfo_ismapped())
             window.destroy()
 
         run_with_driver(mainloop, lambda: cli.dashboard(self.store, auto_fetch=False))

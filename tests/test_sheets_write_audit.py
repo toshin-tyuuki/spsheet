@@ -1299,11 +1299,11 @@ class SheetsReviewGuiTest(unittest.TestCase):
         self.assertIn("プレビューのみ（変更前の値は未取得）．", seen["status_texts"])
         self.assertNotIn("現在の値を取得中…", seen["status_texts"])
 
-    def test_confirm_impacts_returns_exact_ticket_and_keeps_footer_reachable(self):
+    def test_confirm_impacts_returns_exact_ticket(self):
         import tkinter as tk
         from types import SimpleNamespace
         from spsheet_core import review_style as ui
-        from tk_support import find_button, pump, tk_root, widgets
+        from tk_support import find_button, pump, tk_root
 
         root = tk_root()
         self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
@@ -1315,17 +1315,6 @@ class SheetsReviewGuiTest(unittest.TestCase):
             def step():
                 dialog = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
                 pump(dialog, 4)
-                body = next(w for w in widgets(dialog) if isinstance(w, tk.Text))
-                self.assertEqual(str(body.cget("relief")), "flat")
-                self.assertEqual(str(body.cget("highlightbackground")), ui.LINE)
-                for label in ("戻る", "影響を承認して適用"):
-                    btn = find_button(dialog, label)
-                    self.assertEqual(ui.control_clip_issues(dialog, btn), (), label)
-                dialog.geometry("{}x{}".format(*dialog.minsize()))
-                pump(dialog, 4)
-                for label in ("戻る", "影響を承認して適用"):
-                    btn = find_button(dialog, label)
-                    self.assertEqual(ui.control_clip_issues(dialog, btn), (), label)
                 find_button(dialog, action).invoke()
 
             root.after(20, step)

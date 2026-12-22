@@ -10,9 +10,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 if __package__:
-    from .git_support import git
+    from .git_support import commit_files, git
 else:
-    from git_support import git
+    from git_support import commit_files, git
 from spsheet_get.cli import read_main
 
 BOOK = "syntheticBook1234567890"
@@ -21,25 +21,25 @@ OTHER_BOOK = "anotherBook12345678901"
 
 @unittest.skipUnless(shutil.which("git"), "git がない環境では実行できません")
 class DependenciesTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Every test starts from the same commit; only a private copy of it is ever changed.
+        cls.template = Path(cls.enterClassContext(tempfile.TemporaryDirectory())) / "repo"
+        commit_files(cls.template, {
+            "main.py": 'raise RuntimeError("must never execute")\n'
+                       f'BOOK = "{BOOK}"\n'
+                       'gc.open_by_key(BOOK).worksheet("シート甲").get("A1:B2")\n'
+                       'gc.open_by_key(BOOK).worksheet("存在しない表").get_all_values()\n'
+                       'gc.open_by_key(config["book"])\n'
+                       'gc.open_by_key(BOOK).worksheet(tab).get("A1")\n',
+            "secret_token.py": 'gc.open_by_key("leakedBook123456789012")\n',
+            "broken.py": "def broken(:\n"})
+        cls.commit = git(cls.template, "rev-parse", "HEAD")
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self.repo = self.root / "repo"
-        self.repo.mkdir()
-        git(self.repo, "init", "-q")
-        (self.repo / "main.py").write_text(
-            'raise RuntimeError("must never execute")\n'
-            f'BOOK = "{BOOK}"\n'
-            'gc.open_by_key(BOOK).worksheet("シート甲").get("A1:B2")\n'
-            'gc.open_by_key(BOOK).worksheet("存在しない表").get_all_values()\n'
-            'gc.open_by_key(config["book"])\n'
-            'gc.open_by_key(BOOK).worksheet(tab).get("A1")\n', encoding="utf-8")
-        (self.repo / "secret_token.py").write_text(
-            'gc.open_by_key("leakedBook123456789012")\n', encoding="utf-8")
-        (self.repo / "broken.py").write_text("def broken(:\n", encoding="utf-8")
-        git(self.repo, "add", "main.py", "secret_token.py", "broken.py")
-        git(self.repo, "-c", "commit.gpgsign=false", "commit", "-qm", "synthetic")
-        self.commit = git(self.repo, "rev-parse", "HEAD")
+        self.repo = shutil.copytree(self.template, self.root / "repo")
         (self.repo / "untracked.py").write_text(
             'gc.open_by_key("untrackedBook1234567")\n', encoding="utf-8")
         with (self.repo / "main.py").open("a", encoding="utf-8") as out:
@@ -132,16 +132,7 @@ class DependenciesTests(unittest.TestCase):
         return path
 
     def make_repo(self, name, files):
-        repo = self.root / name
-        repo.mkdir(parents=True, exist_ok=True)
-        git(repo, "init", "-q")
-        for filename, text in files.items():
-            target = repo / filename
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding="utf-8")
-        git(repo, "add", "-A")
-        git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "synthetic")
-        return repo
+        return commit_files(self.root / name, files)
 
     def make_gas(self, dirname, files, refs):
         folder = self.root / dirname

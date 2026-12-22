@@ -27,7 +27,6 @@ DANGER_FG = "#932535"
 DANGER_BORDER = "#e7a4a8"
 OK_BG = "#eaf6ef"
 OK_FG = "#155845"
-OK_BORDER = "#a5d4bc"
 
 CELL_SELECTED_BG = "#e2efff"
 CELL_SELECTED_FG = "#15467a"
@@ -75,54 +74,6 @@ def named_font(widget, name, *, size=10, weight="normal", family=None):
     font = tkfont.Font(root=root, name=name, family=resolved, size=size, weight=weight)
     cache[name] = font
     return name
-
-
-def widget_rect_issues(container_rect, widget_rect, req_size, *, tolerance=2):
-    """Return clip/squeeze issue codes for one widget inside a container.
-
-    Rectangles are ``(x, y, width, height)`` in screen pixels and *req_size* is
-    ``(req_width, req_height)``. Pure helper so tests can cover clipping rules headlessly.
-    """
-    cx, cy, cw, ch = container_rect
-    wx, wy, ww, wh = widget_rect
-    rw, rh = req_size
-    issues = []
-    if cw <= 0 or ch <= 0:
-        issues.append("container_empty")
-    if ww <= 0 or wh <= 0:
-        issues.append("collapsed")
-    if rw > 0 and ww < rw - tolerance:
-        issues.append("squeezed_width")
-    if rh > 0 and wh < rh - tolerance:
-        issues.append("squeezed_height")
-    if wx < cx - tolerance:
-        issues.append("clipped_left")
-    if wy < cy - tolerance:
-        issues.append("clipped_top")
-    if wx + ww > cx + cw + tolerance:
-        issues.append("clipped_right")
-    if wy + wh > cy + ch + tolerance:
-        issues.append("clipped_bottom")
-    return tuple(issues)
-
-
-def control_clip_issues(container, widget, *, tolerance=2):
-    """Check whether a live Tk *widget* is viewable and unclipped inside *container*."""
-    try:
-        if not widget.winfo_viewable():
-            return ("not_viewable",)
-        container_rect = (
-            container.winfo_rootx(), container.winfo_rooty(),
-            container.winfo_width(), container.winfo_height(),
-        )
-        widget_rect = (
-            widget.winfo_rootx(), widget.winfo_rooty(),
-            widget.winfo_width(), widget.winfo_height(),
-        )
-        req_size = (widget.winfo_reqwidth(), widget.winfo_reqheight())
-    except tk.TclError:
-        return ("destroyed",)
-    return widget_rect_issues(container_rect, widget_rect, req_size, tolerance=tolerance)
 
 
 def configure(root):

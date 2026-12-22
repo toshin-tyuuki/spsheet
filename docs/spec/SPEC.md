@@ -236,7 +236,7 @@ spsheet の各分冊では，入力から出力までの処理，異常時の挙
 
 spsheet が人に確認を求める画面は，依頼の種類と許可設定によって変わる．〔コード: read/execution.py，write/cli.py，write/gas.py，auto/cli.py〕
 
-各確認画面は，対象ファイルの直下にAIの依頼理由を独立して示す（理由がなければ欄を出さない）．長い理由は折り返して数行で畳み，全文を開ける．選択肢が少ない設定は常に見える切替ボタンで示し，選択中を塗りで区別する．Esc・×・見送りで失われる入力や選択があれば確認を1回だけ出す（既定はキャンセル，確定後は出さない）．見た目は共通部品にそろえる．文字は4段階（補足9pt，本文10pt，小見出し12pt，見出し16pt）の名前付きフォント，子画面の背景は本体と同じ色，一覧と複数行の欄は共通の `listbox`・`text_box` を使う．ボタンは1画面に確定ボタン1つだけを主ボタンとし，補助の強調と危険操作は別の色で示す．操作の補足はツールチップ（`Esc` を妨げない）に置き，安全上の注意は常時表示する．〔コード: core/review_frame.py の reason_block，core/review_style.py の segmented_choice・named_font・listbox・text_box・tooltip・control_clip_issues，core/task_shell.py の unsaved_items・confirm_discard〕
+各確認画面は，対象ファイルの直下にAIの依頼理由を独立して示す（理由がなければ欄を出さない）．長い理由は折り返して数行で畳み，全文を開ける．選択肢が少ない設定は常に見える切替ボタンで示し，選択中を塗りで区別する．Esc・×・見送りで失われる入力や選択があれば確認を1回だけ出す（既定はキャンセル，確定後は出さない）．見た目は共通部品にそろえる．文字は4段階（補足9pt，本文10pt，小見出し12pt，見出し16pt）の名前付きフォント，子画面の背景は本体と同じ色，一覧と複数行の欄は共通の `listbox`・`text_box` を使う．ボタンは1画面に確定ボタン1つだけを主ボタンとし，補助の強調と危険操作は別の色で示す．操作の補足はツールチップ（`Esc` を妨げない）に置き，安全上の注意は常時表示する．〔コード: core/review_frame.py の reason_block，core/review_style.py の segmented_choice・named_font・listbox・text_box・tooltip，core/task_shell.py の unsaved_items・confirm_discard〕
 
 ```mermaid
 flowchart LR
@@ -378,7 +378,7 @@ spsheet はローカルの uv ワークスペースで動く．ルートのプ�
 | 解析・実行前判定 | Lark 1.3.1以上，tree-sitter 0.27.0以上，tree-sitter-javascript 0.25.0以上，tree-sitter-bash 0.25.1以上 |〔コード: packages/spsheet-core/pyproject.toml，packages/spsheet-read/pyproject.toml〕|
 | 表示 | Pygments 2.19以上（GAS共有プレビューの構文色分け） |〔コード: packages/spsheet-read/pyproject.toml，read/gas.py〕|
 
-開発手順は `uv sync --locked`，`uv run --locked --no-sync python -m unittest discover -s tests -v`，`uv audit --locked`．履歴DBの更新では同じDBを使う処理を停止し，副ファイルと配置の記録・候補も保全する．シートの更新後にDBだけを以前の状態に戻すと，適用済みの変更を検出できず，二重に送信するおそれがある．〔資料: [開発者ガイド](../developer/README.md)，[更新手順](../developer/integration-db.md)，2026-12-17〕
+開発手順は `uv sync --locked`，`uv run --locked --no-sync python scripts/run_tests.py`，`uv audit --locked`．履歴DBの更新では同じDBを使う処理を停止し，副ファイルと配置の記録・候補も保全する．シートの更新後にDBだけを以前の状態に戻すと，適用済みの変更を検出できず，二重に送信するおそれがある．〔資料: [開発者ガイド](../developer/README.md)，[更新手順](../developer/integration-db.md)，2026-12-17〕
 
 ## 13. 設定・環境変数
 <!-- section: config -->

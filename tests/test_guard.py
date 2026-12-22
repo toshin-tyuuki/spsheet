@@ -97,8 +97,8 @@ class HookCase(unittest.TestCase):
             for event, normal, dev in cases:
                 for developing, expected in ((False, normal), (True, dev)):
                     with self.subTest(event=event, developing=developing):
-                        with patch.dict(os.environ, SPSHEET_GUARD_DEV="1" if developing else ""):
-                            reason = inspect_event(event)
+                        os.environ["SPSHEET_GUARD_DEV"] = "1" if developing else ""  # setUp restores it
+                        reason = inspect_event(event)
                         if expected is None:
                             self.assertIsNone(reason)
                         else:
@@ -1296,6 +1296,8 @@ class EventTest(HookCase):
     def test_distributed_commands(self):
         with tempfile.TemporaryDirectory() as home:
             env = dict(os.environ, HOME=home, USERPROFILE=home, SPSHEET_GUARD_DEV="")
+            pool = self.enterContext(ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)))
+            started = []
             for folder, filename, tool in [(".agents", "hooks.json", "run_command"),
                                            (".claude", "settings.json", "PowerShell"),
                                            (".codex", "hooks.json", "Bash")]:
@@ -1316,23 +1318,27 @@ class EventTest(HookCase):
                 for cmd, deny in [("echo spsheet-harness-probe", True), ("spsheet-write apply", True), (None, True),
                                   ("spsheet-auto --help", False), ("spsheet-write plan --send", False),
                                   ("spsheet-read request header --project demo --id abc --suggest Tab!A1", False)]:
-                    with self.subTest(folder=folder, cmd=cmd):
-                        event = ({"toolCall": {"name": tool, "args": {"CommandLine": cmd}}} if antigravity else
-                                 {"tool_name": tool, "tool_input": {"command": cmd}})
-                        proc = subprocess.run(argv, cwd=ROOT, env=env, input=json.dumps(event),
-                                              capture_output=True, text=True, timeout=30)
-                        self.assertEqual(proc.returncode, 0, proc.stderr)
-                        result = json.loads(proc.stdout or "{}")
-                        if antigravity:
-                            self.assertEqual(result["decision"], "deny" if deny else "allow")
-                        elif deny:
-                            self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
-                        else:
-                            self.assertEqual(result, {})
-                        if deny and cmd != "echo spsheet-harness-probe":
-                            reason = result["reason"] if antigravity else result["hookSpecificOutput"]["permissionDecisionReason"]
-                            self.assertIn("人だけ" if cmd else "判定できなかった", reason)
-                            self.assertTrue(reason.endswith(guard.STOP))
+                    event = ({"toolCall": {"name": tool, "args": {"CommandLine": cmd}}} if antigravity else
+                             {"tool_name": tool, "tool_input": {"command": cmd}})
+                    started.append((folder, cmd, deny, pool.submit(
+                        subprocess.run, argv, cwd=ROOT, env=env, input=json.dumps(event),
+                        capture_output=True, text=True, timeout=30)))
+            for folder, cmd, deny, running in started:
+                with self.subTest(folder=folder, cmd=cmd):
+                    proc = running.result()
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    result = json.loads(proc.stdout or "{}")
+                    antigravity = folder == ".agents"
+                    if antigravity:
+                        self.assertEqual(result["decision"], "deny" if deny else "allow")
+                    elif deny:
+                        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
+                    else:
+                        self.assertEqual(result, {})
+                    if deny and cmd != "echo spsheet-harness-probe":
+                        reason = result["reason"] if antigravity else result["hookSpecificOutput"]["permissionDecisionReason"]
+                        self.assertIn("人だけ" if cmd else "判定できなかった", reason)
+                        self.assertTrue(reason.endswith(guard.STOP))
 
 
 if __name__ == "__main__":

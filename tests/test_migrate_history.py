@@ -1,5 +1,6 @@
 """One-shot migration (scripts/migrate_history.py) from synthetic v5/v6/v7 DBs."""
 from contextlib import closing
+import functools
 import json
 import os
 from pathlib import Path
@@ -35,6 +36,17 @@ def _sql(path, script, *params):
 
 def _legacy_v7(path):
     """A v7 DB in the old shape, carrying legacy disclosure/append rows."""
+    path.write_bytes(_legacy_v7_bytes())
+    return path
+
+
+@functools.cache
+def _legacy_v7_bytes():
+    with tempfile.TemporaryDirectory() as folder:
+        return _build_legacy_v7(Path(folder) / "history.sqlite").read_bytes()
+
+
+def _build_legacy_v7(path):
     _fresh_history(path)
     _sql(path, f"""
         DROP TABLE write_attempt_pre_values;

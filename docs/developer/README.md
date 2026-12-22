@@ -10,27 +10,28 @@ AIに実装やテストを依頼するときは [spsheet-dev](../../.agents/skil
 
 ```text
 uv sync --locked
-uv run --locked --no-sync python -m unittest discover -s tests -v
+uv run --locked --no-sync python scripts/run_tests.py
 uv audit --locked
 git diff --check
 ```
 
-テストファイルを個別に実行するときも `discover` を使い，`-p` でファイルを指定する．テストは `tk_support` などの補助を `tests/` 直下から読み込むため，`python -m unittest tests.test_write` の形では読み込みに失敗する．
+`scripts/run_tests.py` は `python -m unittest discover -s tests` と同じテストを複数のプロセスで並列に実行し，失敗の内容と，時間のかかったテストを表示する．並列数は `-j`，対象のファイルは `-p` で変えられる．
+
+テストファイルを個別に実行するときは `discover` を使い，`-p` でファイルを指定する．テストは `tk_support` などの補助を `tests/` 直下から読み込むため，`python -m unittest tests.test_write` の形では読み込みに失敗する．
 
 ```text
 uv run --locked --no-sync python -m unittest discover -s tests -p test_write.py
 ```
 
-テストは，何を読み・承認し・送信し・公開し・記録するかという契約，安全性，健全性に限る．画面の配置，ボタンの文言，クリック手順に密に結合したテストは置かない．画面に関わる安全上の判断（既定の選択など）は関数に切り出して試験する．検出力が変わらない範囲であれば，既存テストの書き換えや，準備処理の共通化などのリファクタリングを認める．
+テストは，何を読み・承認し・送信し・公開し・記録するかという契約，安全性，健全性に限る．画面の配置や大きさ，ボタンの文言，クリック手順，内部の呼び出し順に密に結合したテストは置かない．画面の見切れは，下の手順で撮影した画像で確かめる．画面に関わる安全上の判断（既定の選択など）は関数に切り出して試験する．検出力が変わらない範囲であれば，既存テストの書き換えや，準備処理の共通化などのリファクタリングを認める．
 
-通常のテストは画面を開かず，GUIテストはスキップされる．Tkとデスクトップ環境でGUIテストを実行するときは，`SPSHEET_RUN_GUI_TESTS=1` を設定して同じ `discover` コマンドで実行する．GUIテストではウィンドウが前面に出ることがある．
+通常のテストは画面を開かず，GUIテストはスキップされる．Tkとデスクトップ環境でGUIテストを実行するときは，`SPSHEET_RUN_GUI_TESTS=1` を設定して同じコマンドで実行する．GUIテストではウィンドウが前面に出ることがある．窓どうしがフォーカスを奪い合うため，並列数の既定値は2に下がる．
 
 Windowsで合成画面を撮影する場合は，`SPSHEET_CAPTURE_TK=1` を設定して次を実行する．撮影先は `docs/_build/screenshots/` で，対象窓の識別条件は[撮影ヘルパー](../../tests/tk_screenshot.py)にある．
 
 | 撮影されるファイル | 実行するもの |
 | --- | --- |
-| `cells-review.png`，`cell-states.png` | `-p test_review_cells.py` |
-| `policy-expired-permission.png` | `-p test_policy_ui.py` |
+| `cells-review.png` | `-p test_review_cells.py` |
 | `structure-review.png` | `-p test_on_demand.py -k test_structure_dialog_separates_this_read_and_future_grant` |
 | `write-review.png` | `-p test_auto.py -k test_review_window_outcomes_match_screen_result_and_history` |
 | `gas-share-review.png` | `-p test_gas.py -k test_window_shares_only_after_confirmation` |
