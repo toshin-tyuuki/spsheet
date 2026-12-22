@@ -94,6 +94,15 @@ class WriteTest(unittest.TestCase):
         )
         self.assertEqual(rename["updateSheetProperties"]["properties"]["sheetId"], 0)
 
+    def test_pivot_update_source_spelling_does_not_change_the_fingerprint(self):
+        from spsheet_write.engine import fingerprint
+
+        update = dict(op="pivotUpdate", sheet="集計", range="A1", source="明細", area="B3:G", groups=["B"])
+        update["metrics"] = [["SUM", "G", "金額"]]
+        by_name = replace(PLAN, tabs={"明細": 0, "集計": 1}, changes=[update])
+        by_id = replace(by_name, tabs={"sheet_id:0": 0, "集計": 1}, changes=[dict(update, source="sheet_id:0")])
+        self.assertEqual(fingerprint(by_name), fingerprint(by_id))
+
     def test_tab_placement_uses_live_indices_and_prior_insertions(self):
         meta = metadata()
         meta["sheets"].insert(

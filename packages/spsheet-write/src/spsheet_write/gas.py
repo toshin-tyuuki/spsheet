@@ -133,14 +133,14 @@ class GasPlan:
             )
             if "old" in edit:
                 check(
-                    name.endswith(EDITABLE),
+                    name.lower().endswith(EDITABLE),
                     f"変更 {number}：既存のファイルで変更できるのは .gs と .js だけです．"
                     "HTMLとappsscript.jsonは人が直接編集してください．",
                 )
                 check(edit["old"] and edit["old"] != edit["new"], f"変更 {number}：old と new を確認してください．")
             else:
                 check(
-                    name.endswith(ADDABLE) and name not in added and edit["new"].strip(),
+                    name.lower().endswith(ADDABLE) and name not in added and edit["new"].strip(),
                     f"変更 {number}：追加できるのは内容のある .gs・.js・.html を各1件です．",
                 )
                 added.add(name)
@@ -354,7 +354,7 @@ class Change:
             proposed[name] = proposed.get(name, "")[:start] + new + proposed.get(name, "")[end:]
         for name in {item[0] for item in located}:
             check(
-                not name.endswith(EDITABLE) or not gas_redact.parse(proposed[name])[0].root_node.has_error,
+                not name.lower().endswith(EDITABLE) or not gas_redact.parse(proposed[name])[0].root_node.has_error,
                 f"変更後の {name} を解析できません．構文を確認してください．",
             )
         self.edits, scripts = [], {}

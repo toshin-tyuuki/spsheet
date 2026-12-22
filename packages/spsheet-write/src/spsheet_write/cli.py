@@ -963,14 +963,15 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             return
         allow = duplicate_state == "applied" and permit_var.get()
         for index in append_groups:
-            if not allow:
+            permitted = allow and index not in rejected_groups
+            if not permitted:
                 picks[index].set(False)
             if index < len(boxes):
-                boxes[index][0].configure(state="normal" if allow else "disabled")
+                boxes[index][0].configure(state="normal" if permitted else "disabled")
 
     def toggle_permit():
         if permit_var.get():
-            for index in append_groups:
+            for index in set(append_groups) - rejected_groups:
                 picks[index].set(True)
                 explicit_groups.add(index)
         else:

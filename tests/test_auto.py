@@ -430,6 +430,14 @@ class AutoTest(unittest.TestCase):
             self.store.restore_veto(SID, digest)
         self.assertEqual(self.store.duplicate(proposal).reason, "retry_available")
 
+    def test_duplicate_of_a_partly_rejected_plan_names_the_rejected_operations(self):
+        proposal = plan(op("add", "設定", rows=10, cols=2), ADD)
+        self.store.reject_groups(proposal, [1])
+        allowed, _ = self.store.without_vetoed_groups(proposal)
+        self.assertIsNotNone(self.store.claim(allowed))
+        result = self.process(proposal)
+        self.assertEqual((result.status, result.denied_ops, result.proposed_count), ("duplicate", [1], 2))
+
     def test_rejection_blocks_retry_until_released_then_requires_review(self):
         proposal = plan(op("add", "設定", rows=10, cols=2), ADD)
 

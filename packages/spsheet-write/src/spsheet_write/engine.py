@@ -15,6 +15,8 @@ from .changes import OPERATIONS, ChangePlan, ReviewError, SendRejected, approval
 from .plan import proposal_fields
 from .undo import build_undo_payload, check_undo_conflicts, rect_bounds
 
+SOURCE_OPS = ("pivot", "pivotUpdate", "duplicate")  # operations whose "source" is a tab name
+
 
 def _digest(data):
     # Released writers hashed ASCII JSON, including its default Unicode escapes.
@@ -25,7 +27,7 @@ def _operation_fields(plan):
     data = proposal_fields(plan)
     data.pop("checks", None)
     used = {item["sheet"] for item in data["changes"]}
-    used.update(item["source"] for item in data["changes"] if item["op"] in ("pivot", "duplicate"))
+    used.update(item["source"] for item in data["changes"] if item["op"] in SOURCE_OPS)
     data["tabs"] = {name: gid for name, gid in plan.tabs.items() if name in used}
     return data
 
@@ -34,7 +36,7 @@ def _retarget(data, names):
     changes = []
     for item in data["changes"]:
         item = dict(item, sheet=names.get(item["sheet"], item["sheet"]))
-        if item["op"] in ("pivot", "duplicate"):
+        if item["op"] in SOURCE_OPS:
             item["source"] = names.get(item["source"], item["source"])
         changes.append(item)
     return dict(data, tabs={names.get(k, k): v for k, v in data["tabs"].items()}, changes=changes)
@@ -51,7 +53,7 @@ def _subset_fingerprint(data, indices):
     """Fingerprint of one whole-group subset of normalized _operation_fields data."""
     changes = [data["changes"][i] for i in indices]
     used = {item["sheet"] for item in changes}
-    used.update(item["source"] for item in changes if item["op"] in ("pivot", "duplicate"))
+    used.update(item["source"] for item in changes if item["op"] in SOURCE_OPS)
     subset = dict(data, tabs={name: gid for name, gid in data["tabs"].items() if name in used}, changes=changes)
     return _digest(_retarget(subset, {k: f"sheet_id:{v}" for k, v in subset["tabs"].items()}))
 
@@ -560,7 +562,7 @@ class Store(access.Store):
         ).fetchall()
         return bool(attempts) and all((state, effect) == ("DECLINED", "none") for state, effect in attempts)
 
-    def duplicate(self, plan, *, retry=False, book=None, undo_prior=None):
+    def duplicate(self, plan, *, retry=False, book=None, undo_prior=None, proposed_count=None, denied_ops=None):
         """This request has no selection, no effect and no new attempt."""
         prepared = _prepare(plan) if isinstance(plan, ChangePlan) else None
         digest = prepared.fingerprint if prepared is not None else fingerprint(plan)
@@ -583,7 +585,8 @@ class Store(access.Store):
             message, reason = "前回の状態を確認できないため，再確認できません", "already_submitted"
         else:
             message, reason = "受付済み", "already_submitted"
-        count = operation_count(plan)
+        # plan is what remains after dropping denied_ops, which are numbered in the original proposal.
+        count = operation_count(plan) if proposed_count is None else proposed_count
         return outcome.Outcome(
             "duplicate",
             message,
@@ -592,6 +595,7 @@ class Store(access.Store):
             backend="gas" if hasattr(plan, "edits") else "sheets",
             reason=reason,
             stage="admission",
+            denied_ops=denied_ops or None,
         )
 
     def _reserve_recovery(self, plan, book, digest, prefix):
@@ -1627,6 +1631,8 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             plan,
             retry=retry,
             undo_prior=getattr(undo_context, "prior_attempt_id", None) if undo_context is not None else None,
+            proposed_count=original_count,
+            denied_ops=denied_ops,
         )
     attempt_id = store.attempt_for(digest)
     session = Session(
