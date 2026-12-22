@@ -135,6 +135,7 @@ class Publication:
         self.exposure_started = False
         self.ref = None
         self.basis = {}
+        self.signed_in = False  # the person approved reading with their own Google sign-in
         self.check = None
         root = projects.project(project.name)
         if not project.samefile(root):

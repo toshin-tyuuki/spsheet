@@ -364,11 +364,40 @@ def require_local():
         raise RuntimeError("受信側でのみ接続できます．")
 
 
+def inventory_sign_in():
+    """The sign-in the person saved with `spsheet-auto inventory`, if it is complete and may read spreadsheets."""
+    from .access import _private_file, home
+    from .projects import direct
+
+    try:
+        folder = direct(home() / "inventory")
+        saved = json.loads(_private_file(folder / "token.json").read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    if not isinstance(saved, dict) or not isinstance(saved.get("scopes"), list) or READONLY not in saved["scopes"]:
+        return None
+    required = (saved.get(key) for key in ("client_id", "client_secret", "refresh_token"))
+    return saved if all(isinstance(value, str) and value for value in required) else None
+
+
 def reader():
     require_local()
     from .google_client import RetryingReader, gspread
 
     client = gspread.service_account(scopes=[READONLY], http_client=RetryingReader)
+    client.http_client.set_timeout(TIMEOUT)
+    return client
+
+
+def signed_in_reader(saved):
+    """Read with the person's own sign-in (inventory_sign_in). Only for one request, after the person approved it."""
+    require_local()
+    from google.oauth2.credentials import Credentials
+
+    from .google_client import RetryingReader, gspread
+
+    credentials = Credentials.from_authorized_user_info(saved, [READONLY])
+    client = gspread.authorize(credentials, http_client=RetryingReader)
     client.http_client.set_timeout(TIMEOUT)
     return client
 

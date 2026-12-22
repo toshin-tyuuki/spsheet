@@ -1521,6 +1521,15 @@ class SheetSwitchTest(unittest.TestCase):
         self.assertIsNone(app.release)
         self.assertIn("仮名設定", app.status.set.call_args.args[0])
 
+        def unreadable():
+            raise ValueError("synthetic")
+
+        app.pseudonyms_factory = unreadable
+        with mock.patch("spsheet_core.access.record_error"):
+            app.save()
+        app.confirm_values.assert_not_called()
+        self.assertIsNone(app.release)
+
     def _sheet_name_choice_app(self, *, mask_sheet_names):
         app = CellReview.__new__(CellReview)
         app.store = SelectionStore()

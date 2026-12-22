@@ -333,14 +333,17 @@ class SheetsSyntaxTest(unittest.TestCase):
             redact._formula("=LET(src,A1,dst,B1,SUM(src:dst))", {}, {}), "=LET(変数1,A1,変数2,B1,SUM(変数1:変数2))"
         )
         self.assertEqual(redact._formula("=SUM(A1:tax)", {}, {"tax": "名前付き範囲1"}), "=SUM(A1:名前付き範囲1)")
+        self.assertEqual(redact._formula("=SUM(tax:A1)", {}, {"tax": "名前付き範囲1"}), "=SUM(名前付き範囲1:A1)")
+        self.assertEqual(redact._formula("=LET(src,B1,SUM(src:A1))", {}, {}), "=LET(変数1,B1,SUM(変数1:A1))")
+        self.assertEqual(formula.analyze("=SUM('集計'!A:A1)").status, "parsed")
         meta = {
             "sheets": [{"properties": {"title": "集計"}}],  # sheetId 0 omitted by Sheets API
             "namedRanges": [{"name": "tax", "range": {}}],
         }
         names = formula.workbook_names(meta)
         self.assertEqual(names[0], {"tax": "集計"})
-        dep = formula.dependencies("=SUM(A1:tax)", names=names)
-        self.assertEqual(dep["sheets"], ["集計"])
+        for source in ("=SUM(A1:tax)", "=SUM(tax:A1)"):
+            self.assertEqual(formula.dependencies(source, names=names)["sheets"], ["集計"])
         self.assertTrue(formula.uses_decimal_comma("DE_DE"))
 
     def test_generated_inputs_do_not_expose_labels(self):

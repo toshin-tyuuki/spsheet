@@ -27,6 +27,7 @@
 | 変更が反映されたか分からない（**再送しない**） | [結果が分からないとき](user/auto.md#書き込みと結果確認) |
 | 変更を適用する前に止まった | [適用前に止まったとき](user/write.md#適用前に止まったとき) |
 | Googleに接続できない | [接続を確かめる](user/agent-installation.md#check) |
+| 棚卸しの後，共有していないファイルも調べたい | [自分のログインで調べる](user/agent-installation.md#login) |
 | AIの操作が拒否された | [操作が拒否されたとき](user/agent-installation.md#操作が拒否されたとき) |
 | AIからの依頼だけが「履歴DBの保存先を開けない」（`history_access`）で止まる | [AIのサンドボックスを確かめる](user/agent-installation.md#sandbox) |
 | 新しい版に更新する | AIに[更新手順](../SETUP.md#更新)を頼む |

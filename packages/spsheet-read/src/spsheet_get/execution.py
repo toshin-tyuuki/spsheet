@@ -17,6 +17,7 @@ from .cell_fetch import SHEET_FIELDS, fetch_candidates
 from .cell_selection import approved_payload
 from .grid_read import sheet_id
 from .publication import Publication
+from .sign_in_review import approve_sign_in
 from .structure_disclosure import _choose_structure_disclosure
 
 KINDS = {
@@ -191,7 +192,7 @@ def structure_paths(args):
         raise Rejected("案件または共有ファイルの保存先を確認してください．", "local_io") from None
 
 
-def fetch_structure(args, *, check=None, on_title=None, before_publish=None):
+def fetch_structure(args, *, connect, check=None, on_title=None, before_publish=None):
     reviewed = None
     reviewed_meta = None
     if args.reviewed_cells:
@@ -213,7 +214,7 @@ def fetch_structure(args, *, check=None, on_title=None, before_publish=None):
     extract_kwargs = {"titles": titles}
     if reviewed_meta is not None:
         extract_kwargs["reviewed_meta"] = reviewed_meta
-    text, failed = structure.extract(google.reader(), args, reviewed, **extract_kwargs)
+    text, failed = structure.extract(connect(), args, reviewed, **extract_kwargs)
     if check:
         check()
     path = args.output
@@ -343,8 +344,30 @@ def _publish_cells(args, payload, name, kind, publisher, *, automatic=False, res
     return {"ok": True, "status": text, **counts}
 
 
+def _sign_in_to_offer(sid):
+    """The person's inventory sign-in when the service account may not read the file, else None."""
+    saved = google.inventory_sign_in()
+    if saved is None:
+        return None
+    try:
+        google.reader().http_client.fetch_sheet_metadata(sid, params={"fields": "spreadsheetId"})
+    except FileNotFoundError:  # no service account key
+        return saved
+    except Exception as exc:
+        if google.grid_error_status(exc) in (403, 404):
+            return saved
+        raise  # already retried; reading again would only repeat the wait
+    return None
+
+
 def _review_cells(
-    suggestion, *, on_title=None, mask_sheet_names=False, pseudonyms_factory=None, sheet_name_choice=False
+    suggestion,
+    *,
+    connect,
+    on_title=None,
+    mask_sheet_names=False,
+    pseudonyms_factory=None,
+    sheet_name_choice=False,
 ):
     from spsheet_core.task_shell import TaskReviewShell
 
@@ -358,6 +381,7 @@ def _review_cells(
             root,
             suggestion=suggestion,
             share=True,
+            client_factory=connect,
             on_title=on_title,
             mask_sheet_names=mask_sheet_names,
             pseudonyms_factory=pseudonyms_factory,
@@ -428,6 +452,31 @@ def _perform(store, kind, args, mode, before_publish, policy):
         before_publish.basis.update(
             book_rev=policy.book_rev, global_rev=policy.global_rev, checked_at=policy.checked_at, mode=mode
         )
+    connect = google.reader
+    sign_in = None if kind == "gas" or getattr(args, "verify", False) else _sign_in_to_offer(sid)
+    if sign_in is not None:
+        # Asked every time, whatever the stored permissions say. Nothing uses the sign-in before the answer.
+        if not approve_sign_in(
+            args.project.name,
+            sid,
+            kind=kind,
+            title=store.book_title(sid),
+            reason=args.reason,
+            purpose=getattr(args, "purpose", ""),
+        ):
+            return {"ok": False, "declined": True, "status": "見送り"}
+        before_publish.signed_in = True
+        check()
+        # One client for the whole request: the approved account cannot change halfway.
+        client = google.signed_in_reader(sign_in)
+
+        def connect():
+            return client
+
+        found = client.http_client.fetch_sheet_metadata(sid, params={"fields": "spreadsheetId,properties.title"})
+        title = (found.get("properties") or {}).get("title")
+        if isinstance(title, str) and title:
+            store.set_book_title(sid, title)
     if kind == "structure":
         auto_level = policy.auto
         deferred_grant = None
@@ -445,6 +494,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
                 allow_manage=not detail_requested,
                 reason=reason,
                 detail_requested=detail_requested,
+                auto_fetch_title=sign_in is None,  # that lookup uses the service account
             )
             if decision is None:
                 return {"ok": False, "declined": True, "status": "見送り"}
@@ -467,7 +517,11 @@ def _perform(store, kind, args, mode, before_publish, policy):
         args.include_setting_values = False
         check()
         result = fetch_structure(
-            args, check=check, on_title=lambda t: store.set_book_title(sid, t), before_publish=before_publish
+            args,
+            connect=connect,
+            check=check,
+            on_title=lambda t: store.set_book_title(sid, t),
+            before_publish=before_publish,
         )
         if result["ok"] and (deferred_grant is not None or deferred_auto is not None):
 
@@ -589,7 +643,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
 
     header_name = args.save_as.name if kind == "header" and args.save_as else None
     if kind == "header" and mode == "許可" and not args.groups and not getattr(args, "mask_rules", ()):
-        client = google.reader()
+        client = connect()
         ranges, grid_sheets = _sheet_ids(client, args)
 
         def included(gid, area, headers):
@@ -658,6 +712,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
     # path above follows the structure auto approval.
     result = _review_cells(
         args,
+        connect=connect,
         on_title=lambda t: store.set_book_title(sid, t),
         mask_sheet_names=mask_sheet_names,
         pseudonyms_factory=pseudonyms_factory,
@@ -760,7 +815,10 @@ def execute(store, kind, args, *, report=print):
             "header": "指定行共有記録の照合",
             "cells": "セル共有記録の照合",
         }.get(kind, access.READS[kind])
-        store.log(book, status, verify_label if is_verify else access.READS[kind], attempt_id=attempt)
+        label = verify_label if is_verify else access.READS[kind]
+        if publication.signed_in:
+            label += "（自分のGoogleログインでの読み取りを承認）"
+        store.log(book, status, label, attempt_id=attempt)
         publication.complete(state, outcome.RESULTS[verdict][1])
     except sqlite3.Error as exc:
         access.record_error(exc, stage="history", attempt_id=attempt)

@@ -685,6 +685,58 @@ function updateSummary() {
 class AnalysisTest(unittest.TestCase):
     """A typical bound project: a config object, a custom menu, onEdit, formulas and Slack."""
 
+    def full(self, source, name="Main.gs", disclosure="full"):
+        context = gas_redact.Context(Pseudonyms(b"k" * 32), disclosure, BOUND, {BOUND})
+        return gas_redact.process({name: source}, context)[0].text
+
+    def test_credentials_that_reach_their_use_through_variables_are_hidden(self):
+        store = "PropertiesService.getScriptProperties()"
+        for source in (
+            f"const v = 'plain-value'; {store}.setProperty('A', v);",
+            f"const v = 'plain-value'; {store}.setProperties({{A: v}});",
+            f"const all = {{A: 'plain-value'}}; {store}.setProperties(all);",
+            "const v = 'plain-value'; Utilities.base64Encode('admin:' + v);",
+            "const a = 'xoxb-1234'; const b = '5678-plain-value'; const c = a + b;",
+            "const a = 'xoxb-1234'; const b = '5678-plain-value'; const c = `${a}${b}`;",
+            "const dbPass = 'plain-value';",
+            "const pw = 'plain-value';",
+        ):
+            with self.subTest(source):
+                self.assertNotIn("plain-value", self.full(source))
+        # A tab name or a file ID keeps its meaning, although it is also stored or joined.
+        kept = (
+            f"const TAB = '売上'; SpreadsheetApp.getActive().getSheetByName(TAB); {store}.setProperty('tab', TAB); "
+            f"const ID = '{BOUND}'; SpreadsheetApp.openById(ID); const P = 'report_'; log(P + ID);"
+        )
+        self.assertIn("const TAB = '売上'", self.full(kept))
+        self.assertIn(f"const ID = '{BOUND}'", self.full(kept))
+
+    def test_an_address_is_shared_as_written_except_for_its_secrets(self):
+        for query in ("q=x%26y&z=1", "q=a+b", "q=a%2Bb", "flag&z=1"):
+            source = f"const u = 'https://e.example.test/a?{query}';"
+            self.assertEqual(self.full(source), source)
+        shown = self.full("const u = 'https://e.example.test/a?q=x%26y&token=plain-value&r=xoxb%2D123456789012';")
+        self.assertIn("q=x%26y", shown.replace("〈秘密〉", "q=x%26y"))
+        self.assertNotIn("plain-value", shown)
+        self.assertNotIn("123456789012", shown)
+
+    def test_scriptlets_inside_the_strings_of_a_page_script_survive(self):
+        page = "<script>var a = '山田<?= name ?>'; var token = 'plain<?= t ?>'; var c = `x<?= y ?>`;</script>"
+        for disclosure in ("limited", "full"):
+            shown = self.full(page, "P.html", disclosure)
+            for kept in ("<?= name ?>", "<?= t ?>", "<?= y ?>"):
+                self.assertIn(kept, shown)
+            self.assertNotIn("plain", shown)
+            self.assertEqual("山田" in shown, disclosure == "full")
+
+    def test_one_name_has_one_pseudonym_in_every_formula(self):
+        shown = self.full(
+            "function f(s) { s.getRange('A1').setFormula('=TaxRate+Other'); s.getRange('A2').setFormula('=Third+TaxRate'); }",
+            disclosure="limited",
+        )
+        self.assertIn("'=識別子1+識別子2'", shown)
+        self.assertIn("'=識別子3+識別子1'", shown)
+
     def test_a_formula_whose_equals_sign_comes_from_elsewhere_is_still_a_formula(self):
         book = "const s = SpreadsheetApp.openById('" + MASTER + "').getSheets()[0]; const tab = 'SecretTab';"
         for prefix in ("const p = '=';", "const p = eq(); function eq() { return '='; }", "const p = x ? '=' : '';"):

@@ -108,21 +108,26 @@ def relation_checks(data):
 def _known_nodes(data):
     """IDから種別を引くための既知ノード一覧（追跡対象が関係外でも見つけるため）．"""
     known = {}
+
+    def add(kind, ident):
+        if known.get(ident, (None,))[0] is None:  # 種別が分からない記録は，後から分かった種別で補う．
+            known[ident] = (kind, ident)
+
     for key, kind in (("spreadsheets", "spreadsheet"), ("scriptFiles", "script"), ("forms", "form")):
         for entry in entries(data, key):
             if isinstance(entry.get("id"), str) and entry["id"]:
-                known.setdefault(entry["id"], (kind, entry["id"]))
+                add(kind, entry["id"])
     for entry in entries(data, "scriptProjects"):
         for field in ("scriptId", "parentId"):
             if isinstance(entry.get(field), str) and entry[field]:
-                known.setdefault(entry[field], ("script" if field == "scriptId" else None, entry[field]))
+                add("script" if field == "scriptId" else None, entry[field])
     for entry in relations_of(data):
         for node in edge_nodes(entry):
             if node[1]:
-                known.setdefault(node[1], node)
+                add(*node)
     for check in relation_checks(data):
         if check["id"]:
-            known.setdefault(check["id"], (check["kind"], check["id"]))
+            add(check["kind"], check["id"])
     return known
 
 
@@ -252,6 +257,9 @@ def trace_result(data, target_id, *, max_depth=None):
                 if index in recorded:
                     continue
                 recorded.add(index)
+                if direction == "upstream" and depth_of.get(other) == depth - 1:
+                    # 同じ段数どうしの辺は，IDの順によらず，辺の向きのまま下流として示す．
+                    direction, other = "downstream", node
                 repeated = other in visited
                 hops.append(
                     {

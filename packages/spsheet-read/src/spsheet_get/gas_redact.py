@@ -27,12 +27,12 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote_plus, urlsplit
 
 from spsheet_core import ID
 
 from . import gas_scope, syntax
-from .gas_scope import ITEM, call_parts, is_sum, literal, parser, parts, text, unescape, walk
+from .gas_scope import ITEM, Entry, call_parts, is_sum, literal, parser, parts, text, unescape, walk
 
 SECRET = "〈秘密〉"
 UNKNOWN = "〈不明〉"
@@ -63,7 +63,8 @@ SECRET_PATTERNS = re.compile(
 )
 SENSITIVE_NAME = re.compile(
     r"(?i:token|secret|passw|pwd|api[-_]?key|access[-_]?key|private[-_]?key|credential|auth"
-    r"|bearer|webhook|signature|cookie|session|hook[-_]?url|(?:^|[_-])key$)|[a-z0-9]Key$"
+    r"|bearer|webhook|signature|cookie|session|hook[-_]?url|(?:^|[_-])(?:key|pass|pw|creds?)$)"
+    r"|[a-z0-9](?:Key|Pass|Pw|Creds?)$"
 )
 SENSITIVE_QUERY = re.compile(r"(?i)key|token|secret|sig|pass|pwd|auth|code|session|credential")
 SECRET_HOSTS = ("hooks.slack.com", "discord.com", "discordapp.com")
@@ -129,6 +130,7 @@ SECRET_ARGUMENT_METHODS = {
     "computeRsaSha256Signature",
     "computeRsaSignature",
 }
+MARKER = re.compile(r"(__spsheet_scriptlet_\d+__)")  # stands for a scriptlet while its page is processed
 SCRIPTLET = re.compile(r"<\?(=|!=)?([\s\S]*?)\?>")
 LIMIT = 1_000_000
 EXHAUSTED = "値の追跡に予算を超える手数が必要なため，本文を共有しません．"
@@ -262,6 +264,20 @@ def high_entropy(token: str) -> bool:
     )
 
 
+def around_markers(value: str, replace) -> str:
+    """Scriptlet markers stay in place; only the text around them is replaced."""
+    return "".join(p if i % 2 else (replace(p) if p.strip() else p) for i, p in enumerate(MARKER.split(value)))
+
+
+def is_secret_use(use) -> bool:
+    """The argument becomes a credential or a signature, or is stored in the script properties."""
+    return (
+        use.method in SECRET_ARGUMENT_METHODS
+        or (use.method == "setProperty" and use.index > 0)
+        or (use.method == "setProperties" and use.index == 0)
+    )
+
+
 def contains_secret(value: str) -> bool:
     return bool(SECRET_PATTERNS.search(value)) or any(high_entropy(t) for t in TOKEN.findall(value))
 
@@ -309,11 +325,74 @@ def query_hides_secret(query: str) -> bool:
 class Scripts(gas_scope.Project):
     """The names and values of one Apps Script project, and the spreadsheets the context allows."""
 
-    consumers = frozenset(FIRST_ARGUMENT) | {"addItem"}
+    consumers = frozenset(FIRST_ARGUMENT) | SECRET_ARGUMENT_METHODS | {"addItem", "setProperties"}
 
     def __init__(self, context: Context, trees=()):
+        from .redact import Aliases
+
         self.context = context
+        self.formula_names = Aliases()  # one name, one pseudonym in every formula of the project
+        self.split = set()  # literals of variables that only together make a credential
+        self._roots = {}
+        self._secrets = {}
+        self._checked = set()
         super().__init__(trees)
+        for tree in trees:
+            self.find_split(tree.root_node)
+
+    def _top(self, node):
+        """The whole concatenation or template a piece belongs to."""
+        top, path = node, [node]
+        while (
+            top not in self._roots
+            and (parent := top.parent) is not None
+            and (
+                parent.type in ("parenthesized_expression", "template_substitution", "template_string")
+                or is_sum(parent)
+            )
+        ):
+            top = parent
+            path.append(top)
+        top = self._roots.get(top, top)
+        for part in path:
+            self._roots[part] = top
+        return top
+
+    def split_secret(self, node) -> bool:
+        """A credential split into pieces: 'xoxb-' + '1234-...', or `xoxb-${PART}`. Constants are read in place."""
+        top = self._top(node)
+        if top not in self._secrets:
+            pieces = parts(top)
+            values = [piece if isinstance(piece, str) else self.string(piece) for piece in pieces]
+            known = [value for value in values if value]
+            joined = "".join(GAP if value is None else value for value in values)
+            literals = "".join(piece for piece in pieces if isinstance(piece, str))
+            # What one piece holds by itself is judged there.
+            self._secrets[top] = len(pieces) > 1 and any(
+                not any(span in value for value in known) for text in (joined, literals) for span in secret_spans(text)
+            )
+        return self._secrets[top]
+
+    def find_split(self, root):
+        """Record the literals whose variables are joined to a credential somewhere else in the project."""
+        if root in self._checked:
+            return
+        self._checked.add(root)
+        for node in walk(root):
+            if (is_sum(node) or node.type == "template_string") and self._top(node) == node and self.split_secret(node):
+                self.split |= self._collect(Scripts._piece, [Entry(node)]) - {None}
+
+    def _piece(self, node, path, opaque):
+        if opaque or path:
+            return None
+        if (value := literal(node)) is None:
+            return (
+                [Entry(piece) for piece in self._pieces(node)]
+                if is_sum(node) or node.type == "template_string"
+                else None
+            )
+        # The address before "?api_key=" + KEY is judged by itself.
+        return None if is_scheme(value) or WHOLE_URL.fullmatch(value) or not re.search(r"\w", value) else node
 
     def book(self, node):
         """The spreadsheet ID an expression (a spreadsheet, a sheet or a range) belongs to, or None."""
@@ -353,8 +432,6 @@ class Redactor:
         self.references = []
         self.aliases = {}
         self._contexts = {}
-        self._roots = {}
-        self._secrets = {}
 
     # --- labels ------------------------------------------------------------------------------
     def alias(self, label: str, value: str) -> str:
@@ -426,9 +503,12 @@ class Redactor:
             SECRET if high_entropy(seg) and not (sheet and seg == sheet.group(1)) else seg
             for seg in parts.path.split("/")
         )
+        pairs = [pair.partition("=") for pair in parts.query.split("&")]
         query = "&".join(
-            f"{k}={SECRET}" if SENSITIVE_QUERY.search(k) or high_entropy(v) else f"{k}={v}"
-            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            f"{k}={SECRET}"
+            if SENSITIVE_QUERY.search(unquote_plus(k)) or high_entropy(unquote_plus(v))
+            else k + separator + v
+            for k, separator, v in pairs
         )
         hidden = path.count(SECRET) + query.count(SECRET)
         if hidden:
@@ -437,10 +517,10 @@ class Redactor:
         checked = rest.replace(SECRET, "")
         if sheet:
             checked = checked.replace(sheet.group(1), "")
-        if contains_secret(checked):
+        if contains_secret(checked) or contains_secret(unquote_plus(checked)):
             self.counts["secret"] += 1
             return base + "/" + SECRET
-        return base + rest
+        return base + rest if hidden else value
 
     def free_text(self, value: str) -> str:
         """Full disclosure: keep the text, hiding credentials and URL secrets inside it."""
@@ -513,33 +593,16 @@ class Redactor:
             return method == "setProperty" and bool(args) and child != args[0]
         return False
 
-    def split_secret(self, node) -> bool:
-        """A credential split into pieces: 'xoxb-' + '1234-...', or `xoxb-${PART}`. Constants are read in place."""
-        top, path = node, [node]
-        while (
-            top not in self._roots
-            and (parent := top.parent) is not None
-            and (
-                parent.type in ("parenthesized_expression", "template_substitution", "template_string")
-                or is_sum(parent)
-            )
-        ):
-            top = parent
-            path.append(top)
-        top = self._roots.get(top, top)
-        for part in path:
-            self._roots[part] = top
-        if top not in self._secrets:
-            pieces = parts(top)
-            values = [piece if isinstance(piece, str) else self.scripts.string(piece) for piece in pieces]
-            known = [value for value in values if value]
-            joined = "".join(GAP if value is None else value for value in values)
-            literals = "".join(piece for piece in pieces if isinstance(piece, str))
-            # What one piece holds by itself is judged there.
-            self._secrets[top] = len(pieces) > 1 and any(
-                not any(span in value for value in known) for text in (joined, literals) for span in secret_spans(text)
-            )
-        return self._secrets[top]
+    def is_secret(self, node, kinds=frozenset()) -> bool:
+        """Where the literal is written, or what its variables are used for, makes it a credential."""
+        if self.sensitive_context(node) or self.scripts.split_secret(node):
+            return True
+        if kinds - {"property", "trigger"}:
+            return False  # it names a tab, a file or a range
+        return node in self.scripts.split or any(
+            is_secret_use(use) and (joined is None or is_sum(joined) or joined.type == "template_string")
+            for use, joined, _ in self.scripts.uses(node)
+        )
 
     def kind(self, use):
         """What a value in this position names, or None."""
@@ -550,6 +613,9 @@ class Redactor:
         return FIRST_ARGUMENT.get(use.method)
 
     def string_value(self, node, value: str) -> str:
+        if MARKER.search(value):
+            hide = self.is_secret(node) or _joined_hides_secret(value, url_attr=bool(URL.match(value)))
+            return around_markers(value, lambda part: self.secret() if hide else self.plain(part))
         # A constant may also be logged or compared; only its structural uses decide what it names.
         uses = [
             (use, kind, names)
@@ -562,7 +628,7 @@ class Redactor:
         is_file_id = kinds <= {"file", "url"} and bool(kinds) and bool(file_id(value, "file" not in kinds))
         if is_scheme(value):
             return value
-        if self.sensitive_context(node) or self.split_secret(node):
+        if self.is_secret(node, kinds):
             return self.secret()
         if WHOLE_URL.fullmatch(value) and not is_file_id:
             return self.url(value)  # keeps the host; hides user info, webhook paths and secret parameters
@@ -684,11 +750,12 @@ class Redactor:
         if kind == "formula":
             if self.context.reveals(book):
                 return self.free_text(value)
-            from .redact import Aliases, ReferenceNames, _formula
+            from .redact import ReferenceNames, _formula
 
             self.counts["formula"] += 1
             # The same rules and labels as formulas in the limited structure; tabs of an unknown file stay unresolved.
-            return _formula(value, _SheetLabels(self, book), ReferenceNames(self.names, book, "named"), None, Aliases())
+            names = ReferenceNames(self.names, book, "named")
+            return _formula(value, _SheetLabels(self, book), names, None, self.scripts.formula_names)
         if kind in ("property", "trigger") and PROPERTY_KEY.fullmatch(value):
             return value
         return None
@@ -696,6 +763,7 @@ class Redactor:
     # --- the walk ----------------------------------------------------------------------------
     def run(self, tree, source: bytes) -> str:
         self.scripts.include(tree.root_node)
+        self.scripts.find_split(tree.root_node)
         self.source, self.pos, self.pieces = source, 0, []
         self.recorded, self.opened = set(), []
         self.emit(tree.root_node)
@@ -776,8 +844,15 @@ class Redactor:
 
     def template(self, node):
         static = literal(node) is not None
-        secret = not static and (self.sensitive_context(node) or self.split_secret(node))
+        secret = not static and self.is_secret(node)
         run = []
+
+        def replace(value):
+            if secret:
+                return value if is_scheme(value) else self.secret()
+            if self.limited:
+                return value if TEMPLATE_A1.fullmatch(value) else self.plain(value)
+            return self.fragment(node, value)
 
         def flush():
             if not run:
@@ -786,12 +861,8 @@ class Redactor:
             value = unescape(raw)
             if static:
                 piece = self.string_value(node, value)  # A static template follows the rules of a quoted string.
-            elif secret:
-                piece = value if is_scheme(value) else self.secret()
-            elif self.limited:
-                piece = value if TEMPLATE_A1.fullmatch(value) else self.plain(value)
             else:
-                piece = self.fragment(node, value)
+                piece = around_markers(value, replace) if MARKER.search(value) else replace(value)
             piece = piece.replace("\\", "\\\\").replace("`", "\\`").replace("${", "$\\{")
             self.gap(run[0].start_byte)
             self.piece(run[-1].end_byte, piece + "\n" * max(0, raw.count("\n") - piece.count("\n")))
@@ -931,7 +1002,7 @@ def _joined_hides_secret(value: str, *, url_attr: bool) -> bool:
 
     Per-piece checks cannot see a credential or a sensitive query name that a scriptlet sits inside.
     """
-    combined = re.sub(r"__spsheet_scriptlet_\d+__", "", value)
+    combined = MARKER.sub("", value)
     return any(secret_spans(combined)) or (
         url_attr and query_hides_secret(combined.partition("?")[2].partition("#")[0])  # also a relative URL
     )
@@ -952,14 +1023,9 @@ class _Html(HTMLParser):
         self.out = []
         self.in_script = self.in_style = False
 
-    def keep_markers(self, value, replace):
-        """Scriptlet markers stay in place; only the text around them is replaced."""
-        parts = re.split(r"(__spsheet_scriptlet_\d+__)", value)
-        return "".join(p if i % 2 else (replace(p) if p.strip() else p) for i, p in enumerate(parts))
-
     def value(self, value):
         r = self.redactor
-        return self.keep_markers(value, lambda part: r.secret() if contains_secret(part) else r.plain(part))
+        return around_markers(value, lambda part: r.secret() if contains_secret(part) else r.plain(part))
 
     def handle_starttag(self, tag, attrs):
         self.out.append(self.tag(tag, attrs, ">"))
@@ -986,7 +1052,7 @@ class _Html(HTMLParser):
                 # The joined value still gets the whole-value secret checks, so a
                 # credential split by a scriptlet is hidden as a whole.
                 if _joined_hides_secret(value, url_attr=key in ("href", "src", "action")):
-                    replaced = self.keep_markers(value, lambda part: self.redactor.secret())
+                    replaced = around_markers(value, lambda part: self.redactor.secret())
                 else:
                     replaced = self.value(value)
             elif key in ("href", "src", "action"):
@@ -1024,7 +1090,7 @@ class _Html(HTMLParser):
             # and scriptlet markers already carry theirs, so counting the whole
             # data would double-count them and grow the shared text's line count.
             pieces, lost = [], 0
-            for index, part in enumerate(re.split(r"(__spsheet_scriptlet_\d+__)", data)):
+            for index, part in enumerate(MARKER.split(data)):
                 if index % 2 or not part.strip():
                     pieces.append(part)
                 else:
@@ -1044,7 +1110,7 @@ class _Html(HTMLParser):
                     shown = r.free_text(body)
                 return lead + shown + tail
 
-            self.out.append(self.keep_markers(data, replace))
+            self.out.append(around_markers(data, replace))
 
     def handle_comment(self, data):
         r = self.redactor

@@ -202,7 +202,14 @@ def gas_source_id(project, sid, folder, *, register=True):
             "SELECT id FROM gas_sources WHERE project=? AND book=? AND path=?", (project_id, sid or "", path)
         ).fetchone()
         if not row:
-            raise ValueError("GAS原本の登録先と一致しません．")
+            # A renamed folder keeps its registration; a second folder beside the registered one does not take it over.
+            old = db.execute(
+                "SELECT id, path FROM gas_sources WHERE project=? AND book=?", (project_id, sid or "")
+            ).fetchone()
+            if not old or os.path.lexists(old[1]):
+                raise ValueError("GAS原本の登録先と一致しません．")
+            db.execute("UPDATE gas_sources SET path=? WHERE id=?", (path, old[0]))
+            row = old
         return row[0]
 
 

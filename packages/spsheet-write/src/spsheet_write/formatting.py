@@ -116,7 +116,7 @@ def _formula(value):
 
 
 def _number_text(value):
-    check(isinstance(value, str) and label(value, 100))
+    check(isinstance(value, str) and label(value, 100) and "_" not in value)
     try:
         number = float(value[:-1] if value.endswith("%") else value)
     except ValueError:
@@ -197,8 +197,8 @@ def _condition_value(kind, value):
         check(not value.startswith("="), "選択肢に = で始まる文字列は指定できません．")
     elif kind.startswith("NUMBER_"):
         _number_text(value)
-    elif kind.startswith("DATE_") and not value.startswith("="):
-        _date_text(value)
+    elif kind.startswith("DATE_"):
+        (_formula if value.startswith("=") else _date_text)(value)
     return {"userEnteredValue": value}
 
 

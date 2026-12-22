@@ -10,6 +10,7 @@ start: "=" expr
         | span "." ("[" LABEL "]" | FIELD) -> chip
 ?span: target | target ":" endpoint -> interval
      | SHEET? COL_START ":" COL -> columns
+     | SHEET? COL_START ":" target -> from_column
      | SHEET? ROW_START ":" ROW -> rows
 ?endpoint: target | COL | ROW
 ?target: atom | target arguments -> invoke

@@ -102,6 +102,17 @@ class GasChangeTest(OfflineProject):
         self.assertEqual(self.original("lib/Util.gs").decode(), UTIL)
         self.assertNotIn("function util", (self.shared / "Code.gs").read_text(encoding="utf-8"))
 
+    def test_only_the_person_learns_that_a_new_file_has_an_unshared_name(self):
+        self.share(selected={"Code.gs"})
+        answers = []
+        for name in ("lib/util.gs", "lib/Unrelated.gs"):  # the first differs from an unshared file in letter case
+            path = self.plan([{"file": name, "new": "function x() {}\n"}])
+            before = len(self.out.getvalue())
+            code, seen = self.apply(path, lambda change: set())
+            answers.append((code, "共有していない" in self.out.getvalue()[before:] + self.err.getvalue()))
+            self.assertEqual(seen["change"].edits[0].problem is not None, name == "lib/util.gs")
+        self.assertEqual(answers, [(1, False)] * 2)
+
     def test_partial_share_rejects_an_edit_to_an_omitted_file_without_leaking_it(self):
         secret = "OMITTED-CODE-CANARY-93C8A1"
         self.place({"lib/Util.gs": f"function util() {{ return '{secret}'; }}\n"})
@@ -955,7 +966,7 @@ class GasChangeTest(OfflineProject):
         for edit in ({"file": "Code.gs", "old": "missing", "new": "x"}, {"file": "Code.gs", "new": "x"}):
             plan = gas.GasPlan(gas.STANDALONE, "x", [edit])
             with self.subTest(edit=edit), self.assertRaises(ReviewError) as caught:
-                gas.locate(plan, {"Code.gs": "report();"}, {"Code.gs"})
+                gas.locate(plan, {"Code.gs": "report();"})
             self.assertEqual(caught.exception.reason, "gas_patch_mismatch")
 
     def test_declining_prohibiting_or_revoking_changes_nothing(self):

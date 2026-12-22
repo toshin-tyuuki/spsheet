@@ -18,10 +18,16 @@ class CandidateViewTest(OfflineProject):
         body = "".join(f"const item{i} = {i};\r\n" for i in range(250))
         self.model = gas.GasReviewVM("a" * 64, (0, 1), (("合成.gs", b"\xef\xbb\xbf" + body.encode()),))
 
-    def test_new_file_cannot_alias_an_unshared_source(self):
-        plan = Mock(edits=[{"file": "code.gs", "new": "x();"}])
-        with self.assertRaisesRegex(gas.ReviewError, "衝突"):
-            gas.locate(plan, {}, {"Code.gs"})
+    def test_renamed_source_folder_keeps_its_registration(self):
+        project = projects.project("renamed", create=True)
+        source = share.ensure_folder(project, "synthetic-book-000001", "旧名")
+        registered = gas_records.gas_source_id(project, "synthetic-book-000001", source)
+        moved = source.rename(source.with_name("新名"))
+        self.assertEqual(share.ensure_folder(project, "synthetic-book-000001"), moved)
+        self.assertEqual(gas_records.gas_source_id(project, "synthetic-book-000001", moved), registered)
+        source.mkdir()  # a copy beside the registered folder does not take the registration over
+        with self.assertRaises(ValueError):
+            gas_records.gas_source_id(project, "synthetic-book-000001", source)
 
     def test_project_registration_and_source_identity(self):
         roots = []

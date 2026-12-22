@@ -123,6 +123,15 @@
 |gas_plan_stale / gas_source_changed / gas_redaction_changed / gas_candidate_acl / gas_publish_volume|以前に共有した版に対する案／原本の変化・照合不能／伏せ方の不一致／候補のアクセス制限／配置先が別ボリューム|
 |internal|内部エラー．実行者が `errors.log` を確認する|
 
+### ファイルを読む権限がないとき
+
+読み取りが `google_permission` か `google_not_found` で止まったら，対象のIDを確かめたうえで，人に次のどちらかを選んでもらう．AIは再試行しない．
+
+- 対象のファイルを[サービスアカウントに共有する](../user/agent-installation.md#share)
+- [自分のGoogleログインで読む](../user/agent-installation.md#login)．フォルダの棚卸しで保存したログインがあれば，次の依頼で，人へ承認を求める画面が開く
+
+`google_auth` は，サービスアカウントの認証の失敗か，棚卸しで保存したログインの期限切れを示す．後者なら，人が[同意し直す](../user/agent-installation.md#login)．
+
 ### 履歴DBで止まったとき
 
 `stage=history` で `rejected` なら，処理は始まっておらず，シートの変更も共有もない．AIは再試行せず，次の内容を人に伝える．

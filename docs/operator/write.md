@@ -75,7 +75,7 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 
 ## 照合専用範囲
 
-人別の書き戻しでは，書き込み先が空でも行の並びが変わり得る．キー，列見出し，判断に使う値を `checks` に指定する．固定座標だけで意味が決まる場合は省略できる．`sheet` には `tabs` のキー（`sheet_id:42` など）を使う．spsheetが実名を解決して人の確認画面に示す．タブIDだけで指定できるのは既存タブの write，format，validation，conditional，sort，visibility，tabColor，duplicate の `source`，pivot の参照元と照合範囲である．
+人別の書き戻しでは，書き込み先が空でも行の並びが変わり得る．キー，列見出し，判断に使う値を `checks` に指定する．固定座標だけで意味が決まる場合は省略できる．`sheet` には `tabs` のキー（`sheet_id:42` など）を使う．spsheetが実名を解決して人の確認画面に示す．タブIDだけで指定できるのは，既存タブの write，format，validation，conditional，sort，visibility，tabColor，freeze，chartUpdate，chartDelete，chartPosition，pivotUpdate，pivotDelete，bandingAdd，bandingUpdate，bandingDelete，groupAdd，groupDelete，groupUpdate，textFormatRuns，spreadsheetProperties と，duplicate の `source`，pivot の参照元，照合範囲である．
 
 ```json
 {
@@ -89,7 +89,7 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 
 範囲だけの照合は，人が確認した時点から送信直前までの一致を確かめる．提案の根拠にした共有時点の値にも結び付けるには，照合項目に `artifact` として，同じ案件のセル共有結果の `public_artifact_ref` 全体（`project`，`scope`，`locator`，`sha256`）を加える．spsheetが共有記録，SHA-256，ブック，タブID，座標，値と由来を照合し，違えば `observation_changed` で止まる．範囲の全セルが共有ファイルに含まれている必要がある．仮名にしたセルや，タブIDのない旧版の記録は使えない．元の値を下書きに複写しない．部分選択でもすべての照合を維持する．ピボットの見出しを照合するときは，`--changes` の汎用案で add と pivot に `checks` を添える．
 
-照合は最大200範囲．照合と，既存タブの書式・入力規則・並べ替えの対象は合計5,000セルまでで，超えるなら提案を分ける．並べ替えには一緒に移動する列をすべて含める．入力値がなく計算結果だけがあるセルや，ピボットの起点への直接書き込みは止まる．送信直前の照合後の競合は防げない．API更新では Apps Script の編集トリガーが動かないため，通知・日付記入などは別に確かめる．
+照合は最大200範囲．照合と，既存タブの書式・入力規則・並べ替え・メモ・結合・部分書式・ピボットの変更と削除の対象は合計5,000セルまでで，超えるなら提案を分ける．並べ替えには一緒に移動する列をすべて含める．入力値がなく計算結果だけがあるセルや，ピボットの起点への直接書き込みは止まる．送信直前の照合後の競合は防げない．API更新では Apps Script の編集トリガーが動かないため，通知・日付記入などは別に確かめる．
 
 ## 変更案の書式
 
@@ -120,7 +120,7 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 | merge / unmerge | `range` を結合・解除する．結合は `mode` に MERGE_ALL，MERGE_COLUMNS，MERGE_ROWS．結合ごとに左上（行ごとの結合では各行の左端，列ごとの結合では各列の上端）以外の値，メモ，入力規則は失われ，削除・消去として扱われる．削除・消去が禁止されている場合，これらを失う結合は手動で選んでも適用できない．新規タブでは，結合で失われる位置への入力・メモの指定は，操作順にかかわらず同じ案に含められない．既存の結合と重なる結合や，現在の結合と一致しない解除は止まる．既存タブでは単独操作にする．既に結合されている範囲の左上以外のセルへの入力，メモ，部分書式と，結合範囲に重なる並べ替えは受け付けない |
 | dimension | `axis`（ROWS または COLUMNS），`start`，`count` に加え，`size`（幅・高さのピクセル数）か `hidden`（true で非表示，false で再表示）のどちらか一方．両方とも省略すると内容に合わせて自動調整する |
 | note | `range` の各セルのメモを `text` にする．`null` か空文字列で消去する（削除として扱う）．メモは構造JSONに含まれないため，今のメモは人の確認画面だけで示される |
-| bandingAdd / bandingUpdate / bandingDelete | 交互の背景色．追加は `range`，`firstBandColor`，`secondBandColor`（`"#FFFFFF"` などの色）．更新と削除は構造JSONの `banded_ranges` の `banded_range_id` を整数のまま `id` に指定する．同じ背景色への更新や削除は，1つの案で重ねて指定できない |
+| bandingAdd / bandingUpdate / bandingDelete | 交互の背景色．追加は `range`，`firstBandColor`，`secondBandColor`（`"#FFFFFF"` などの色）．更新と削除は構造JSONの `banded_ranges` の `banded_range_id` を整数のまま `id` に指定する．更新には `range`，`firstBandColor`，`secondBandColor` も必要である．同じ背景色への更新や削除は，1つの案で重ねて指定できない |
 | groupAdd / groupDelete / groupUpdate | 行・列のグループ化．`axis`，`start`，`count` で範囲を指定する．解除と更新は既存のグループと範囲が完全に一致する必要がある．更新は `collapsed`（true で折りたたむ）だけを変える．同じ案で追加したグループの解除・更新は別の案に分ける |
 | name / redefine / unname | 名前付き範囲の `name`．追加・変更は `range`，変更・削除は構造JSONの `namedRangeId` を `id` に指定．既にある名前は追加できないため，範囲を変えるときは redefine を使う |
 
@@ -149,7 +149,7 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 
 行・列・タブの削除でコメント位置や構成物を確認できなければ，取得項目を減らしたりセルの消去で代用したりしない．[確認できる範囲](../user/write.md#確認できる範囲)と，対象，未送信か結果不明かを人に伝える．
 
-既存のタブ，グラフ，ピボットへの変更は，許可設定にかかわらず毎回人が確認する．例外は，spsheetが作成したタブへの値だけの入力とグラフの追加で，人が「この仕組みで作成したタブの更新」を許可していれば確認なしで適用される．フィルタ，保護範囲，範囲のコピー・貼り付け，検索と置換などは変更案では扱えない（[未対応の操作](../spec/write.md#5-未対応の操作)）．置換が必要なら人に依頼する．
+既存のタブ，グラフ，ピボットへの変更は，許可設定にかかわらず毎回人が確認する．例外は，spsheetが作成したタブへの値だけの入力と，グラフ・ピボットの追加で，人が「この仕組みで作成したタブの更新」を許可していれば確認なしで適用される．フィルタ，保護範囲，範囲のコピー・貼り付け，検索と置換などは変更案では扱えない（[未対応の操作](../spec/write.md#5-未対応の操作)）．置換が必要なら人に依頼する．
 
 ## 既存の書式に合わせる
 

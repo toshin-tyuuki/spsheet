@@ -407,6 +407,7 @@ def dashboard(store, *, auto_fetch=True):
 
     def apply_editor_save(book, payload):
         try:
+            title = store.book_title(book)
             result = store.apply_draft(book, payload)
         except ValueError, OverflowError, sqlite3.Error:
             messagebox.showerror("保存できません", "設定値と履歴の保存先を確認してください．", parent=root)
@@ -418,9 +419,10 @@ def dashboard(store, *, auto_fetch=True):
                 editor.show_conflict(result.current, expired=expired)
             footer_status.set(UNSAVED_NOTICES[expired])
             return False
-        footer_status.set(f"設定を保存しました（{store.book_title(book) or dashboard_data._short_id(book)}）")
+        footer_status.set(f"設定を保存しました（{title or dashboard_data._short_id(book)}）")
         if editor is not None and editor.book == book:
             editor.reset_draft()
+            editor.status_var.set("変更を保存しました．")
         refresh_lists_only()
         return True
 

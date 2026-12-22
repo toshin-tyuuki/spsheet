@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import as_person  # noqa: F401
+from spsheet_core import access
 from spsheet_get import compact
 from spsheet_write import cli
 from spsheet_write.changes import ChangePlan, selected_plan
@@ -453,6 +454,30 @@ class WriteTest(unittest.TestCase):
             http.set_timeout.assert_called_once_with(google.TIMEOUT)
             google.reader()
             self.assertEqual(auth.call_args.kwargs, {"scopes": [google.READONLY], "http_client": google.RetryingReader})
+
+    def test_a_saved_sign_in_is_never_the_default_account(self):
+        from google.auth.exceptions import RefreshError, TransportError
+        from spsheet_core import google, outcome
+
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(access, "home", return_value=home))
+        token = home / "inventory" / "token.json"
+        token.parent.mkdir()
+        scopes = ["https://www.googleapis.com/auth/drive.metadata.readonly", google.READONLY]
+        saved = dict(client_id="synthetic", client_secret="synthetic", refresh_token="synthetic", scopes=scopes)
+        token.write_text(json.dumps(saved), encoding="utf-8")
+        with patch("gspread.service_account") as service:
+            google.reader()
+            google.writer()
+            self.assertEqual(service.call_count, 2)
+            http = google.signed_in_reader(google.inventory_sign_in()).http_client
+            self.assertEqual((http.auth.refresh_token, http.auth.scopes), ("synthetic", [google.READONLY]))
+            self.assertEqual(service.call_count, 2)
+        for broken in (dict(scopes=google.READONLY), dict(scopes={google.READONLY: 1}), dict(refresh_token=None)):
+            token.write_text(json.dumps(saved | broken), encoding="utf-8")
+            self.assertIsNone(google.inventory_sign_in())
+        self.assertEqual(outcome.reason_for(RefreshError("synthetic")), "google_auth")
+        self.assertEqual(outcome.reason_for(TransportError("synthetic")), "connection")
 
     def test_reader_retries_only_transient_errors(self):
         from gspread.exceptions import APIError

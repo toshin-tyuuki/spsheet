@@ -113,6 +113,15 @@ def _inspect(root):
                     and scope.get(child.casefold())
                 ):
                     bindings[child.start_pos] = scope[child.casefold()][-1]
+        elif kind == "from_column":
+            left, right = children[-2:]
+            if len(children) == 2 and not left.startswith("$"):
+                if scope.get(left.casefold()):
+                    bindings[left.start_pos] = scope[left.casefold()][-1]
+                elif right.data == "cell":
+                    range_name_endpoints.append(left)
+            if right.data not in {"cell", "invoke", "name", "table", "grouped"}:
+                warnings.add("invalid_range")
         elif kind == "unknown_error":
             warnings.add("unsupported_error_token")
         elif kind == "interval":
@@ -145,7 +154,7 @@ def _inspect(root):
                 and children[1].type == "LABEL"
                 and getattr(base.children[1], "data", None) == "column"
             )
-            if base.data not in {"cell", "interval", "columns"} and not simple_column:
+            if base.data not in {"cell", "interval", "columns", "from_column"} and not simple_column:
                 warnings.add("invalid_chip")
         elif kind == "invoke":
             callee, arguments = children

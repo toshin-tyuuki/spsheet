@@ -16,6 +16,7 @@ import secrets
 import threading
 import time
 from collections import deque
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -1284,7 +1285,9 @@ class AuthorizedTransport:
                     try:
                         return response.json()
                     except ValueError:
-                        raise InventoryError("Google APIの応答を確認できません．") from None
+                        error = InventoryError("Google APIの応答を確認できません．")
+                        error.response_received = True
+                        raise error from None
                 # 429は毎分の割り当てが戻るまで（合計で1分以上）待つ．
                 retries = 6 if status == 429 else 3 if status in RETRIABLE else 0
             elapsed = self._clock() - started
@@ -1720,8 +1723,9 @@ def _progress_printer(stream):
             line = f"{labels[kind]}を列挙しています: {page}ページ，{count}件"
         else:
             line = f"{'関係の調査' if kind == 'relation' else 'scriptIdの照合'} {page}/{count}件が終わりました．"
-        # printは改行を別に書くため，並列の表示が混ざる．
-        stream.write(line + "\n")
+        # printは改行を別に書くため，並列の表示が混ざる．表示先が閉じても，調査は続けて結果を残す．
+        with suppress(OSError, ValueError):
+            stream.write(line + "\n")
 
     return show
 
@@ -1738,7 +1742,12 @@ def _latest_relations(folder=None):
             data = load_result(path)
         except InventoryError:
             continue
-        if isinstance(data.get("relationChecks"), list) and folder in (_ANY, data["source"].get("folderId")):
+        lists = ("relationChecks", "spreadsheets", "forms", "scriptFiles", "scriptProjects")
+        if not all(isinstance(data.get(key), list) for key in lists):
+            continue
+        if not all(isinstance(data.get(key), dict) for key in ("source", "summary")):
+            continue
+        if folder in (_ANY, data["source"].get("folderId")):
             return data
     return None
 

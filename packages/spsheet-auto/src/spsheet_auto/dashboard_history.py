@@ -166,6 +166,12 @@ def build_history_tab(root, hist_tab, store, *, footer_status, manage_vetoes, op
                 hist_table.set(iid, "name", title)
 
     def load_history_page(*, reset=False, titles=None):
+        try:
+            read_history_page(reset=reset, titles=titles)
+        except sqlite3.Error:
+            footer_status.set("依頼の記録を読み込めませんでした．保存先を確認してください．")
+
+    def read_history_page(*, reset, titles):
         # Every request supersedes earlier ones; a worker result whose
         # generation no longer matches is stale and is discarded below.
         generation = state["history_generation"] + 1
@@ -206,10 +212,10 @@ def build_history_tab(root, hist_tab, store, *, footer_status, manage_vetoes, op
 
             history_worker.submit(work, done)
             return
+        rows, more = dashboard_data.history_page(store, query, status_class=category, cursor=cursor)
         if reset:
             history_rows.clear()
             state["history_context"] = context
-        rows, more = dashboard_data.history_page(store, query, status_class=category, cursor=cursor)
         history_rows.extend(rows)
         history_more.configure(state="normal" if more else "disabled")
         render_history(rows, reset=reset, context=context)

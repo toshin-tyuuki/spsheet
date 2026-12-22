@@ -47,7 +47,7 @@ REASONS = {
     "vetoed": "却下された操作または取得が含まれています",
     "forbidden": "許可設定で禁止されています",
     "google_bad_request": "Google APIが要求を受け付けませんでした（HTTP 400）",
-    "google_auth": "Googleの認証に失敗しました（HTTP 401）",
+    "google_auth": "Googleの認証に失敗しました（HTTP 401など）．自分のGoogleログインでの読み取りを承認した場合は，人が棚卸しの token.json を削除し，フォルダの棚卸しを実行して同意し直してください",
     "google_permission": "対象への権限がありません（HTTP 403）",
     "google_not_found": "対象が見つかりません（HTTP 404）",
     "google_rate_limit": "Google APIの利用上限に達しました（HTTP 429）",
@@ -130,8 +130,13 @@ def reason_for(exc):
         return "history_access" if blocked else "history_db"
     if "_tkinter.TclError" in names:
         return "review_ui"
-    if isinstance(exc, (ConnectionError, TimeoutError)) or {"requests.RequestException", "urllib3.HTTPError"} & names:
+    if (
+        isinstance(exc, (ConnectionError, TimeoutError))
+        or {"requests.RequestException", "urllib3.HTTPError", "google.TransportError"} & names
+    ):
         return "connection"
+    if "google.GoogleAuthError" in names:
+        return "google_auth"
     if isinstance(exc, OSError):
         return "local_io"
     return "internal"

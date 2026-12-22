@@ -25,6 +25,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -245,10 +246,17 @@ def _folder(project_root, name):
     return share.verified_contents(project, sid, pseudonyms, standalone=name)
 
 
-def locate(plan, texts, names):
+def _same_place(name, other):
+    """Whether two files cannot exist side by side (same name, letter case, or file and folder)."""
+    a, b = (unicodedata.normalize("NFC", path).casefold().split("/") for path in (name, other))
+    depth = min(len(a), len(b))
+    return a[:depth] == b[:depth]
+
+
+def locate(plan, texts):
     """(file, start, end, new) for each edit, in the shared text's coordinates."""
     try:
-        share.validate_relative_names(set(names) | {edit["file"] for edit in plan.edits})
+        share.validate_relative_names(set(texts) | {edit["file"] for edit in plan.edits})
     except ValueError as exc:
         raise ReviewError(str(exc), reason="request_invalid") from None
     spans, located = {}, []
@@ -277,12 +285,6 @@ def locate(plan, texts, names):
                 f"変更 {number}：{name} は既にあります．",
                 "gas_patch_mismatch",
             )
-            # A file the person did not share must not be confirmed by name to the AI.
-            check(
-                name not in names and not any(n.startswith(name + "/") for n in names),
-                f"変更 {number}：このファイル名では追加できません．",
-                "gas_patch_mismatch",
-            )
             start = end = 0
         located.append((name, start, end, edit["new"]))
     return located
@@ -309,7 +311,7 @@ def with_base(project_root, plan):
     except OSError, ValueError, KeyError, TypeError:
         raise ReviewError("gas のフォルダ名と共有記録を確認してください．", reason="gas_release_mismatch") from None
     digest = _checked_manifest(plan, raw, bind=True)
-    locate(plan, texts, set(texts))
+    locate(plan, texts)
     return replace(plan, manifest=digest)
 
 
@@ -344,7 +346,7 @@ class Edit:
     added: bool
     hunks: list  # (original start, original end, order key, original text, [(start, end, label)] restored)
     substitutions: list  # (label, original value)
-    problem: str | None = None  # shown to the person only: whether a label can be restored depends on its value
+    problem: str | None = None  # shown to the person only: it depends on hidden values or unshared files
     hidden_removed: int = 0  # hidden tokens the edit deletes, of which...
     secrets_removed: int = 0  # ...credentials
 
@@ -404,7 +406,6 @@ class Change:
         manifest, self.files, self.raw = self.current()
         self.release_id = manifest["release_id"]
         self.disclosure = manifest["disclosure"]
-        names = set(self.files) | {name for name, _ in self.skipped}
         # Confirmation starts here. The reproduction below observes the current policy
         # revision of each reference it actually shows in detail; a change to one of those
         # from now until the output is finalised stops the candidate (recheck_reproduction
@@ -423,7 +424,8 @@ class Change:
                 aliases.setdefault(key, set()).update(values)
         self.shared = {name: results[name].text for name in approved}
         self.pieces = {name: results[name].pieces for name in approved}
-        located = locate(plan, self.shared, names)
+        located = locate(plan, self.shared)
+        unshared = (set(self.files) | {name for name, _ in self.skipped}) - set(self.shared)
         # Checks that do not depend on hidden values answer the AI at once. Anything that does is
         # shown to the person in the window: an immediate answer would let the AI probe the values.
         proposed = dict(self.shared)
@@ -439,6 +441,9 @@ class Change:
             if start == end == 0 and name not in self.shared:
                 edit = Edit(number, name, True, [], [])
                 edit.hunks.append((0, 0, (0, 0), *self._restore(edit, new, aliases)))
+                # Shown to the person only: the AI must not learn the names of files that were not shared.
+                if any(_same_place(name, other) for other in unshared):
+                    edit.problem = "共有していない原本と名前が重なるため，追加できません．"
             else:
                 if name not in scripts:
                     scripts[name] = Script(results[name], self.files[name])

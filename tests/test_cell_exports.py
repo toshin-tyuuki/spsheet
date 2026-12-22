@@ -208,12 +208,12 @@ class PublicationTest(OfflineProject):
         path = self.project / "shared/selection.json"
         _, args = execution.read_request("structure", [SID, "--project", "demo", "--reviewed-cells", path.name])
         with patch.object(structure, "extract", return_value=("{}", 0)) as extract:
-            execution.fetch_structure(args)
+            execution.fetch_structure(args, connect=self.client)
             self.assertEqual(extract.call_args.args[2], self.payload["cells"])
         self.client.reset_mock()
         path.write_text("{}", encoding="utf8")
         with self.assertRaises(execution.Rejected):
-            execution.fetch_structure(args)
+            execution.fetch_structure(args, connect=self.client)
         self.client.assert_not_called()
 
     def test_revocation_before_publication_leaves_no_export(self):

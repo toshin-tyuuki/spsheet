@@ -139,6 +139,7 @@ CALLBACK_PARAMETERS = {
 # Methods whose first argument is an array of the values they use.
 ARRAY_ARGUMENTS = {
     "getRangeList": (ITEM,),
+    "setProperties": (ITEM,),
     "setFormulas": (ITEM, ITEM),
     "setFormulasR1C1": (ITEM, ITEM),
     "setValues": (ITEM, ITEM),
@@ -450,6 +451,7 @@ class Project:
         self._active = set()
         self._uses = {}
         self._formulas = {}
+        self._objects = {}
         self._read(roots)
 
     def _spend(self):
@@ -748,10 +750,26 @@ class Project:
             return [(child, path) for child in elements(arguments)[:1]] if arguments is not None else []
         return None
 
-    @staticmethod
-    def _property(node, step, rest, path):
+    def _members(self, node, step):
+        """The children of an object that a step may lead to. Indexed: a large settings object is read key by key."""
+        if node not in self._objects:
+            children, named, loose = elements(node), defaultdict(list), []
+            for child in children:
+                key = ITEM
+                if child.type == "shorthand_property_identifier":
+                    key = text(child)
+                elif child.type == "pair":
+                    key = pair_key(child)
+                elif child.type == "method_definition":
+                    key = text(child.child_by_field_name("name"))
+                (loose if key is ITEM else named[key]).append(child)
+            self._objects[node] = children, named, loose
+        children, named, loose = self._objects[node]
+        return children if step in (ITEM, DEEP, KEY) else [*named.get(step, ()), *loose]
+
+    def _property(self, node, step, rest, path):
         found = []
-        for child in elements(node):
+        for child in self._members(node, step):
             if child.type == "spread_element":
                 found.extend((inner, path) for inner in elements(child))
             elif child.type == "shorthand_property_identifier":

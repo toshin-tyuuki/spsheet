@@ -64,6 +64,7 @@ _SHEET_WRITE = {
     "update_cell",
     "update_cells",
     "batch_update",
+    "batch_clear",
     "delete_row",
     "delete_rows",
     "delete_dimension",
@@ -196,7 +197,7 @@ class _Analyzer:
         # the evaluation allocate far more than the source itself. Such
         # values stay unresolved.
         if isinstance(node, ast.JoinedStr):
-            parts = []
+            parts, size = [], 0
             for item in node.values:
                 if isinstance(item, ast.Constant) and isinstance(item.value, str):
                     parts.append(item.value)
@@ -214,8 +215,10 @@ class _Analyzer:
                     parts.append(text)
                 else:
                     return None
-            joined = "".join(parts)
-            return joined if len(joined) <= _MAX_LITERAL else None
+                size += len(parts[-1])
+                if size > _MAX_LITERAL:
+                    return None
+            return "".join(parts)
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
             if node.value.id in self._dict_dead or _SENSITIVE.search(node.value.id):
                 return None
@@ -936,7 +939,7 @@ class _Analyzer:
             return None
         if api and method == "batchUpdate":
             return None
-        batch = method in {"batchGet", "batch_get", "batchClear"}
+        batch = method in {"batchGet", "batch_get", "batchClear", "batch_clear"}
         keywords = self._kw(node)
         if api and method == "get" and not is_values:
             # spreadsheets.get: only an explicit ranges argument is a range;
@@ -946,6 +949,11 @@ class _Analyzer:
             if len(node.args) >= 3:
                 return self._range_entries(node.args[2], True, True)
             return None
+        if api and method == "batchClear" and "body" in keywords:
+            body = keywords["body"]
+            entries = zip(body.keys, body.values) if isinstance(body, ast.Dict) else ()
+            ranges = [value for key, value in entries if key is not None and self.literal(key) == "ranges"]
+            return self._range_entries(ranges[-1], True, True) if ranges else [None]
         if api:
             kw_names = ("range", "range_name", "ranges")
         else:
@@ -962,7 +970,7 @@ class _Analyzer:
                 index, is_batch = 1, False
             else:
                 return None
-        elif method == "batch_get":
+        elif method in {"batch_get", "batch_clear"}:
             index, is_batch = 0, True
         elif method == "append":
             index, is_batch = 1, False

@@ -234,6 +234,7 @@ class ProjectTest(unittest.TestCase):
         self.addCleanup(store.db.close)
         store.update(SID, {"structure": ("許可", 0)})
         with (
+            patch.object(access, "home", return_value=self.root / "home"),
             patch.object(access, "run", side_effect=lambda callback: callback(store)),
             patch.object(
                 execution, "fetch_structure", return_value={"ok": True, "status": "構造を保存しました"}

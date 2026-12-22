@@ -32,7 +32,7 @@ Linuxでは，配置前の作業領域と保全した共有した版を，所有
 
 ## 関連付け
 
-`request structure` の成功時と `request gas` の実行時に，スプレッドシートごとの配置フォルダを作る．フォルダ名はタイトルとIDの先頭6文字で，`spreadsheet.json` にIDとタイトルを記録する．以後はフォルダ名ではなくこの記録で探すので，タイトルが変わっても同じフォルダを使う．利用者はIDを入力しない．独立型スクリプトは関連付けるスプレッドシートを持たない．名前なしは `独立型スクリプト/`，`--standalone 名前` は `独立型スクリプト-名前/` を配置フォルダと共有先のラベルに使う（`gas.standalone_label`）．名前はNFKCとcasefoldで正規化する．Windowsの `normcase` で共有した版のパスを比べるため，大文字を残すとラベルと照合が一致しない．原本の登録（`gas_sources.book`）は名前なしが空文字列，名前付きがラベルである．複数のプロジェクトを一つのフォルダに置くと，全ファイルを一つのグローバルスコープとして定数を解決するため，名前で分ける．
+`request structure` の成功時と `request gas` の実行時に，スプレッドシートごとの配置フォルダを作る．フォルダ名はタイトルとIDの先頭6文字で，`spreadsheet.json` にIDとタイトルを記録する．以後はフォルダ名ではなくこの記録で探すので，タイトルやフォルダ名が変わっても同じフォルダを使う．フォルダ名が変わったときは，原本の登録のパスを更新する．登録済みのフォルダが残っている場合は，更新せずに停止する．利用者はIDを入力しない．独立型スクリプトは関連付けるスプレッドシートを持たない．名前なしは `独立型スクリプト/`，`--standalone 名前` は `独立型スクリプト-名前/` を配置フォルダと共有先のラベルに使う（`gas.standalone_label`）．名前はNFKCとcasefoldで正規化する．Windowsの `normcase` で共有した版のパスを比べるため，大文字を残すとラベルと照合が一致しない．原本の登録（`gas_sources.book`）は名前なしが空文字列，名前付きがラベルである．複数のプロジェクトを一つのフォルダに置くと，全ファイルを一つのグローバルスコープとして定数を解決するため，名前で分ける．
 
 共有と照合は同じ引数検査を通す．対象は一度だけ指定でき，名前の省略だけを名前なしとして扱う．既存ラベルを維持するため，NFKCの結果が全角半角をそろえたNFCと一致しない入力や，casefoldで文字数が変わる入力は拒否する．以前に `集計①` で共有した場合は保存済みの `集計1` で照合できる．元の表記から別々のプロジェクトを復元することはできない．
 
@@ -74,10 +74,13 @@ Linuxでは，配置前の作業領域と保全した共有した版を，所有
 認証情報の判定は次のいずれかによる．
 
 - 値の形式：Slackのトークン・Webhook，Google・AWS・GitHub・OpenAI・StripeのキーやJWT，Googleのアクセス・リフレッシュトークン，PEM秘密鍵，`Bearer`・`Basic` の値，`password=` などの代入，URLのユーザー情報，20文字以上で数字と英字を含みエントロピーの高い文字列．`SECRET_HOSTS`（Slack・DiscordのWebhook等）は末尾ドットを除いて末尾一致で判定し，シート名や文字も共有する場合の `docs.google.com/spreadsheets/d/...` URLでもID以外の部分に `contains_secret` を適用する
-- 文脈：変数名・プロパティ名・オブジェクトのキーが `token`・`secret`・`passw`・`apiKey`・`auth`・`webhook`・`cookie`・`signature` などを含む値，`setProperty` の値
-- 連結：`+` でつないだ文字列全体，定数を展開した値
+- 文脈：変数名・プロパティ名・オブジェクトのキーが `token`・`secret`・`passw`・`apiKey`・`auth`・`webhook`・`cookie`・`signature` などを含むか，`pass`・`pw`・`cred` で終わる値
+- 用途：`setProperty`・`setProperties` で保存する値，署名やBase64に渡す値（`SECRET_ARGUMENT_METHODS`）．変数を経由する場合も，`uses` で宣言の文字列までたどって伏せる
+- 連結：`+` やテンプレートでつないだ文字列全体，定数を展開した値．分けて宣言した変数をつなぐと認証情報になる場合は，それぞれの宣言の文字列も伏せる（`find_split`）
 
-シート名や文字を伏せる場合に残す文字列は，A1形式の範囲（テンプレートリテラルの断片は `!`・`:`・`$N` を含む `TEMPLATE_A1` に限定），HTTPメソッド，MIMEタイプ，日付書式，空文字列と短い区切り文字，`getProperty` などのキー名，`newTrigger` の関数名，オブジェクトのキーである．`openById`・`openByUrl`・`getSheetByName`・`insertSheet`・`getRange`（シート名付き）・`getRangeByName` の引数，タブの `setName` の引数と，タブの `getName()` と比べる値（`===`・`!==`・`==`・`!=`・`switch`，配列の `includes`・`indexOf`・`lastIndexOf`，集合の `has`，文字列の `startsWith`・`endsWith`・`match`・`search`・`replace`，正規表現の `test`・`exec`，オブジェクトの `in`・`hasOwnProperty`・`MAP[名前]`）は，参照先のスプレッドシートが分かれば構造と共通の仮名に，分からなければ `〈未解決シート_…〉` などにする．`setFormula`・`setFormulas`・`setValue(s)` で書き込む `=` で始まる式は，構造のシート名や文字を伏せる場合と同じ数式の規則（`redact._formula`）で伏せ，タブ名には同じ仮名を使う．メニューの `addItem` と `newTrigger` の関数名は残す．`${}` を含まないテンプレートリテラルも，通常の文字列と同じ分類と開示判定を通す．引用符とエスケープの表記はテンプレート側の出力処理で戻す．
+URLは，クエリを復号して判定し，伏せる値がなければ原文のまま残す．HTMLのスクリプト内のスクリプトレットは目印（`MARKER`）に置き換えて解析し，文字列やテンプレートの中にあっても元の位置に戻す．
+
+シート名や文字を伏せる場合に残す文字列は，A1形式の範囲（テンプレートリテラルの断片は `!`・`:`・`$N` を含む `TEMPLATE_A1` に限定），HTTPメソッド，MIMEタイプ，日付書式，空文字列と短い区切り文字，`getProperty` などのキー名，`newTrigger` の関数名，オブジェクトのキーである．`openById`・`openByUrl`・`getSheetByName`・`insertSheet`・`getRange`（シート名付き）・`getRangeByName` の引数，タブの `setName` の引数と，タブの `getName()` と比べる値（`===`・`!==`・`==`・`!=`・`switch`，配列の `includes`・`indexOf`・`lastIndexOf`，集合の `has`，文字列の `startsWith`・`endsWith`・`match`・`search`・`replace`，正規表現の `test`・`exec`，オブジェクトの `in`・`hasOwnProperty`・`MAP[名前]`）は，参照先のスプレッドシートが分かれば構造と共通の仮名に，分からなければ `〈未解決シート_…〉` などにする．`setFormula`・`setFormulas`・`setValue(s)` で書き込む `=` で始まる式は，構造のシート名や文字を伏せる場合と同じ数式の規則（`redact._formula`）で伏せ，タブ名には同じ仮名を使う．名前と自作関数の番号はプロジェクト全体で共通にし，同じ名前は別の式でも同じ番号になる．メニューの `addItem` と `newTrigger` の関数名は残す．`${}` を含まないテンプレートリテラルも，通常の文字列と同じ分類と開示判定を通す．引用符とエスケープの表記はテンプレート側の出力処理で戻す．
 
 名前と値の解決は [gas_scope.py](../../packages/spsheet-read/src/spsheet_get/gas_scope.py) だけで行う．伏せ字処理（`gas_redact`）と棚卸し（`inventory_links`）は同じ `Project` に問い合わせ，独自に名前を解決しない．解決の規則を直すときはこのモジュールを直し，棚卸しの `RELATION_VERSION` を上げる．
 

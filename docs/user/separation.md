@@ -66,6 +66,8 @@ export SPSHEET_WRITE_KEY="$HOME/.config/gspread/spsheet-writer.json"
 | `projects/` | 受信処理に必要な読み書き | 共有物の読み取り，メモと提案の作成 |
 | 共有したGASの版（`projects/<案件>/sources/`） | 作成・書き込み | 読み取り（`SPSHEET_GAS_READER` を設定した場合） |
 
+[共有していないファイルを自分のログインで調べる](agent-installation.md#login)ときに使われるのは，受信ユーザーが棚卸しで保存したログインである．AI側のOSユーザーで行った棚卸しのログインは使われない．
+
 接続の確認だけでは，鍵やデータが隔離されているかは分からない．OSの権限と保存先を人が確かめる．
 
 **共有したGASをAIに読ませる**　受信プロセスを起動する前に，受信側のターミナルで `SPSHEET_GAS_READER` に送信側のアカウント名（Windows）かグループ名（macOS・Linux）を設定する．AIはこの設定を変えない．

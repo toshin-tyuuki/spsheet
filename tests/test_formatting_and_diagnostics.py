@@ -412,6 +412,7 @@ class FormattingAndRulesTest(unittest.TestCase):
             "1.5",
             "Foo 3, 2026",
             "+TODAY()",
+            "=",
         ):
             with self.subTest(value=value), self.assertRaises(ReviewError):
                 condition("DATE_EQ", [value])
@@ -423,7 +424,7 @@ class FormattingAndRulesTest(unittest.TestCase):
         for value in (limit, -limit, str(limit), "50%"):
             with self.subTest(value=value):
                 condition("NUMBER_EQ", [value])
-        for value in (limit + 1, -limit - 1, str(limit + 2), 1e300, "nan", "inf", float("nan")):
+        for value in (limit + 1, -limit - 1, str(limit + 2), 1e300, "nan", "inf", float("nan"), "1_0"):
             with self.subTest(value=value), self.assertRaises(ReviewError):
                 condition("NUMBER_EQ", [value])
         with self.assertRaises(ReviewError):

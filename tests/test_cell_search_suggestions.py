@@ -416,6 +416,21 @@ class SearchSuggestionScreenTest(unittest.TestCase):
         self.drain()
         self.assertEqual(self.selected_keys(), {("名簿", 2, 3), ("名簿", 3, 3)})
 
+    def test_condition_edited_while_loading_adds_nothing(self):
+        self.make_app(
+            [item(CellRange("", 80, 1, 82, 1, sheet_id=7), query="サンプル8", mode="部分一致", result_columns=(3,))]
+        )
+        self.load_book()
+        app = self.app
+        app.start_search_suggestion(0)
+        self.drain()
+        self.assertTrue(app._search_runs[0].matches)
+        app.add_search_result_columns(0)
+        self.assertIsNotNone(app._batch_job)  # the rows are still being read
+        app._search_editors[0]["query"].set("別の条件")
+        self.drain()
+        self.assertEqual(self.selected_keys(), set())
+
     def test_out_of_tab_suggestion_cannot_start(self):
         self.make_app([item(CellRange("", 98, 1, 101, 1, sheet_id=7), result_columns=(2,))])
         self.load_book()

@@ -243,7 +243,7 @@ class FolderTest(OfflineProject):
         index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
         self.assertEqual({item["id"] for item in index["items"]}, {BOOK, FORM, STANDALONE, BOUND})
         self.assertIn("部門共有/下位/月次", {entry["path"] for entry in index["folder"]["folders"]})
-        self.assertEqual(index["coverage"]["omittedByPolicy"], {"spreadsheets": 1, "scripts": 1})
+        self.assertEqual(index["coverage"]["omittedByPolicy"], {"spreadsheets": 1, "forms": 0, "scripts": 1})
         text = "".join(path.read_text(encoding="utf-8") for path in folder.rglob("*") if path.is_file())
         for hidden in (TOKEN, BANNED, BANNED_GAS, "禁止された台帳"):
             self.assertNotIn(hidden, text)
@@ -278,6 +278,19 @@ class FolderTest(OfflineProject):
                 text = "".join(path.read_text(encoding="utf-8") for path in folder.rglob("*") if path.is_file())
                 self.assertEqual([word for word in hidden if word in text], [])
                 self.assertIn(BOUND, text)
+
+    def test_a_forbidden_form_is_left_out_before_the_review(self):
+        self.scan()
+        self.history().update(FORM, {"structure": ("禁止", 0)})
+        self.assertEqual(self.share("y", "n"), 0)
+        (folder,) = self.shared()
+        index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+        self.assertEqual(index["coverage"]["omittedByPolicy"]["forms"], 1)
+        self.assertEqual(index["coverage"]["omittedByPolicy"]["spreadsheets"], 0)
+        self.assertFalse((folder / "forms").exists())
+        for path in folder.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(FORM, path.read_text(encoding="utf-8"))
 
     def test_nothing_is_shared_without_a_yes(self):
         self.scan()

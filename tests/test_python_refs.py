@@ -330,6 +330,27 @@ gspread.oauth().open('台帳2')
             ],
         )
 
+    def test_batch_clear_ranges_are_writes(self):
+        source = (
+            "v = service.spreadsheets().values()\n"
+            "v.batchClear(spreadsheetId='syntheticbook1234567890', body={'ranges': ['Roster!A1', 'Log!B2']})\n"
+            "v.batchClear(spreadsheetId='syntheticbook1234567890', body=payload)\n"
+            "gc.open_by_key('syntheticbook1234567890').worksheet('Roster').batch_clear(['A1', 'B1:C2'])\n"
+        )
+        rows = analyze(source)
+        self.assertEqual(
+            [(r["tab"], r["range"], r["operation"], r["resolved"]) for r in by_method(rows, "batchClear")],
+            [
+                ("Roster", "Roster!A1", "write", True),
+                ("Log", "Log!B2", "write", True),
+                (None, None, "write", False),
+            ],
+        )
+        self.assertEqual(
+            [(r["tab"], r["range"], r["operation"]) for r in by_method(rows, "batch_clear")],
+            [("Roster", "A1", "write"), ("Roster", "B1:C2", "write")],
+        )
+
     def test_gspread_batch_get_is_split_per_range(self):
         source = "gc.open_by_key('syntheticbook1234567890').worksheet('Roster').batch_get(['A1', 'B1:C2'])\n"
         batched = by_method(analyze(source), "batch_get")

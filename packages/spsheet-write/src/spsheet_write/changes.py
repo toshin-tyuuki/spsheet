@@ -463,11 +463,7 @@ def _dimension_before(item, before):
     what = "高さ" if axis == "ROWS" else "幅"
     if "size" in item:
         px = [before.get((axis, i), {}).get("pixelSize") for i in range(start, start + count)]
-        shown = (
-            px[0]
-            if count == 1 and px[0] is not None
-            else ("既定" if count == 1 or all(v is None for v in px) else "混在")
-        )
+        shown = "混在" if len(set(px)) > 1 else "既定" if px[0] is None else px[0]
         return f"{unit} {span} の{what} {shown} → {item['size']} px"
     if "hidden" in item:
         states = [before.get((axis, i), {}).get("hiddenByUser") for i in range(start, start + count)]

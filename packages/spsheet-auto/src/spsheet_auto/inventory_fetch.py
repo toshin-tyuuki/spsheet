@@ -100,7 +100,8 @@ def _get_json(transport, url, params):
         return get_json(url, params)
     except Exception as exc:  # 本文や理由は例外文に含めない
         status = getattr(exc, "status", None)
-        raise _error(status if type(status) is int else None) from None
+        received = getattr(exc, "response_received", False)
+        raise _error(status if type(status) is int else None, received=received) from None
 
 
 def _link(from_kind, from_id, relation, to_kind, to_id, resolved, **extra):

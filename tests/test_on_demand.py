@@ -218,6 +218,95 @@ class OnDemandTest(OfflineProject):
             self.assertEqual(choose.call_count, 2)
             self.assertEqual(fetch.call_count, 2)
 
+    def test_the_persons_sign_in_is_used_only_after_approval_of_each_request(self):
+        from unittest.mock import Mock
+
+        from spsheet_core import google
+
+        self.store.update(SID, {"structure": ("許可", 0), "header": ("許可", 0)})
+        probe = self.reader.return_value.http_client.fetch_sheet_metadata
+        signed_in = self.enterContext(patch.object(google, "signed_in_reader"))
+        signed_in.return_value.http_client.fetch_sheet_metadata.return_value = {"properties": {"title": "合成台帳"}}
+        extract = self.enterContext(patch.object(execution.structure, "extract", return_value=("{}", 0)))
+        ask = self.enterContext(patch.object(execution, "approve_sign_in", return_value=False))
+
+        def failing(status):
+            error = RuntimeError("synthetic")
+            error.response = Mock(status_code=status)
+            return error
+
+        probe.side_effect = failing(403)
+        token = execution.access.home() / "inventory" / "token.json"
+        token.parent.mkdir(parents=True, exist_ok=True)
+        # Nothing to offer without a sign-in that may read spreadsheets.
+        complete = dict(client_id="synthetic", client_secret="synthetic", refresh_token="synthetic")
+        metadata = json.dumps(complete | {"scopes": ["https://www.googleapis.com/auth/drive.metadata.readonly"]})
+        for saved in (None, "{", "[]", "{}", metadata, json.dumps({"scopes": [google.READONLY]})):
+            if saved:
+                token.write_text(saved, encoding="utf-8")
+            self.assertEqual(read.main(self.request), 0)
+            ask.assert_not_called()
+        token.write_text(json.dumps(complete | {"scopes": [google.READONLY]}), encoding="utf-8")
+        probe.side_effect = None
+        self.assertEqual(read.main(self.request), 0)
+        self.assertIs(extract.call_args.args[0], self.reader.return_value)
+        extract.reset_mock()
+        for error in (failing(500), TimeoutError()):  # retried by the client; not read a second time
+            probe.side_effect = error
+            self.assertEqual(read.main(self.request), 1)
+        ask.assert_not_called()
+        extract.assert_not_called()
+        for error in (failing(403), failing(404), FileNotFoundError()):
+            probe.side_effect = error
+            self.assertEqual(read.main(self.request), 1)  # declined, although the file is set to 許可
+        for kind in ("header", "cells"):
+            self.assertEqual(read.main(["request", kind, "--id", SID, "--suggest", "A!A1:B1", "--project", "demo"]), 1)
+        self.assertEqual(ask.call_count, 5)
+        signed_in.assert_not_called()
+        extract.assert_not_called()
+        ask.return_value = True
+
+        def read_after_replacement(client, *_args, **_kwargs):
+            token.write_text("{}", encoding="utf-8")  # another sign-in, or none, during the request
+            return "{}", 0
+
+        extract.side_effect = read_after_replacement
+        self.assertEqual(read.main(self.request), 0)
+        extract.side_effect = None
+        token.write_text(json.dumps(complete | {"scopes": [google.READONLY]}), encoding="utf-8")
+        self.assertEqual(signed_in.call_count, 1)
+        self.assertIs(extract.call_args.args[0], signed_in.return_value)
+        self.assertIn("自分のGoogleログイン", self.store.history()[0][3])
+        self.assertEqual(self.store.book_title(SID), "合成台帳")
+        self.assertEqual(read.main(self.request), 0)
+        self.assertEqual(ask.call_count, 7)  # an approval does not carry over
+
+        def revoke(*_args, **_kwargs):
+            self.store.update(SID, {"structure": ("禁止", 0)})
+            return True
+
+        ask.side_effect = revoke
+        signed_in.reset_mock()
+        self.assertEqual(read.main(self.request), 1)
+        signed_in.assert_not_called()
+        self.assertIn("自分のGoogleログイン", self.store.history()[0][3])  # recorded although nothing was shared
+
+    def test_sign_in_dialog_approves_only_with_its_button(self):
+        tk_root().destroy()
+        for button, expected in (("execute", True), ("decline", False), (None, False)):
+            with self.subTest(button=button):
+
+                def drive(root, button=button):
+                    if button:
+                        find_named(root, button).invoke()
+                    else:
+                        root.event_generate("<Escape>")
+
+                approved = run_with_driver(
+                    drive, lambda: execution.approve_sign_in("demo", SID, kind="structure", reason=STRUCTURE_REASON)
+                )
+                self.assertIs(approved, expected)
+
     def test_detail_request_can_limit_full_auto_and_rechecks_revocation(self):
         self.store.update(SID, {"structure": ("許可", 0)}, auto_disclosure="full")
         request = self.request + ["--request-detail", "--reason", "比較条件の確認"]

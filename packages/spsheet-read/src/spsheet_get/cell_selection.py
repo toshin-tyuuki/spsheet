@@ -58,6 +58,11 @@ class CellRange:
         return f"{quote_sheet(self.sheet)}!{self.cells_a1}"
 
     @property
+    def sheet_key(self) -> str:
+        """The tab title, or a distinct stand-in while only the sheet_id is known."""
+        return self.sheet or f"sheet_id:{self.sheet_id}"
+
+    @property
     def cells_a1(self) -> str:
         return f"{cell(self.first_row, self.first_col)}:{cell(self.last_row, self.last_col)}"
 
@@ -80,7 +85,7 @@ def ranges_union_size(areas: Sequence[CellRange]) -> int:
     by_sheet: dict[str, list[CellRange]] = {}
     for area in areas:
         if area.first_row <= area.last_row and area.first_col <= area.last_col:
-            by_sheet.setdefault(area.sheet, []).append(area)
+            by_sheet.setdefault(area.sheet_key, []).append(area)
     total = 0
     for rects in by_sheet.values():
         rows = sorted({edge for area in rects for edge in (area.first_row, area.last_row + 1)})
@@ -98,7 +103,7 @@ def ranges_union_size(areas: Sequence[CellRange]) -> int:
 def proposal_keys(areas: tuple[CellRange, ...]) -> set[tuple[str, int, int]]:
     """Union of AI suggestions (at most 12 × 200 positions); not for human ranges."""
     return {
-        (area.sheet, row, col)
+        (area.sheet_key, row, col)
         for area in areas
         for row in range(area.first_row, area.last_row + 1)
         for col in range(area.first_col, area.last_col + 1)

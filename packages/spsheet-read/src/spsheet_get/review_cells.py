@@ -18,8 +18,8 @@ from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from spsheet_core import access, google, outcome, projects, require_person, task_shell
 from spsheet_core import column as column_label
-from spsheet_core import google, outcome, projects, require_person, task_shell
 from spsheet_core import review_style as ui
 from spsheet_core.review_style import ThreadWorker
 
@@ -2046,7 +2046,7 @@ class CellReview:
         self._sync_search_panel()
         run = self._search_runs.get(index)
         if run is not None and not self._screen_closing:
-            self.status.set(self._search_status_text(index))
+            self._idle(self._search_status_text(index))
 
     def cancel_search_suggestion(self, index: int | None = None) -> None:
         if index is None:
@@ -2081,6 +2081,23 @@ class CellReview:
         if not chosen:
             self.status.set("追加する一致行がありません．一覧で一致行を選んでください．")
             return
+        found = self._search_result_ranges(index, view, run, chosen)
+        if found is None:
+            return
+        areas, excluded = found
+
+        def after_loading():
+            # Reading the rows may bring values that no longer match, and the search may have been edited meanwhile.
+            if self._search_runs.get(index) is not run or self._edited_search_view(index) != view:
+                self.status.set("検索提案が変わったため，追加しませんでした．変更後の条件で検索してください．")
+                return None
+            again = self._search_result_ranges(index, view, run, {k: v for k, v in chosen.items() if k in run.matches})
+            return again and (again[0], excluded + again[1])
+
+        self._add_ranges(areas, search_excluded=excluded, after_loading=after_loading)
+
+    def _search_result_ranges(self, index, view, run, chosen):
+        """(ranges, rows left out) for the rows whose loaded values still match, or None when nothing is left."""
         kept, excluded = review_cells_logic.still_matching_search_keys(
             list(chosen), run.matches, run.query, run.mode, self.store
         )
@@ -2097,13 +2114,13 @@ class CellReview:
             self.status.set(
                 f"検索条件に合わなくなった {excluded} 件を除いたため，追加する行がありません．再検索してください．"
             )
-            return
+            return None
         chosen = {key: run.matches[key] for key in kept if key in run.matches}
         result_keys = view.result_keys(chosen)
         if not result_keys:
             self.status.set("追加する列が指定されていません．一致の表示だけを残します．")
-            return
-        self._add_ranges(result_ranges(result_keys), search_excluded=excluded)
+            return None
+        return result_ranges(result_keys), excluded
 
     def add_selected_search_result_columns(self, index: int | None = None) -> None:
         if index is None:
@@ -2164,8 +2181,14 @@ class CellReview:
             return
         self._add_ranges(valid, mask_proposal=self._active_mask_proposal())
 
-    def _add_ranges(self, areas, *, mask_proposal=None, search_excluded=0) -> None:
+    def _add_ranges(self, areas, *, mask_proposal=None, search_excluded=0, after_loading=None) -> None:
         def finish():
+            nonlocal areas, search_excluded
+            if after_loading is not None:
+                found = after_loading()
+                if found is None:
+                    return
+                areas, search_excluded = found
             overwrite_masks = True
             # Explicit proposal coordinates are fixed before chunking; value-type
             # eligibility is checked per chunk against the current loaded cells.
@@ -2675,8 +2698,10 @@ class CellReview:
         self.refresh_selection()
         self.status.set(f"シート「{sheet_title}」の {count} 件を除外しました．Ctrl+Z で戻せます．")
 
-    def _load_ranges_then(self, areas: list[CellRange], on_complete, *, label: str, action=None, parent=None) -> None:
-        """Ensure every block overlapping `areas` is loaded, then invoke `on_complete`."""
+    def _load_ranges_then(
+        self, areas: list[CellRange], on_complete, *, label: str, action=None, parent=None, on_abort=lambda: None
+    ) -> None:
+        """Ensure every block overlapping `areas` is loaded, then invoke `on_complete`; `on_abort` when it is not."""
         self.cancel_batch_load(quiet=True)
         token = self._batch_token
         spreadsheet_id = self.store.spreadsheet_id
@@ -2702,6 +2727,7 @@ class CellReview:
                 default="cancel",
             ):
                 self.status.set("読み込みを取り消しました．")
+                on_abort()
                 return
             if (
                 token != self._batch_token
@@ -2712,7 +2738,9 @@ class CellReview:
         self._batch_job = {
             "spreadsheet_id": spreadsheet_id,
             "areas": list(areas),
+            "position": 0,
             "on_complete": on_complete,
+            "on_abort": on_abort,
             "label": label,
             "done_blocks": 0,
         }
@@ -2754,9 +2782,11 @@ class CellReview:
             if not self._screen_closing and self.cancel_load_button is not None:
                 self.cancel_load_button.configure(text="読み込み中止")
             self._sync_search_panel()
-        self._batch_job = None
+        job, self._batch_job = self._batch_job, None
         self._batch_token += 1
         self._show_cancel_load(False)
+        if job is not None:
+            job.get("on_abort", lambda: None)()
         if had_job and not quiet:
             if not self._screen_closing:
                 self.refresh_selection()
@@ -2766,13 +2796,17 @@ class CellReview:
         job = self._batch_job
         if not job or job["spreadsheet_id"] != self.store.spreadsheet_id:
             return None
-        for area in job["areas"]:
-            sheet = self._sheet_by_title(area.sheet)
-            if sheet is None:
-                continue
-            box = self.store.plan(area, *self._sheet_extent(sheet))
-            if box is not None:
-                return box
+        areas = job["areas"]
+        # Continue after the ranges already read, and look at all of them once more at the end.
+        for start in dict.fromkeys((job.get("position", 0), 0)):
+            for position in range(start, len(areas)):
+                sheet = self._sheet_by_title(areas[position].sheet)
+                if sheet is None:
+                    continue
+                box = self.store.plan(areas[position], *self._sheet_extent(sheet))
+                if box is not None:
+                    job["position"] = position
+                    return box
         return None
 
     def _advance_batch_or_view(self) -> None:
@@ -3141,6 +3175,10 @@ class CellReview:
             search_sheet = origin.title if search_scope == "開始時のシート" else None
             result.configure(text="検索中…")
 
+            def aborted():
+                if generation == search_generation and dialog.winfo_exists():
+                    result.configure(text="読み込みを中止したため，検索していません．")
+
             def searched(found, exc):
                 nonlocal index, results_generation
                 if generation != search_generation or not dialog.winfo_exists():
@@ -3179,7 +3217,9 @@ class CellReview:
                     result.configure(text="検索を開始できませんでした．")
 
             if search_areas:
-                self._load_ranges_then(search_areas, submit, label=target, action="検索", parent=dialog)
+                self._load_ranges_then(
+                    search_areas, submit, label=target, action="検索", parent=dialog, on_abort=aborted
+                )
             elif search_areas is None:
                 submit()
             else:
@@ -3556,10 +3596,17 @@ class CellReview:
         if self.store.spreadsheet_id is None or not self.store.count:
             self.status.set(f"{self.target_label}にセルを追加してください．")
             return
-        pseudonyms = self.pseudonyms
-        if self.store.masked_count and pseudonyms is None and self.pseudonyms_factory:
-            pseudonyms = self.pseudonyms = self.pseudonyms_factory()
-        self.store.pseudonyms = pseudonyms
+        needs_names = self.store.masked_count or (self.share and (self.mask_sheet_names or self.sheet_name_choice))
+        if needs_names and self.pseudonyms is None and self.pseudonyms_factory is not None:
+            try:
+                self.pseudonyms = self.pseudonyms_factory()
+            except Exception as exc:
+                access.record_error(exc)
+                self.status.set(
+                    "仮名の設定を読み込めないため，共有も保存もしていません．案件の保存先を確認してください．"
+                )
+                return
+        self.store.pseudonyms = self.pseudonyms
         spreadsheet_id = self.store.spreadsheet_id
         selected_keys = self.store.selected_keys()
         tab_ids = dict(self.store._sheet_ids or {})  # as confirmed: the outcome report matches by these
@@ -3569,8 +3616,6 @@ class CellReview:
         mask_names = bool(self.mask_sheet_names)
         name_choice = bool(self.share and self.sheet_name_choice)
         if self.share and (mask_names or name_choice):
-            if self.pseudonyms is None and self.pseudonyms_factory is not None:
-                self.pseudonyms = self.pseudonyms_factory()
             if self.pseudonyms is None:
                 self.status.set("シート名や文字を伏せるために必要な仮名設定を読み込めないため，共有を中止しました．")
                 return
