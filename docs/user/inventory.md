@@ -105,6 +105,8 @@ uv run --locked --no-sync spsheet-auto inventory-share --project <案件名>
 
 共有した内容が不要になったら，`scan-<日時>` フォルダを削除する．AIを別のOSユーザーで動かしている場合は，[読み取り権限](separation.md#separation-mode)を付ける．分析にセルの値が要るときは[セルの選択と共有](cells.md)，GASの変更案を作るときは[GASの共有](gas.md)を改めて行う．
 
+共有したフォルダの `diagram.md` は，ファイルの関係を描いた相関図である．[共有せずに図だけを作る](inventory-advanced.md#相関図を作る)こともできる．
+
 ## うまくいかないとき
 
 | 症状 | 確認すること |

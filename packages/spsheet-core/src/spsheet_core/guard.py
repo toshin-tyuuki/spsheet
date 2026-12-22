@@ -1272,6 +1272,9 @@ CLI_ARGS = {
         "--trace": 1,
         ("--depth", "--trace-depth"): 1,
         "--ai-brief": 0,
+        "--diagram": 1,
+        "--mask-names": 0,
+        "--mask-ids": 0,
     },
 }
 CLI_APPEND = {

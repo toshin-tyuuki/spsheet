@@ -19,7 +19,7 @@ from tempfile import mkdtemp
 from spsheet_core import access, json_bytes, outcome, projects, require_person
 from spsheet_core.google import require_local
 
-from . import inventory, inventory_results
+from . import inventory, inventory_diagram, inventory_results
 
 INDEX_VERSION = 1
 GRANT_DAYS = 30
@@ -187,6 +187,7 @@ def build_bundle(data, omitted_books, omitted_scripts, pseudonyms):
         "folder": data["folder"],
         "items": items,
         "relations": relations,
+        "diagram": "diagram.md",
         "coverage": {
             "driveSearchIncomplete": bool(summary["incomplete_search"]),
             "unreadableDriveEntries": summary["skipped_drive_entries"],
@@ -202,7 +203,11 @@ def build_bundle(data, omitted_books, omitted_scripts, pseudonyms):
             "コンテナに紐付くGASは，人がscriptIdを渡したものだけを調べている．一覧にないことは，存在しないことを示さない．",
         ],
     }
-    files["index.json"] = json_bytes(clean(index), indent=1) + b"\n"
+    index = clean(index)
+    files["index.json"] = json_bytes(index, indent=1) + b"\n"
+    names = {item["id"]: (item["kind"], item["name"], item["path"]) for item in index["items"]}
+    diagram = inventory_diagram.markdown(names, index["relations"], scanned_at=index["scannedAt"])
+    files[index["diagram"]] = diagram.encode("utf-8")
     counts["secret"] = clean.counts["secret"]
     return files, counts, books, script_parents
 

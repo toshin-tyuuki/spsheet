@@ -9,12 +9,27 @@
 
 import json
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 
-from spsheet_core import require_person
+from spsheet_core import projects, require_person
 
-from . import inventory
+from . import inventory, inventory_diagram
+from .inventory_graph import (
+    KIND_LABELS,
+    RELATION_LABELS,
+    data_flow,
+    edge_nodes,
+    entries,
+    file_names,
+    find_targets,
+    has_list,
+    is_resolved,
+    relation_checks,
+    relations_of,
+    trace_result,
+)
 
 
 def result_candidates(folder=None):
@@ -66,11 +81,6 @@ def load_result(path):
     return _printable(data)
 
 
-def _entries(data, key):
-    value = data.get(key) if isinstance(data, dict) else None
-    return [entry for entry in value if isinstance(entry, dict)] if isinstance(value, list) else []
-
-
 def _failure_text(project):
     parts = []
     error = project.get("error") if isinstance(project.get("error"), dict) else None
@@ -85,21 +95,6 @@ def _failure_text(project):
     return "，".join(parts)
 
 
-# 関係（relations）の種別は script／form／spreadsheet を基本とし，複数形も受ける．
-# 辺の方向は参照・結び付きの方向であり，実際のデータの流れとは限らない．
-# boundTo は結び付き，responsesTo は回答の書き込み先，IMPORTRANGE は参照の方向
-# （データは参照先から参照元へ流れる）として扱い，入出力として確定扱いしない．
-# readCandidate は実行されれば対象→GAS，writeCandidate はその逆向きの候補であり，
-# 実績や転送は確定しない．
-_KIND_LABELS = {"spreadsheet": "スプレッドシート", "form": "フォーム", "script": "スクリプト", "unknown": "不明"}
-_KIND_ALIASES = {"spreadsheets": "spreadsheet", "forms": "form", "scripts": "script", "gas": "script"}
-_RELATION_LABELS = {
-    "boundTo": "結び付き",
-    "responsesTo": "回答先",
-    "IMPORTRANGE": "参照",
-    "readCandidate": "読み込み候補",
-    "writeCandidate": "書き込み候補",
-}
 # AI引き渡し用ブリーフで出せる関係はこの許可リストに限る．それ以外は "other" に落とす．
 # 許可リストは生産側が固定で出す関係名だけを写し，任意文字列は受け付けない．
 _BRIEF_RELATIONS = {
@@ -125,43 +120,13 @@ _BRIEF_RELATIONS = {
     "reference": "reference",
     "named-range": "named-range",
     "pivot": "pivot",
+    "chart": "chart",
     "dynamic": "dynamic",
     "unresolved": "unresolved",
 }
 # GASの静的参照など，入出力として確定扱いしない関係（候補辺は _flow_note で先に扱う）．
 _STATIC_RELATIONS = frozenset(_BRIEF_RELATIONS.values()) - {"boundTo", "responsesTo", "IMPORTRANGE"}
 _BRIEF_KINDS = {"script", "form", "spreadsheet"}
-
-
-def _has_list(data, key):
-    return isinstance(data, dict) and isinstance(data.get(key), list)
-
-
-def _kind(value):
-    if not isinstance(value, str) or not value.strip():
-        return None
-    folded = value.strip().casefold()
-    return _KIND_ALIASES.get(folded, folded)
-
-
-def _node(kind, ident):
-    return (_kind(kind), ident if isinstance(ident, str) and ident else None)
-
-
-def _names(data):
-    """IDからファイル名やGASのタイトルを引く表．"""
-    names = {}
-    for key, id_key, name_key in (
-        ("spreadsheets", "id", "name"),
-        ("forms", "id", "name"),
-        ("scriptProjects", "scriptId", "title"),
-        ("scriptFiles", "id", "name"),
-    ):
-        for entry in _entries(data, key):
-            ident, name = entry.get(id_key), entry.get(name_key)
-            if isinstance(ident, str) and isinstance(name, str) and name:
-                names.setdefault(ident, name)
-    return names
 
 
 def _counted(lines):
@@ -171,69 +136,22 @@ def _counted(lines):
 
 def _node_text(node, names):
     kind, ident = node
-    label = _KIND_LABELS.get(kind, kind or "不明")
+    label = KIND_LABELS.get(kind, kind or "不明")
     if ident in names:
         label += f"「{names[ident]}」"
     return f"{label} {ident}" if ident else f"{label} （未確定）"
 
 
-def _relations(data):
-    return _entries(data, "relations")
-
-
-def _edge_nodes(entry):
-    return (_node(entry.get("fromKind"), entry.get("fromId")), _node(entry.get("toKind"), entry.get("toId")))
-
-
-def _is_resolved(entry):
-    return entry.get("resolved") is True and bool(entry.get("toId"))
-
-
-def _is_same_book_tab_reference(entry):
-    """同一ブック内の別タブへの参照か．ブック単位では自己参照に見えるだけである．
-
-    位置でタブが特定できない参照は，生成側が同じブック内の参照として
-    出すものだけなので別タブ参照として扱う．両タブが同一と分かる場合だけ除く．
-    """
-    if entry.get("relation") != "reference":
-        return False
-    source, dest = _edge_nodes(entry)
-    if source != dest or source[0] != "spreadsheet" or not source[1]:
-        return False
-    location = entry.get("location") if isinstance(entry.get("location"), dict) else {}
-    sheet_id, target_sheet_id = location.get("sheetId"), location.get("targetSheetId")
-    if type(sheet_id) is int and type(target_sheet_id) is int and sheet_id == target_sheet_id:
-        return False
-    return True
-
-
 def _relation_text(entry, names):
-    source, target = _edge_nodes(entry)
+    source, target = edge_nodes(entry)
     relation = entry.get("relation") if isinstance(entry.get("relation"), str) else ""
-    label = _RELATION_LABELS.get(relation, relation or "関係不明")
+    label = RELATION_LABELS.get(relation, relation or "関係不明")
     text = f"{_node_text(source, names)} --{label}({relation or '?'})--> {_node_text(target, names)}"
-    return text if _is_resolved(entry) else f"{text}（未解決）"
+    return text if is_resolved(entry) else f"{text}（未解決）"
 
 
 def _unresolved_relations(data):
-    return [entry for entry in _relations(data) if not _is_resolved(entry)]
-
-
-def _relation_checks(data):
-    """確認記録を {kind, id, status} に正規化する．未知の形式は落とさず保持する．"""
-    checks = []
-    for entry in _entries(data, "relationChecks"):
-        kind = entry.get("kind") or entry.get("toKind") or entry.get("targetKind")
-        ident = entry.get("id") or entry.get("toId") or entry.get("targetId")
-        status = entry.get("status")
-        checks.append(
-            {
-                "kind": _kind(kind),
-                "id": ident if isinstance(ident, str) and ident else None,
-                "status": status if isinstance(status, str) and status else None,
-            }
-        )
-    return checks
+    return [entry for entry in relations_of(data) if not is_resolved(entry)]
 
 
 def _check_is_ok(check):
@@ -305,21 +223,21 @@ def _flow_note(relation, direction):
 
 def _relation_summary_lines(data):
     """フォーム・関係・確認記録の件数と未解決・未処理を要約行にする．旧形式では未収録と明示する．"""
-    if not (_has_list(data, "forms") or _has_list(data, "relations") or _has_list(data, "relationChecks")):
+    if not (has_list(data, "forms") or has_list(data, "relations") or has_list(data, "relationChecks")):
         return ["フォーム・関係（未収録）　旧形式の結果には含まれません．"]
     lines = []
-    names = _names(data)
-    relations = _relations(data)
+    names = file_names(data)
+    relations = relations_of(data)
     unresolved = _unresolved_relations(data)
-    if _has_list(data, "relations"):
+    if has_list(data, "relations"):
         lines.append(
             f"関係　{len(relations)}件（解決済み {len(relations) - len(unresolved)}件，未解決 {len(unresolved)}件）"
         )
     if unresolved:
         lines.append("未解決の関係:")
         lines.extend(_counted(f"- {_relation_text(entry, names)}" for entry in unresolved))
-    if _has_list(data, "relationChecks"):
-        checks = _relation_checks(data)
+    if has_list(data, "relationChecks"):
+        checks = relation_checks(data)
         not_ok = [check for check in checks if not _check_is_ok(check)]
         lines.append(f"関係の確認　{len(checks)}件（ok {len(checks) - len(not_ok)}件，okでない {len(not_ok)}件）")
         if not_ok:
@@ -329,25 +247,25 @@ def _relation_summary_lines(data):
         checked = {(check["kind"], check["id"]) for check in checks if check["id"]}
         missing = sorted(
             {
-                _edge_nodes(entry)[1]
+                edge_nodes(entry)[1]
                 for entry in relations
-                if _edge_nodes(entry)[1][1] and _edge_nodes(entry)[1] not in checked
+                if edge_nodes(entry)[1][1] and edge_nodes(entry)[1] not in checked
             },
             key=lambda node: (node[0] or "", node[1]),
         )
         if missing:
             lines.append("確認記録のない関係先:")
             lines.extend(f"- {_node_text(node, names)}（確認記録なし）" for node in missing)
-    elif _has_list(data, "relations"):
+    elif has_list(data, "relations"):
         lines.append("関係の確認（未収録）　確認記録は含まれません．")
     return lines
 
 
 def summarize_result(data, *, path=None):
     """結果の件数・内訳を端末表示用の文字列にまとめる．"""
-    spreadsheets = _entries(data, "spreadsheets")
-    script_files = _entries(data, "scriptFiles")
-    projects = _entries(data, "scriptProjects")
+    spreadsheets = entries(data, "spreadsheets")
+    script_files = entries(data, "scriptFiles")
+    projects = entries(data, "scriptProjects")
     lines = []
     if path is not None:
         lines.append(f"ファイル　{Path(path).name}")
@@ -361,8 +279,8 @@ def summarize_result(data, *, path=None):
     )
     lines.append(f"スプレッドシート　{len(spreadsheets)}件（{drive_text or 'なし'}）")
     lines.append(f"スクリプトファイル　{len(script_files)}件")
-    forms = _entries(data, "forms")
-    if _has_list(data, "forms"):
+    forms = entries(data, "forms")
+    if has_list(data, "forms"):
         lines.append(f"フォーム　{len(forms)}件")
     fetched = [project for project in projects if project.get("status") == "ok"]
     kinds = Counter(project.get("parentKind") or "unknown" for project in fetched)
@@ -402,19 +320,19 @@ def search_result(data, query):
         return any(folded in str(value).casefold() for value in values if isinstance(value, str) and value)
 
     def relation_hit(entry):
-        source, target = _edge_nodes(entry)
+        source, target = edge_nodes(entry)
         return hit(source[1], target[1], source[0], target[0], entry.get("relation"))
 
     return {
-        "spreadsheets": [entry for entry in _entries(data, "spreadsheets") if hit(entry.get("name"), entry.get("id"))],
-        "scriptFiles": [entry for entry in _entries(data, "scriptFiles") if hit(entry.get("name"), entry.get("id"))],
+        "spreadsheets": [entry for entry in entries(data, "spreadsheets") if hit(entry.get("name"), entry.get("id"))],
+        "scriptFiles": [entry for entry in entries(data, "scriptFiles") if hit(entry.get("name"), entry.get("id"))],
         "scriptProjects": [
             entry
-            for entry in _entries(data, "scriptProjects")
+            for entry in entries(data, "scriptProjects")
             if hit(entry.get("title"), entry.get("scriptId"), entry.get("parentId"))
         ],
-        "forms": [entry for entry in _entries(data, "forms") if hit(entry.get("name"), entry.get("id"))],
-        "relations": [entry for entry in _relations(data) if relation_hit(entry)],
+        "forms": [entry for entry in entries(data, "forms") if hit(entry.get("name"), entry.get("id"))],
+        "relations": [entry for entry in relations_of(data) if relation_hit(entry)],
         "scriptCandidates": [
             candidate for candidate in (_script_candidates(data) or {}).get("candidates", []) if hit(candidate["name"])
         ],
@@ -451,7 +369,7 @@ def format_search(data, query):
             f"- フォーム {entry.get('name') or '（名前なし）'}"
             f"（ID {entry.get('id')}，更新 {entry.get('modifiedTime') or '不明'}）"
         )
-    names = _names(data)
+    names = file_names(data)
     lines.extend(_counted(f"- 関係 {_relation_text(entry, names)}" for entry in found["relations"]))
     for candidate in found["scriptCandidates"]:
         count = f"{candidate['count']}件" if candidate["count"] is not None else "件数不明"
@@ -459,222 +377,10 @@ def format_search(data, query):
     return "\n".join(lines)
 
 
-def _known_nodes(data):
-    """IDから種別を引くための既知ノード一覧（追跡対象が関係外でも見つけるため）．"""
-    known = {}
-    for key, kind in (("spreadsheets", "spreadsheet"), ("scriptFiles", "script"), ("forms", "form")):
-        for entry in _entries(data, key):
-            if isinstance(entry.get("id"), str) and entry["id"]:
-                known.setdefault(entry["id"], (kind, entry["id"]))
-    for entry in _entries(data, "scriptProjects"):
-        for field in ("scriptId", "parentId"):
-            if isinstance(entry.get(field), str) and entry[field]:
-                known.setdefault(entry[field], ("script" if field == "scriptId" else None, entry[field]))
-    for entry in _relations(data):
-        for node in _edge_nodes(entry):
-            if node[1]:
-                known.setdefault(node[1], node)
-    for check in _relation_checks(data):
-        if check["id"]:
-            known.setdefault(check["id"], (check["kind"], check["id"]))
-    return known
-
-
-def _cycle_groups(directed):
-    """各ノードに，辺の向きに沿って互いに行き来できる集まりの番号を付ける（Kosaraju法）．"""
-    order, seen = [], set()
-    for start in directed:
-        if start in seen:
-            continue
-        seen.add(start)
-        stack = [(start, iter(directed[start]))]
-        while stack:
-            node, following = stack[-1]
-            for nxt in following:
-                if nxt not in seen:
-                    seen.add(nxt)
-                    stack.append((nxt, iter(directed.get(nxt, ()))))
-                    break
-            else:
-                order.append(node)
-                stack.pop()
-    reverse = {}
-    for source, dests in directed.items():
-        for dest in dests:
-            reverse.setdefault(dest, []).append(source)
-    group = {}
-    for number, start in enumerate(reversed(order)):
-        pending = [start]
-        while pending:
-            node = pending.pop()
-            if node not in group:
-                group[node] = number
-                pending += reverse.get(node, ())
-    return group
-
-
-def trace_result(data, target_id, *, max_depth=None):
-    """IDを起点に，辺の方向を保持したまま両方向へ幅優先で追跡する．
-
-    下流だけ・上流だけを別に歩かず，1つの幅優先走査で両方向の隣接辺を
-    辿るため，途中で向きが切り替わる経路も追える．表示用 hops と匿名
-    ブリーフは同じ走査結果を使う．各関係は1回だけ記録する．確定した
-    辺が無くても，未解決の関係の起点，一覧にだけある孤立ノード，関係の
-    確認記録にだけあるIDを roots と visited に残すため，段数0でも起点
-    は消えない．参照元が確定しない（fromId が None の）未解決の辺は，
-    隣接辺には入れず，参照先が追跡範囲に入ったものだけを「参照元不明・
-    未解決」として unresolved に残すため，循環判定や向きには影響しない．
-    木を辿った先から戻る逆辺は記録済みとして跳ばす．到達
-    済みノードへ向かう未記録の辺を ``repeated`` とする．そのうち辺の
-    向きに沿って戻れる場合だけ ``cycle`` とし，同一方向の並行辺や合流，
-    同一ブック内の別タブへの参照は循環ではなく到達済みとして扱う．
-    辺は参照・結び付きの方向であり，
-    データ流とは限らない．max_depth は辺の段数で，None は到達できる
-    限り（循環で止まるまで）辿る．上限に達しても実際に未探索の辺が
-    無い限り truncated は False とし，上限の外にある未解決の関係は
-    unresolved へ入れない．結果は {found, roots, hops, unresolved,
-    truncated, depth_of} を返す．
-    """
-    if max_depth is not None and max_depth < 0:
-        raise ValueError("段数は0以上で指定してください．")
-    target = str(target_id)
-    relations = _relations(data)
-    adjacency = {}
-    directed = {}
-    unresolved_sources = set()
-    unknown_from = []
-    for index, entry in enumerate(relations):
-        source, dest = _edge_nodes(entry)
-        if source[1] is None:
-            # 参照元不明の未解決辺は隣接辺・循環判定に入れない．参照先が
-            # 追跡範囲に入った場合だけ unresolved として後で残す．
-            if dest[1] is not None and not _is_resolved(entry):
-                unknown_from.append((entry, dest))
-            continue
-        if dest[1] is None:
-            unresolved_sources.add(source)
-            continue
-        adjacency.setdefault(source, []).append((index, entry, dest, "downstream"))
-        adjacency.setdefault(dest, []).append((index, entry, source, "upstream"))
-        if _is_resolved(entry):
-            directed.setdefault(source, []).append(dest)
-
-    def edge_key(item):
-        index, entry, other, direction = item
-        relation = entry.get("relation") if isinstance(entry.get("relation"), str) else ""
-        return (relation, other[0] or "", other[1] or "", direction, index)
-
-    for edges in adjacency.values():
-        edges.sort(key=edge_key)
-    known = _known_nodes(data)
-    root_nodes = {node for node in adjacency if node[1] == target}
-    root_nodes.update(node for node in unresolved_sources if node[1] == target)
-    if not root_nodes and target in known:
-        root_nodes.add(known[target])
-    roots = sorted(root_nodes, key=lambda node: (node[0] or "", node[1]))
-
-    groups = _cycle_groups(directed)
-
-    def has_directed_return(entry):
-        """辺の向きに沿って先から元へ戻れる場合だけ，真の循環とする．"""
-        if not _is_resolved(entry):
-            return False
-        source, dest = _edge_nodes(entry)
-        if source == dest:
-            # 同一ブック内の別タブへの参照は，ブック単位の循環ではない．
-            return not _is_same_book_tab_reference(entry)
-        return groups[source] == groups[dest]
-
-    hops = []
-    visited = set(roots)
-    depth_of = {node: 0 for node in roots}
-    frontier = list(roots)
-    recorded = set()
-    truncated = False
-    depth = 0
-    while frontier:
-        if max_depth is not None and depth >= max_depth:
-            truncated = any(
-                node in unresolved_sources or any(index not in recorded for index, *_ in adjacency.get(node, []))
-                for node in frontier
-            )
-            break
-        depth += 1
-        following = []
-        for node in sorted(frontier, key=lambda item: (item[0] or "", item[1])):
-            for index, entry, other, direction in adjacency.get(node, []):
-                if index in recorded:
-                    continue
-                recorded.add(index)
-                repeated = other in visited
-                hops.append(
-                    {
-                        "direction": direction,
-                        "depth": depth,
-                        "edge": entry,
-                        "fromNode": _edge_nodes(entry)[0],
-                        "toNode": _edge_nodes(entry)[1],
-                        "node": other,
-                        "repeated": repeated,
-                        "cycle": repeated and has_directed_return(entry),
-                    }
-                )
-                if other not in visited:
-                    visited.add(other)
-                    depth_of[other] = depth
-                    following.append(other)
-        frontier = following
-
-    if max_depth is not None and any(
-        dest in visited and depth_of.get(dest, 0) + 1 > max_depth for _entry, dest in unknown_from
-    ):
-        truncated = True
-    unresolved = []
-    for entry in relations:
-        source, dest = _edge_nodes(entry)
-        if source[1] is None:
-            if (
-                dest[1] is not None
-                and not _is_resolved(entry)
-                and dest in visited
-                and (max_depth is None or depth_of.get(dest, 0) + 1 <= max_depth)
-            ):
-                unresolved.append(entry)
-            continue
-        if dest[1] is not None or source not in visited:
-            continue
-        if max_depth is not None and depth_of.get(source, 0) + 1 > max_depth:
-            continue
-        unresolved.append(entry)
-    return {
-        "target": target,
-        "found": bool(roots) or target in known,
-        "known": known,
-        "roots": roots,
-        "hops": hops,
-        "unresolved": unresolved,
-        "truncated": truncated,
-        "visited": visited,
-        "depth_of": depth_of,
-        "max_depth": max_depth,
-    }
-
-
-def find_targets(data, text):
-    """IDまたは名前から追跡の起点を探し，候補のIDを返す．ID，名前の完全一致，部分一致の順に優先する．"""
-    text = str(text).strip()
-    if text in _known_nodes(data):
-        return [text]
-    folded = text.casefold()
-    names = {ident: name.casefold() for ident, name in _names(data).items()}
-    exact = [ident for ident, name in names.items() if name == folded]
-    return exact or [ident for ident, name in names.items() if folded in name] or [text]
-
-
 def format_trace(data, target_id, *, max_depth=None):
     """追跡結果を端末表示用にまとめる．辺の方向とデータ流を混同しない注記を付ける．"""
     result = trace_result(data, target_id, max_depth=max_depth)
-    names = _names(data)
+    names = file_names(data)
     if not result["found"]:
         return f"追跡「{target_id}」: 結果の中に見つかりませんでした．IDまたは名前を確認してください．"
     if result["roots"]:
@@ -688,7 +394,7 @@ def format_trace(data, target_id, *, max_depth=None):
     ]
     root_set = set(result["roots"])
     root_checks, seen_checks = [], set()
-    for check in _relation_checks(data):
+    for check in relation_checks(data):
         key = (check["kind"], check["id"], check["status"])
         if (check["kind"], check["id"]) in root_set and key not in seen_checks:
             seen_checks.add(key)
@@ -732,10 +438,10 @@ def format_trace(data, target_id, *, max_depth=None):
         lines.append("未確定の関係（辿れません）:")
 
         def unresolved_text(entry):
-            source, dest = _edge_nodes(entry)
+            source, dest = edge_nodes(entry)
             if source[1] is None and dest[1] is not None:
                 relation = entry.get("relation") if isinstance(entry.get("relation"), str) else ""
-                label = _RELATION_LABELS.get(relation, relation or "関係不明")
+                label = RELATION_LABELS.get(relation, relation or "関係不明")
                 return f"参照元不明・未解決 --{label}({relation or '?'})--> {_node_text(dest, names)}（未解決）"
             return _relation_text(entry, names)
 
@@ -753,17 +459,6 @@ def _brief_relation(value):
     if isinstance(value, str):
         return _BRIEF_RELATIONS.get(value.strip().casefold(), "other")
     return "other"
-
-
-def _brief_data_flow(relation):
-    # readCandidate は辺（GAS→対象）と逆向きに，writeCandidate は同じ向きに流れる候補．
-    return {
-        "IMPORTRANGE": "reverse",
-        "responsesTo": "forward",
-        "boundTo": "none",
-        "readCandidate": "reverse",
-        "writeCandidate": "forward",
-    }.get(relation, "unknown")
 
 
 def build_ai_brief(data, target_id, *, max_depth=None):
@@ -790,9 +485,9 @@ def build_ai_brief(data, target_id, *, max_depth=None):
     edges, seen = [], set()
 
     def add_edge(entry, depth, traversal):
-        source, dest = _edge_nodes(entry)
+        source, dest = edge_nodes(entry)
         relation = _brief_relation(entry.get("relation"))
-        key = (source, dest, relation, _is_resolved(entry))
+        key = (source, dest, relation, is_resolved(entry))
         if key in seen:
             return
         seen.add(key)
@@ -803,15 +498,15 @@ def build_ai_brief(data, target_id, *, max_depth=None):
                 "relation": relation,
                 "traversal": traversal,
                 "depth": depth,
-                "resolved": _is_resolved(entry),
-                "dataFlow": _brief_data_flow(relation),
+                "resolved": is_resolved(entry),
+                "dataFlow": data_flow(relation),
             }
         )
 
     for hop in result["hops"]:
         add_edge(hop["edge"], hop["depth"], hop["direction"])
     for entry in result["unresolved"]:
-        source, dest = _edge_nodes(entry)
+        source, dest = edge_nodes(entry)
         # 参照元不明の辺は参照先の段数から数える．from は None のまま残し，
         # 架空のノードは作らない（ref_for はIDが無いノードへ仮名を割り当てない）．
         base = dest if source[1] is None and dest[1] is not None else source
@@ -821,9 +516,9 @@ def build_ai_brief(data, target_id, *, max_depth=None):
         "edges": len(edges),
         "unresolvedEdges": sum(1 for edge in edges if not edge["resolved"]),
     }
-    if _has_list(data, "relationChecks"):
+    if has_list(data, "relationChecks"):
         visited = result["visited"]
-        scoped = [check for check in _relation_checks(data) if (check["kind"], check["id"]) in visited]
+        scoped = [check for check in relation_checks(data) if (check["kind"], check["id"]) in visited]
         checked = {(check["kind"], check["id"]) for check in scoped}
         counts["checks"] = len(scoped)
         counts["checksOk"] = sum(1 for check in scoped if _check_is_ok(check))
@@ -866,6 +561,35 @@ def _latest_result():
     return candidates[0], load_result(candidates[0])
 
 
+def _write_diagram(data, target_id, depth, path, *, mask_names=False, mask_ids=False):
+    """図を新しいファイルに保存する．起点を指定した場合は，追跡した範囲だけを描く．"""
+    files, relations = inventory_diagram.files_of(data), relations_of(data)
+    if target_id is not None:
+        result = trace_result(data, target_id, max_depth=depth)
+        if not result["found"]:
+            print("起点が結果の中に見つかりません．IDまたは名前を確認してください．", file=sys.stderr)
+            return 1
+        relations = [hop["edge"] for hop in result["hops"]] + result["unresolved"]
+        files = {ident: files[ident] for _, ident in result["visited"] if ident in files}
+    text = inventory_diagram.markdown(
+        files, relations, scanned_at=data.get("generated_at"), mask_names=mask_names, mask_ids=mask_ids
+    )
+    try:
+        projects.write_new(path, text.encode("utf-8"), mode=0o600)
+    except FileExistsError:
+        print(f"同名のファイルがあります．別の名前を指定してください: {path}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(
+            f"保存できませんでした（{type(exc).__name__}）．フォルダと権限を確認してください: {path}", file=sys.stderr
+        )
+        return 1
+    print(f"相関図を保存しました　{path}")
+    if kept := "と".join(["ファイル名"] * (not mask_names) + ["ID"] * (not mask_ids)):
+        print(f"{kept}を含みます．")
+    return 0
+
+
 def add_arguments(parser):
     """結果閲覧のオプションをparserへ加える．"""
     parser.add_argument(
@@ -896,6 +620,19 @@ def add_arguments(parser):
         action="store_true",
         help="追跡結果だけを匿名の構造化JSONで表示します（--traceと併用）．人が確認し，必要な部分だけをAIへ渡せます．",
     )
+    parser.add_argument(
+        "--diagram",
+        type=Path,
+        default=None,
+        metavar="保存先",
+        help="関係の図をMarkdown（Mermaid）で新しいファイルに保存します．--traceと併用すると，追跡した範囲だけを描きます．",
+    )
+    parser.add_argument(
+        "--mask-names",
+        action="store_true",
+        help="--diagramの図で，ファイル名とフォルダ名を伏せます．元には戻せません．",
+    )
+    parser.add_argument("--mask-ids", action="store_true", help="--diagramの図で，IDを伏せます．元には戻せません．")
     return parser
 
 
@@ -909,8 +646,6 @@ def build_parser(prog=None):
 
 
 def run(args):
-    import sys
-
     require_person()
     if args.search is not None and not args.search.strip():
         print("検索する文字列を入力してください．", file=sys.stderr)
@@ -933,10 +668,18 @@ def run(args):
     if trace_id is not None and args.search is not None:
         print("--traceと--searchは同時に指定できません．", file=sys.stderr)
         return 1
+    diagram = getattr(args, "diagram", None)
+    if diagram is not None and (args.search is not None or ai_brief):
+        print("--diagramは--searchや--ai-briefと同時に指定できません．", file=sys.stderr)
+        return 1
+    masks = {name: getattr(args, name, False) for name in ("mask_names", "mask_ids")}
+    if any(masks.values()) and diagram is None:
+        print("--mask-namesと--mask-idsは--diagramと一緒に指定してください．", file=sys.stderr)
+        return 1
     try:
         if args.file:
             path, data = Path(args.file), load_result(Path(args.file))
-        elif args.latest or args.search is not None or trace_id is not None:
+        elif args.latest or args.search is not None or trace_id is not None or diagram is not None:
             path, data = _latest_result()
             if data is None:
                 print("結果はまだありません．先に spsheet-auto inventory で棚卸しを実行してください．", file=sys.stderr)
@@ -953,15 +696,15 @@ def run(args):
                     print(f"{candidate.name}　（読み取れません: {exc}）")
                     continue
                 extra = ""
-                if _has_list(data, "forms"):
-                    extra += f"，フォーム {len(_entries(data, 'forms'))}件"
-                if _has_list(data, "relations"):
-                    extra += f"，関係 {len(_relations(data))}件（未解決 {len(_unresolved_relations(data))}件）"
+                if has_list(data, "forms"):
+                    extra += f"，フォーム {len(entries(data, 'forms'))}件"
+                if has_list(data, "relations"):
+                    extra += f"，関係 {len(relations_of(data))}件（未解決 {len(_unresolved_relations(data))}件）"
                 print(
                     f"{candidate.name}　{data.get('generated_at') or '不明'}　"
-                    f"スプレッドシート {len(_entries(data, 'spreadsheets'))}件，"
-                    f"スクリプトファイル {len(_entries(data, 'scriptFiles'))}件，"
-                    f"照合 {len(_entries(data, 'scriptProjects'))}件{extra}"
+                    f"スプレッドシート {len(entries(data, 'spreadsheets'))}件，"
+                    f"スクリプトファイル {len(entries(data, 'scriptFiles'))}件，"
+                    f"照合 {len(entries(data, 'scriptProjects'))}件{extra}"
                 )
             return 0
     except inventory.InventoryError as exc:
@@ -976,11 +719,13 @@ def run(args):
         if len(targets) > 1:
             print("名前に一致する対象が複数あります．IDを指定してください．", file=sys.stderr)
             if not ai_brief:
-                names = _names(data)
+                names = file_names(data)
                 for ident in targets:
                     print(f"- {names[ident]}（ID {ident}）", file=sys.stderr)
             return 1
         trace_id = targets[0]
+    if diagram is not None:
+        return _write_diagram(data, trace_id, depth, diagram, **masks)
     if ai_brief:
         brief = build_ai_brief(data, trace_id, max_depth=depth)
         print(json.dumps(brief, ensure_ascii=True, indent=2))

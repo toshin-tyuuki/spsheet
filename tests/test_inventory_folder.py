@@ -214,6 +214,7 @@ class FolderTest(OfflineProject):
             self.assertNotIn(hidden, text)
         for kept in (EXTERNAL, "売上台帳", "担当者", "氏名", "担当メモ", "〈秘密〉"):
             self.assertIn(kept, text)
+        self.assertIn("```mermaid", (folder / index["diagram"]).read_text(encoding="utf-8"))
         for item in index["items"]:
             for name in [item["file"]] if "file" in item else [entry["file"] for entry in item["files"]]:
                 self.assertTrue((folder / name).is_file())
