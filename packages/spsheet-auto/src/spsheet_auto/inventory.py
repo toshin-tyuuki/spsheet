@@ -971,9 +971,9 @@ def collect_inventory(
     remaining = [target for target in targets if (target["kind"], target["id"]) not in reusable]
     to_fetch = remaining if max_targets is None else remaining[:max_targets]
 
-    def not_processed(target, reason):
+    def not_processed(target, reason, *, received=False):
         relation_checks.append(
-            {**target, "status": "not_processed", "reason": reason, "received": False, "parsed": False}
+            {**target, "status": "not_processed", "reason": reason, "received": received, "parsed": False}
         )
 
     def fetch_target(target):
@@ -990,12 +990,13 @@ def collect_inventory(
                     parent_kind = "spreadsheet"
                 elif parent_id:
                     parent_kind = "unknown"
-        started.add((kind, ident))
         recording = _RecordingTransport(transport)
+        recording_by_target[kind, ident] = recording
         fetch_returned = False
         saved = []
 
         def save(text):
+            recording.received = True
             path = save_content(text)
             saved.append(path.name)
             return path
@@ -1031,7 +1032,7 @@ def collect_inventory(
                 check["content"] = content
         relation_checks.append({**target, **check})
 
-    started, finished = set(), {}
+    finished, recording_by_target = {}, {}
     interrupted = False
     if any(target["kind"] == "script" for target in to_fetch) and not source_allowed:
         raise AssertionError("GASのソースは明示した対象だけを取得する．")  # 対象の組み立てと二重に守る．
@@ -1053,7 +1054,14 @@ def collect_inventory(
             record(target, finished[key])
         else:
             unprocessed += 1
-            not_processed(target, "interrupted_in_flight" if key in started else "interrupted")
+            recording = recording_by_target.get(key)
+            received = bool(recording and recording.received)
+            relation_received += received
+            not_processed(
+                target,
+                "interrupted_in_flight" if recording else "interrupted",
+                received=received,
+            )
     for target in remaining[len(to_fetch) :]:
         not_processed(target, "max_targets")
     relation_not_processed = unprocessed + len(remaining) - len(to_fetch)

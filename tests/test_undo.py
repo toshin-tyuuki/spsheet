@@ -12,8 +12,6 @@ from spsheet_write.changes import (
     ReviewError,
     _kept_cell,
     approval_groups,
-    compile_changes,
-    review_rows,
     selected_plan,
 )
 
@@ -91,11 +89,6 @@ class BuildUndoPayloadTest(unittest.TestCase):
                     undo.build_undo_plan(result.payload, spreadsheet_id=SID, tabs=TABS)
                 else:
                     self.assertIsNone(result.payload)
-                plan = make_plan([change])
-                batch = compile_changes(plan)
-                batch.names[0] = "明細"
-                rows = review_rows(plan, batch, previous.previous)
-                self.assertEqual(any("変更を取り消す" in row.text for row in rows), not restorable)
 
     def test_number_digest_treats_int_and_float_alike(self):
         plan = make_plan([write("明細", "A1", [[3]])])

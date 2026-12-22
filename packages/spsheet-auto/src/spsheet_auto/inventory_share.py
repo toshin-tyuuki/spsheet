@@ -6,14 +6,15 @@
 """
 
 import json
+import os
 import re
-import secrets
 import shutil
 import sqlite3
 import sys
 import time
 from collections import Counter
-from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from spsheet_core import access, json_bytes, outcome, projects, require_person
 from spsheet_core.google import require_local
@@ -94,13 +95,27 @@ class _Cleaner:
         return value
 
 
-def _load_content(name):
+def _load_content(name, kind, ident):
     """保存した本文を返す．名前のハッシュと一致しなければNoneを返す．"""
     raw = inventory.read_content(name)
     try:
-        return json.loads(raw) if raw is not None else None
+        data = json.loads(raw) if raw is not None else None
     except ValueError:
         return None
+    if data is None:
+        return None
+    if kind == "spreadsheet":
+        books = data.get("spreadsheets") if isinstance(data, dict) else None
+        source = books[0] if isinstance(books, list) and len(books) == 1 else None
+        key = "spreadsheet_id"
+    else:
+        source = data
+        key = "formId" if kind == "form" else "scriptId"
+    if not isinstance(ident, str) or not ident or not isinstance(source, dict) or source.get(key) != ident:
+        raise inventory.InventoryError(
+            "走査結果と本文の対象が一致しません．共有せずに終了します．棚卸しをやり直してください．"
+        )
+    return data
 
 
 def build_bundle(data, omitted_books, omitted_scripts, pseudonyms):
@@ -125,7 +140,7 @@ def build_bundle(data, omitted_books, omitted_scripts, pseudonyms):
         """本文以外の説明と，保存した本文（なければNone）を返す．"""
         check = checks.get((kind, entry["id"]), {})
         item = {"kind": kind, **{key: entry.get(key) for key in ("id", "name", "path", "createdTime", "modifiedTime")}}
-        content = _load_content(check.get("content")) if check.get("status") == "ok" else None
+        content = _load_content(check.get("content"), kind, entry["id"]) if check.get("status") == "ok" else None
         if content is not None:
             item["status"] = "ok"
         elif check.get("status") == "ok":
@@ -245,39 +260,16 @@ def _write_files(folder, files):
         projects.write_new(path, content, mode=0o600)
 
 
-def _publish(project, files, unchanged):
-    """すべて書き終えてから名前を変え，途中のフォルダをAIに見せない．
-
-    unchangedは，許可設定の変更を止めたまま照合と名前の変更を続けて行うためのコンテキスト．
-    """
-    parent = projects.direct(projects.project(project.name) / "data")
-    staged = parent / f".scan-{secrets.token_hex(8)}.tmp"
-    try:
-        _write_files(staged, files)
-        with unchanged:
-            return staged.rename(projects.fresh_path(parent / f"scan-{projects.timestamp()}"))
-    finally:
-        shutil.rmtree(staged, ignore_errors=True)
-
-
-class _PolicyChanged(Exception):
-    pass
-
-
-@contextmanager
-def _unchanged(store, data, omitted):
-    with store.policy_write():
-        if _omitted(store, data) != omitted:
-            raise _PolicyChanged
-        yield
-
-
 def _confirm_and_share(store, project, data, ask):
     from spsheet_get.cell_exports import project_pseudonyms
     from spsheet_get.gas import STANDALONE
 
     omitted = _omitted(store, data)
-    files, counts, books, script_parents = build_bundle(data, *omitted, project_pseudonyms(project))
+    try:
+        files, counts, books, script_parents = build_bundle(data, *omitted, project_pseudonyms(project))
+    except inventory.InventoryError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     review = inventory._ensure_private_dir(inventory.default_inventory_dir()) / f"review-{projects.timestamp()}"
     try:
         _write_files(review, files)
@@ -308,10 +300,6 @@ def _confirm_and_share(store, project, data, ask):
             False,
         ):
             grant = []
-        folder = _publish(project, files, _unchanged(store, data, omitted))
-    except _PolicyChanged:
-        print("確認中に許可設定が変わりました．共有せずに終了します．もう一度実行してください．", file=sys.stderr)
-        return 1
     except EOFError:
         print("入力が終了したため，共有しませんでした．", file=sys.stderr)
         return 1
@@ -322,9 +310,28 @@ def _confirm_and_share(store, project, data, ask):
         shutil.rmtree(review, ignore_errors=True)
         if review.exists():
             print(f"確認用のフォルダを削除できませんでした．手動で削除してください: {review}", file=sys.stderr)
-    print(f"共有しました　{folder}")
-    print(f"AIには「{folder.as_posix()}/index.json から読んで分析して」のように依頼してください．")
+    folder = None
     try:
+        parent = projects.direct(projects.project(project.name) / "data")
+        if review.parent.stat().st_dev != parent.stat().st_dev:
+            print("非公開の準備場所と案件は同じボリュームに置いてください．共有していません．", file=sys.stderr)
+            return 1
+        # 確認用のコピーは編集できるため，承認した内容から非公開領域に作り直す．
+        with TemporaryDirectory(dir=review.parent, prefix="publish-") as private:
+            staged = Path(private) / "bundle"
+            _write_files(staged, files)
+            identity = staged.stat()
+            with store.policy_write():
+                if _omitted(store, data) != omitted:
+                    print(
+                        "確認中に許可設定が変わりました．共有せずに終了します．もう一度実行してください．",
+                        file=sys.stderr,
+                    )
+                    return 1
+                folder = projects.fresh_path(parent / f"scan-{projects.timestamp()}")
+                staged.rename(folder)
+        print(f"共有しました　{folder}")
+        print(f"AIには「{folder.as_posix()}/index.json から読んで分析して」のように依頼してください．")
         for book in books:
             store.log(book, "取得", f"{access.READS['structure']}（フォルダ走査の一括共有）")
         for parent in script_parents:
@@ -343,7 +350,20 @@ def _confirm_and_share(store, project, data, ask):
                     f"許可設定が変わったため，{GRANT_DAYS}日間の許可を保存しませんでした　{names.get(book, book)}",
                     file=sys.stderr,
                 )
+    except KeyboardInterrupt:
+        if folder is None:
+            print("中止しました．共有していません．", file=sys.stderr)
+        else:
+            try:
+                placed = os.path.samestat(identity, folder.stat())
+            except OSError:
+                placed = False
+            status = "共有済みです．" if placed else "共有結果は不明です．"
+            print(f"{status}再送せず，共有先と履歴を確認してください．　{folder}", file=sys.stderr)
+        return 130
     except sqlite3.Error as exc:
+        if folder is None:
+            raise
         access.record_error(exc, stage="history")
         print("共有は終わりましたが，履歴または許可の一部を記録できませんでした．", file=sys.stderr)
         return 3

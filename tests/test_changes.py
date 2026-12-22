@@ -115,6 +115,20 @@ class ChangesTest(unittest.TestCase):
         )
         return meta
 
+    def test_unrestorable_overwrite_adds_a_review_warning(self):
+        from spsheet_write.changes import review_rows
+
+        proposal = plan(op("write", range="A1", values=[[1]]))
+        batch = compile_changes(proposal, metadata())
+
+        def warnings(number):
+            previous = {(0, 0, 0): {"userEnteredValue": {"numberValue": number}}}
+            return {
+                row.text for row in review_rows(proposal, batch, previous) if row.role == "note" and row.tag == "warn"
+            }
+
+        self.assertLess(warnings(2**53 - 1), warnings(2**53))
+
     def test_pivot_reference_intersections_and_unknown_sources(self):
         from spsheet_write.changes import validate_destructive_structure
 

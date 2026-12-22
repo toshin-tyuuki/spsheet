@@ -231,14 +231,80 @@ class FolderTest(OfflineProject):
         self.assertEqual(self.history().mode(BOOK, "structure"), "確認")
         self.assertEqual(list((self.home / "inventory").glob("review-*")), [])
 
-    def test_a_policy_change_during_the_review_stops_the_share(self):
-        self.scan()
-        real = inventory_share._omitted
-        with patch.object(
-            inventory_share, "_omitted", side_effect=[real(self.history(), self.scan()[0]), ({BOOK}, set())]
-        ):
-            self.assertEqual(self.share("y", "n"), 1)
+    def test_interrupt_after_saving_keeps_receipt_without_sharing_unparsed_content(self):
+        save = inventory.save_content
+
+        def interrupt(text):
+            save(text)
+            raise KeyboardInterrupt
+
+        with patch.object(inventory, "save_content", interrupt):
+            result = inventory.collect_inventory(Drive(), [], folder=ROOT, executions=False, now=NOW)
+        self.assertEqual(len(list(inventory.contents_dir().glob("*.json"))), 1)
+        check = next(item for item in result["relationChecks"] if item["id"] == FORM)
+        self.assertEqual((check["status"], check["received"], check["parsed"]), ("not_processed", True, False))
+        self.assertTrue(result["source"]["contentFetched"])
+        self.assertFalse(result["source"]["contentParsed"])
+        self.assertEqual(result["summary"]["relation_received"], 1)
+        self.assertNotIn("content", check)
+
+    def test_mismatched_content_stops_before_review(self):
+        data, _ = self.scan()
+        checks = {item["id"]: item for item in data["relationChecks"]}
+        self.history().update(BANNED, {"structure": ("禁止", 0)})
+        path = next((self.home / "inventory").glob("inventory-*.json"))
+        checks["other_form"] = {"content": inventory.save_content(json.dumps({"formId": "other"})).name}
+        for ident, other in ((BOOK, BANNED), (BOUND, BANNED_GAS), (FORM, "other_form")):
+            with self.subTest(ident=ident), patch.dict(checks[ident], content=checks[other]["content"]):
+                path.write_text(json.dumps(data), encoding="utf-8")
+                self.assertEqual(self.share("y", "y"), 1)
+                self.assertEqual(self.shared(), [])
+        original = json.loads(inventory.read_content(checks[BOOK]["content"]))
+        original["spreadsheets"] *= 2
+        checks[BOOK]["content"] = inventory.save_content(json.dumps(original)).name
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.share("y", "y"), 1)
         self.assertEqual(self.shared(), [])
+
+    def test_interrupt_at_rename_without_confirmation_reports_uncertainty(self):
+        self.scan()
+        rename = Path.rename
+
+        def interrupt(source, target):
+            if target.parent == self.project / "data":
+                raise KeyboardInterrupt
+            return rename(source, target)
+
+        with patch.object(Path, "rename", interrupt):
+            self.assertEqual(self.share("y", "n"), 130)
+        self.assertEqual(self.shared(), [])
+        self.assertIn("結果は不明", self.err.getvalue())
+
+    def test_interrupt_after_rename_reports_existing_share_without_grant(self):
+        self.scan()
+        rename = Path.rename
+
+        def interrupt(source, target):
+            result = rename(source, target)
+            if result.parent == self.project / "data":
+                raise KeyboardInterrupt
+            return result
+
+        with patch.object(Path, "rename", interrupt):
+            self.assertEqual(self.share("y", "y"), 130)
+        (folder,) = self.shared()
+        self.assertTrue((folder / "index.json").is_file())
+        self.assertIn(str(folder), self.err.getvalue())
+        self.assertIn("共有済み", self.err.getvalue())
+        self.assertEqual(self.history().mode(BOOK, "structure"), "確認")
+
+    def test_interrupt_during_history_does_not_deny_publication(self):
+        self.scan()
+        with patch.object(access.Store, "log", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.share("y", "n"), 130)
+        (folder,) = self.shared()
+        self.assertIn(str(folder), self.err.getvalue())
+        self.assertIn("共有済み", self.err.getvalue())
 
     def manager(self):
         """管理画面に当たる，共有処理とは別の接続．"""
@@ -251,9 +317,10 @@ class FolderTest(OfflineProject):
         manager, write = self.manager(), inventory_share._write_files
 
         def ban(folder, files):
+            manager.update(BOOK, {"structure": ("禁止", 0)})
             write(folder, files)
-            if folder.parent.name == "data":
-                manager.update(BOOK, {"structure": ("禁止", 0)})
+            self.assertTrue(folder.is_relative_to(self.home))
+            self.assertEqual(self.shared(), [])
 
         with patch.object(inventory_share, "_write_files", ban):
             self.assertEqual(self.share("y", "y"), 1)
@@ -262,16 +329,20 @@ class FolderTest(OfflineProject):
 
     def test_a_ban_cannot_come_between_the_final_check_and_the_share(self):
         self.scan()
-        manager, fresh = self.manager(), inventory_share.projects.fresh_path
+        manager, rename = self.manager(), Path.rename
+        attempts = []
 
-        def ban(path, **options):
-            if path.name.startswith("scan-"):
-                with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+        def ban(source, target):
+            if target.parent == self.project / "data":
+                self.assertTrue(source.is_relative_to(self.home))
+                with self.assertRaises(sqlite3.OperationalError) as error:
                     manager.update(BOOK, {"structure": ("禁止", 0)})
-            return fresh(path, **options)
+                attempts.append(error.exception.sqlite_errorcode)
+            return rename(source, target)
 
-        with patch.object(inventory_share.projects, "fresh_path", ban):
+        with patch.object(Path, "rename", ban):
             self.assertEqual(self.share("y", "n"), 0)
+        self.assertEqual(attempts, [sqlite3.SQLITE_BUSY])
         self.assertEqual(len(self.shared()), 1)
         self.assertEqual(manager.mode(BOOK, "structure"), "確認")
 

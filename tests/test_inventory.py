@@ -636,33 +636,29 @@ class RelationsTest(unittest.TestCase):
             self.assertEqual(len(calls), 5)
 
     def test_interrupt_keeps_results_that_finished_out_of_order(self):
-        import concurrent.futures
-
-        release, waiting = threading.Event(), concurrent.futures.wait
+        third_started, release = threading.Event(), threading.Event()
         self.addCleanup(release.set)
-        done = {}
 
-        def fake_fetch(_transport, kind, ident, *, parent_id=None, parent_kind=None):
+        def fetch(_transport, kind, ident, **options):
             if ident == "sheet-a":
+                # With two workers, C cannot start until B has finished.
+                self.assertTrue(third_started.wait(10))
+                raise KeyboardInterrupt
+            if ident == "sheet-c":
+                third_started.set()
                 release.wait(10)
-            done[ident] = threading.current_thread()
             return [_edge(kind, ident, "IMPORTRANGE", "spreadsheet", "sheet-a")]
 
-        def interrupt(futures, timeout=None):
-            if "sheet-b" not in done:
-                return waiting(futures, timeout=0.01)
-            done["sheet-b"].join(10)  # The worker leaves once its result is stored and nothing is queued.
-            raise KeyboardInterrupt
-
-        with patch.object(inventory, "_fetch_links", fake_fetch), patch.object(concurrent.futures, "wait", interrupt):
+        with patch.object(inventory, "_fetch_links", fetch):
             result = inventory.collect_inventory(
-                FakeTransport(), [], executions=False, now=NOW, all_sheets=True, workers=2
+                FakeTransport(), [], executions=False, now=NOW, sheet_ids=["sheet-a", "sheet-b", "sheet-c"], workers=2
             )
         checks = {check["id"]: check for check in result["relationChecks"] if check["kind"] == "spreadsheet"}
         self.assertEqual(checks["sheet-a"]["reason"], "interrupted_in_flight")
         self.assertEqual((checks["sheet-b"]["status"], checks["sheet-b"]["received"]), ("ok", True))
         self.assertTrue(result["source"]["contentFetched"])
-        self.assertEqual(result["summary"]["relation_not_processed"], 1)
+        self.assertEqual(checks["sheet-c"]["reason"], "interrupted_in_flight")
+        self.assertEqual(result["summary"]["relation_not_processed"], 2)
 
     def test_interrupted_details_are_saved_and_resumed(self):
         calls = []

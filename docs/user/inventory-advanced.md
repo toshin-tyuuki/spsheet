@@ -88,7 +88,7 @@ uv run --locked --no-sync spsheet-auto inventory --all-sheets --all-gas --max-ta
 - 上限で処理しなかった対象や取得に失敗した対象は，「参照なし」を意味しない．参照先は自動で追加取得しないので，必要なものは次回の対象に含める．
 - `--candidate-pages` の候補は，同名でも同じGASとは限らず，実行履歴にないGASもある．候補名を手掛かりに，ダッシュボードでIDを確かめる．
 
-対象ごとの成否は，結果ファイルの `relationChecks` に記録される．`received` はGoogleから取得できたか，`parsed` は解析できたか，`reused` は前回から引き継いだかを表す．中断した対象の `reason` は，未着手なら `interrupted`，取得の途中なら `interrupted_in_flight` で，後者は受信したかを確認できていない．手元の構造JSONや引き継いだ対象は，今回取得していないため `received` が `false` になる．
+対象ごとの成否は，結果ファイルの `relationChecks` に記録される．`received` はGoogleから取得できたか，`parsed` は解析できたか，`reused` は前回から引き継いだかを表す．中断した対象の `reason` は，未着手なら `interrupted`，取得の途中なら `interrupted_in_flight` で，後者は受信を確認した時点で `received` が `true` になる．中断時点で受信を確認できなければ `false` のままになる．解析が終わっていない本文は共有せず，再開時に取り直す．手元の構造JSONや引き継いだ対象は，今回取得していないため `received` が `false` になる．
 
 ## 関係をたどる
 
