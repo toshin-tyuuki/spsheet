@@ -209,6 +209,64 @@ class FolderTest(OfflineProject):
         code, scopes, _, after = resume()
         self.assertEqual((code, scopes, after), (1, [], latest))
 
+    def test_an_older_scan_keeps_its_structure_and_reads_only_the_headings_again(self):
+        def older(result):
+            """見出しの決め方が古い版の結果に書き換える．"""
+            result["source"]["relationVersion"] = 5
+            for check in result["relationChecks"]:
+                if check["kind"] == "spreadsheet":
+                    data = json.loads(inventory.read_content(check["content"]))
+                    del data["spreadsheets"][0]["sheets_without_headers"]
+                    data["spreadsheets"][0]["headers"] = [{"sheet": "明細", "cell": "A1", "value": "古い見出し"}]
+                    check["content"] = inventory.save_content(json.dumps(data)).name
+            latest = max((self.home / "inventory").glob("inventory-*.json"))
+            latest.write_text(json.dumps(result), encoding="utf-8")
+            return result
+
+        def books(result):
+            return {
+                check["id"]: json.loads(inventory.read_content(check["content"]))["spreadsheets"][0]
+                for check in result["relationChecks"]
+                if check["kind"] == "spreadsheet"
+            }
+
+        class Offline(Drive):
+            def book(self, ident, params):
+                raise inventory.InventoryError("合成の失敗", 503)
+
+        first, _ = self.scan()
+        relations, expected = first["relations"], books(first)
+        before = older(first)
+        # 上限で読まなかったときも，読めなかったときも，前回の構造と関係は失わない．
+        for options in (("--max-targets", "0"), ()):
+            self.now += timedelta(seconds=1)
+            with self.subTest(options):
+                result = inventory.collect_inventory(
+                    Offline(),
+                    [BOUND, BANNED_GAS, OUTSIDE],
+                    executions=False,
+                    now=self.now,
+                    folder=ROOT,
+                    all_forms=True,
+                    all_sheets=True,
+                    all_gas=True,
+                    previous=before,
+                    max_targets=0 if options else None,
+                )
+                self.assertEqual(result["summary"]["headings_failed"], 2)
+                self.assertEqual(books(result), books(before))
+                self.assertLessEqual(
+                    {json.dumps(e) for e in relations if e["fromKind"] == "spreadsheet"},
+                    {json.dumps(e) for e in result["relations"]},
+                )
+        second, transport = self.scan(None, "--reuse")
+        read = [params["fields"] for url, params in transport.calls if "/spreadsheets/" in url]
+        self.assertEqual(len(read), 4)  # 2ブックの手がかりと見出し．数式は読まない．
+        self.assertFalse(any("formulaValue" in fields for fields in read))
+        self.assertFalse(any(url.endswith("/content") for url, _ in transport.calls))
+        self.assertEqual(books(second), expected)
+        self.assertEqual(second["relations"], relations)
+
     def test_a_damaged_saved_content_is_read_again_and_repaired(self):
         first, _ = self.scan()
         content = {(c["kind"], c["id"]): c["content"] for c in first["relationChecks"]}

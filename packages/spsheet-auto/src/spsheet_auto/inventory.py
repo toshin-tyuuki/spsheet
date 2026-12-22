@@ -56,8 +56,9 @@ def required_scopes(executions=True, relation_scopes=()):
 
 FORMAT_VERSION = 1
 RETRIABLE = {429, 500, 502, 503, 504}
-# 関係の抽出規則と保存する本文の版．変えたら上げる．版の違う結果からは引き継がない．
+# 関係の抽出規則と保存する本文の版．変えたら上げる．REUSABLE_VERSIONSにない版の結果からは引き継がない．
 RELATION_VERSION = 6
+REUSABLE_VERSIONS = {5, 6}  # 5との違いは見出しだけで，引き継ぐときに取り直す．
 MAX_PAGES = 10000
 # 同時に送る要求の数．Sheets APIの1人あたり毎分60回の枠を，少数の並列で使い切れる．
 WORKERS = 4
@@ -679,7 +680,7 @@ def _target_state(data):
 
 def _reusable_relations(previous, current):
     """前回の結果から，更新されていない対象の関係を {(種別，ID): 辺の一覧} で返す．"""
-    if previous is None or previous["source"].get("relationVersion") != RELATION_VERSION:
+    if previous is None or previous["source"].get("relationVersion") not in REUSABLE_VERSIONS:
         return {}
     # 構造JSON由来の辺は，Googleから取得した辺と区別できない．
     if previous["summary"].get("structure_files"):
@@ -968,18 +969,28 @@ def collect_inventory(
     relation_received = relation_parse_failed = 0
     source_allowed = bool(gas_ids or all_gas)
     reusable = _reusable_relations(previous, result)
-    reused = [target for target in targets if (target["kind"], target["id"]) in reusable]
     contents = {
         (check["kind"], check["id"]): {"content": check["content"]}
-        for check in (previous["relationChecks"] if reused else ())
+        for check in (previous["relationChecks"] if reusable else ())
         if check.get("content")
     }
+    # 見出しの決め方が古い本文は，構造と関係を引き継ぎ，見出しだけを取り直す．
+    outdated = {
+        key
+        for key in reusable.keys() & contents.keys()
+        if key[0] == "spreadsheet"
+        and b'"sheets_without_headers"' not in (read_content(contents[key]["content"]) or b"")
+    }
+    headings_failed = 0
+    reused = [
+        target for target in targets if (key := (target["kind"], target["id"])) in reusable and key not in outdated
+    ]
     for target in reused:
         key = target["kind"], target["id"]
         added = sum(1 for raw in reusable[key] if add_edge(raw))
         check = {"status": "ok", "relationCount": added, "received": False, "parsed": True, "reused": True}
         relation_checks.append({**target, **check, **contents.get(key, {})})
-    remaining = [target for target in targets if (target["kind"], target["id"]) not in reusable]
+    remaining = [target for target in targets if target not in reused]
     to_fetch = remaining if max_targets is None else remaining[:max_targets]
 
     def not_processed(target, reason, *, received=False):
@@ -1017,6 +1028,8 @@ def collect_inventory(
 
         options = {"save": save} if folder else {}
         try:
+            if (kind, ident) in outdated:
+                options["refresh"] = read_content(contents[kind, ident]["content"])
             raw_edges = _fetch_links(recording, kind, ident, parent_id=parent_id, parent_kind=parent_kind, **options)
             fetch_returned = True
             if not isinstance(raw_edges, list):
@@ -1034,9 +1047,17 @@ def collect_inventory(
         return fetched_result
 
     def record(target, fetched_result):
-        nonlocal relation_received, relation_failed, relation_parse_failed, relation_fetched
+        nonlocal relation_received, relation_failed, relation_parse_failed, relation_fetched, headings_failed
         raw_edges, received, status, content = fetched_result
         relation_received += received
+        key = target["kind"], target["id"]
+        if key in outdated:
+            # 見出しを取り直せなくても，前回の構造と関係は残す．次の--reuseでもう一度取り直す．
+            headings_failed += content is None
+            added = sum(1 for raw in reusable[key] if add_edge(raw))
+            check = {"status": "ok", "relationCount": added, "received": received, "parsed": True, "reused": True}
+            relation_checks.append({**target, **check, "content": content or contents[key]["content"]})
+            return
         if raw_edges is None:
             relation_failed += 1
             relation_parse_failed += received
@@ -1093,6 +1114,8 @@ def collect_inventory(
         # 並列の取得は，入力順では後の対象が先に終わることがある．
         if key in finished:
             record(target, finished[key])
+        elif key in outdated:
+            record(target, (None, False, None, None))
         else:
             unprocessed += 1
             recording = recording_by_target.get(key)
@@ -1104,8 +1127,12 @@ def collect_inventory(
                 received=received,
             )
     for target in remaining[len(to_fetch) :]:
-        not_processed(target, "max_targets")
-    relation_not_processed = unprocessed + len(remaining) - len(to_fetch)
+        if (target["kind"], target["id"]) in outdated:
+            record(target, (None, False, None, None))
+        else:
+            unprocessed += 1
+            not_processed(target, "max_targets")
+    relation_not_processed = unprocessed
     # 単独GAS（Drive上のスクリプトファイルで未指定のもの）は候補として残す．
     relation_candidates = 0
     for entry in script_files:
@@ -1179,7 +1206,7 @@ def collect_inventory(
             "指定したフォルダの階層と，配下の一覧・関係を記録します．スプレッドシートの構造と見出し，フォームの設問，"
             "GASのソースは，非公開フォルダの contents に保存します．通常のセル値とフォームの回答は取得しません．"
         )
-    if reused:
+    if reused or outdated:
         result["source"]["note"] += "更新されていない対象の関係は，前回の結果から引き継ぎました．"
     result["summary"].update(
         {
@@ -1191,7 +1218,8 @@ def collect_inventory(
             ),
             "relation_targets": len(targets),
             "relation_fetched": relation_fetched,
-            "relation_reused": len(reused),
+            "relation_reused": sum(check.get("reused", False) for check in relation_checks),
+            "headings_failed": headings_failed,
             "relation_interrupted": interrupted,
             "relation_received": relation_received,
             "relation_parse_failed": relation_parse_failed,
@@ -2004,6 +2032,12 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None, inpu
     )
     if relation_partial:
         print("警告：一部の対象で関係を調べられませんでした．取得できた結果は保存しています．", file=sys.stderr)
+    if summary.get("headings_failed"):
+        print(
+            f"警告：{summary['headings_failed']}件のスプレッドシートで見出しを取り直せませんでした．"
+            "構造と関係は前回の結果を使います．--reuse を付けて再実行すると，見出しを取り直します．",
+            file=sys.stderr,
+        )
     candidates_partial = bool(summary.get("script_candidates_failed"))
     if candidates_partial:
         print("警告：スクリプト候補の取得が完了しませんでした．取得できた結果は保存しています．", file=sys.stderr)
@@ -2019,6 +2053,7 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None, inpu
             or summary.get("incomplete_search")
             or execution_failed
             or relation_partial
+            or summary.get("headings_failed")
             or candidates_partial
         )
         else 0

@@ -377,7 +377,7 @@ def _confirm_and_share(store, project, data, ask):
         if counts["old_headers"]:
             print(
                 f"スプレッドシート {counts['old_headers']}件は以前の版で調べたため，見出しを渡しません．"
-                "見出しも渡す場合は，棚卸しをもう一度実行してください．"
+                "見出しも渡す場合は，spsheet-auto inventory --reuse を実行してから，もう一度共有してください．"
             )
         print("ファイル名，フォルダ名，数式や見出しの文字列，コメントはそのまま渡します．")
         print("認証情報の検出は完全ではありません．次のフォルダを開いて確認してください．")

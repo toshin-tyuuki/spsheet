@@ -40,6 +40,13 @@ _SPREADSHEET_FIELDS = (
 )
 
 
+# 見出しの行を決める手がかり．
+_HEADING_SIGNALS = (
+    "spreadsheetId,sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount,frozenRowCount)),"
+    "tables(range),basicFilter(range),bandedRanges(range,rowProperties))"
+)
+
+
 class _BadResponse(Exception):
     pass
 
@@ -199,6 +206,25 @@ def _headers(client, ident, sheets):
         if not texts:
             unknown.append(sheet_id)
     return headers, unknown
+
+
+def _refresh_headers(transport, ident, content, save):
+    """保存済みの構造はそのまま使い，見出しだけを読み直して保存する．"""
+    from spsheet_get import compact
+
+    document = json.loads(content)
+    with _ANALYSIS_LOCK:
+        client = _SheetsClient(transport)
+        raw = client.fetch_sheet_metadata(ident, {"fields": _HEADING_SIGNALS})
+        if raw["spreadsheetId"] != ident:
+            raise _BadResponse
+        sheets = [
+            sheet | {"basic_filter": sheet.get("basicFilter"), "banded_ranges": sheet.get("bandedRanges", ())}
+            for sheet in raw["sheets"]
+        ]
+        (book,) = document["spreadsheets"]
+        book["headers"], book["sheets_without_headers"] = _headers(client, ident, sheets)
+        save(compact.dumps(document))
 
 
 def _saved_spreadsheet_links(transport, ident, save):
@@ -594,10 +620,11 @@ def _script_links(transport, ident, parent_id, parent_kind, save=None):
     return rows
 
 
-def fetch_links(transport, kind, ident, *, parent_id=None, parent_kind=None, save=None):
+def fetch_links(transport, kind, ident, *, parent_id=None, parent_kind=None, save=None, refresh=None):
     """対象の詳細GETから資源間のリンク一覧を返す．
 
     saveは本文の文字列を保存し，そのパスを返す関数である．省略時は本文を残さない．
+    refreshに前回のスプレッドシートの本文（バイト列）を渡すと，見出しだけを取り直して保存する．関係は返さない．
 
     kindは "form"・"spreadsheet"・"script"．各行は共通キー
     fromKind/fromId/relation/toKind/toId/resolvedを持ち，
@@ -620,6 +647,9 @@ def fetch_links(transport, kind, ident, *, parent_id=None, parent_kind=None, sav
     try:
         if kind == "form":
             return _form_links(recording, ident, save)
+        if refresh is not None:
+            _refresh_headers(recording, ident, refresh, save)
+            return []
         if kind == "spreadsheet":
             return _saved_spreadsheet_links(recording, ident, save) if save else _spreadsheet_links(recording, ident)
         return _script_links(recording, ident, parent_id, parent_kind, save)
