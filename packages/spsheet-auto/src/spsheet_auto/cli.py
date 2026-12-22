@@ -56,7 +56,7 @@ def dashboard(store, *, auto_fetch=True):
     root.title("spsheet  |  許可の管理")
     ui.configure(root)
     # fit_window caps both sizes to the screen, so a small or scaled display still fits.
-    ui.fit_window(root, 1120, 720, min_width=900, min_height=560)
+    ui.fit_window(root, 1120, 720, min_width=900, min_height=640)
 
     outer = ttk.Frame(root, padding=(16, 8))
     outer.pack(fill="both", expand=True)
@@ -312,7 +312,7 @@ def dashboard(store, *, auto_fetch=True):
         meta_label.pack_forget()
         meta_actions.pack_forget()
         if compact:
-            # Put status and file actions on one row so the editor pane stays tall enough at 900x560.
+            # Put status and file actions on one row so the editor pane stays tall enough at 900x640.
             meta_actions.pack(side="right")
             meta_label.pack(side="left", fill="x", expand=True, padx=(0, 8))
         else:
