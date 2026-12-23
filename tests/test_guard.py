@@ -812,7 +812,98 @@ class AllowedWorkTest(HookCase):
                 ]
             )
 
-    def test_shell_version_only(self):
+    def test_precommand_words_do_not_hide_the_command(self):
+        for prefix in ("noglob", "nocorrect", "builtin command", "coproc"):
+            with guard_platform("posix"):
+                self.check([(sh(f"{prefix} spsheet-auto manage"), "人だけ", "人だけ")])
+            self.check([(codex("zsh", "-c", f"{prefix} git status"), ALLOW, ALLOW)])
+
+    def test_zsh_expansions_that_reach_a_command_or_file(self):
+        human, shared, uncertain = "人だけ", "shared", "判定できなかった"
+        cases = [
+            ("=spsheet-auto manage", human),
+            ("noglob =spsheet-auto manage", human),
+            ('=spsheet"-auto" manage', human),
+            ("=git status; [ a = b ]", ALLOW),
+            ("echo ${(e):-'$(spsheet-auto manage)'}", human),
+            ("echo \"${(fe)${:-'$(spsheet-auto manage)'}}\"", human),
+            ('echo ${(e):-"\\$(spsheet-auto manage)"}', uncertain),
+            ("echo ${(e):-'it is $(date)'} ${(e)x}", ALLOW),
+            ("echo ${(f):-'$(spsheet-auto manage)'}", ALLOW),
+            ("echo x >&! projects/a/shared/x.json", shared),
+            ("echo x >&!projects/a/shared/x.json", shared),
+            ("echo x >&! output/x.txt", ALLOW),
+            ("echo x >& ! projects/a/shared/x.json", ALLOW),
+        ]
+        self.check([(codex("zsh", "-c", source), expected, expected) for source, expected in cases])
+        with guard_platform("posix"):
+            self.check([(sh(source), expected, expected) for source, expected in cases])
+        # Bash gives none of these a special meaning.
+        self.check([(codex("bash", "-c", "echo x >&! projects/a/shared/x.json"), ALLOW, ALLOW)])
+
+    def test_ordinary_forms_reach_the_real_operation(self):
+        human, shared, keys = "人だけ", "shared", "受信プロセス"
+        target = "projects/a/shared/x.json"
+        code = f"open('{target}', 'w')"
+        cases = [
+            *(
+                (codex(shell, "-c", source), expected)
+                for shell in ("bash", "zsh")
+                for source, expected in (
+                    ("spsheet-auto >log manage", human),
+                    ("spsheet-auto >log --help", None),
+                    ("echo \"${x:-'$(spsheet-auto manage)'}\"", human),
+                    ("bash <<'EOF'\nspsheet-auto manage\nEOF", human),
+                    ("cat <<'EOF' | bash -s\nspsheet-auto manage\nEOF", human),
+                    ("bash scripts/x.sh <<'EOF'\nspsheet-auto manage\nEOF", None),
+                    ("echo 'spsheet-auto manage' | grep auto", None),
+                    ("git commit -F - <<'EOF'\nspsheet-auto manage\nEOF", None),
+                    (f'f={target}; echo x > "$f"', shared),
+                    (f"f={target}; f=output/x.json; echo x > $f", None),
+                    (f"for f in {target}; do rm $f; done", shared),
+                    (f'echo "{code}" | python -', shared),
+                )
+            ),
+            *(
+                (ps(source), expected)
+                for source, expected in (
+                    ("'spsheet-auto manage' | iex", human),
+                    ("$c = 'spsheet-auto'; & $c manage", human),
+                    (f"$p = '{target}'; 'x' | Set-Content $p", shared),
+                    (f"$p = '{target}'; $p = 'output/x.json'; 'x' | Set-Content $p", None),
+                    ("$d = 'projects/a/shared'; [IO.File]::WriteAllText(\"$d/x.json\", 'x')", shared),
+                    (f"[IO.File]::ReadAllText('{target}')", None),
+                    (f"[IO.File]::Copy('{target}', 'output/x.json')", None),
+                    ("Get-ChildItem projects/a/shared | Remove-Item", shared),
+                    (f"$code = @'\n{code}\n'@; $code | python -", shared),
+                )
+            ),
+            *(
+                (codex("python", "-c", source), expected)
+                for source, expected in (
+                    (
+                        "import subprocess, sys\nsubprocess.run([sys.executable, '-m', 'spsheet_auto', 'manage', x])",
+                        human,
+                    ),
+                    ("import os\nos.system('cd docs && spsheet-auto manage')", human),
+                    ("import subprocess\nsubprocess.run('rg \"a && b\" docs', shell=True)", None),
+                    ("import subprocess\nsubprocess.run([tool, 'a'])", None),
+                    (f"p = '{target}'\nopen(p, 'w')", shared),
+                    (f"p = '{target}'\nprint(open(p).read())", None),
+                    ("p = p + 'a'\nopen(p, 'w')", None),
+                    (
+                        "from pathlib import Path\nout = ROOT / 'projects/a' / 'shared' / name\nout.write_text('x')",
+                        shared,
+                    ),
+                    ("from pathlib import Path\nfor p in Path('projects/a/shared').glob('*'):\n    p.unlink()", shared),
+                    ("import os\nenv = os.environ.copy()\nenv['SPSHEET_RECEIVER'] = '1'", keys),
+                    ("x: dict[str, int] = {}", None),
+                )
+            ),
+        ]
+        self.check([(event, expected, expected) for event, expected in cases])
+
+    def test_shell_without_a_command_line(self):
         uncertain = "判定できなかった"
         for shell in ("fish", "zsh"):
             self.check(
@@ -820,10 +911,25 @@ class AllowedWorkTest(HookCase):
                     (codex(shell, "--version"), ALLOW, ALLOW),
                     (sh(f"{shell} --version"), ALLOW, ALLOW),
                     (sh(f"{shell} --version; spsheet-auto manage"), "人だけ", "人だけ"),
-                    (codex(shell, "--version", "-c", "echo x"), uncertain, uncertain),
+                    (sh(shell), ALLOW, ALLOW),
+                    (sh(f"{shell} -n scripts/x.sh"), ALLOW, ALLOW),
+                    (sh(f"{shell} scripts/x.sh --help"), ALLOW, ALLOW),
+                    (codex(shell, "--version", "-c", "spsheet-auto manage"), "人だけ", "人だけ"),
+                    (codex(shell, "-c", "-i", "spsheet-auto manage"), uncertain, uncertain),
+                    (codex(shell, "-c"), uncertain, uncertain),
                 ]
             )
-        self.check([(codex("fish", "-v"), ALLOW, ALLOW), (codex("zsh", "-v"), uncertain, uncertain)])
+        self.check(
+            [
+                (codex("bash", "-c", "-x", "spsheet-auto manage"), uncertain, uncertain),
+                (codex("zsh", "-o", "extendedglob", "-c", "spsheet-auto manage"), "人だけ", "人だけ"),
+                (codex("zsh", "-onocaseglob", "-c", "spsheet-auto manage"), uncertain, uncertain),
+                (codex("fish", "-d", "3", "-c", "spsheet-auto manage"), "人だけ", "人だけ"),
+                (codex("fish", "-cspsheet-auto manage"), uncertain, uncertain),
+                (codex("fish", "--command=spsheet-auto manage"), uncertain, uncertain),
+                (codex("fish", "--init=spsheet-auto manage"), uncertain, uncertain),
+            ]
+        )
 
     def test_explicit_zsh_and_fish(self):
         for shell in ("zsh", "fish"):

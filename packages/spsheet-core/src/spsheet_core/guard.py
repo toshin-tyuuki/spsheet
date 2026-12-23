@@ -548,6 +548,10 @@ PREFIXES = {
     "pnpx",
     "bunx",
     "command",
+    "builtin",
+    "noglob",
+    "nocorrect",
+    "coproc",
     "timeout",
     "nice",
     "ionice",
@@ -867,6 +871,14 @@ def _moved(here, args):
     return absolute(target, here)
 
 
+def _shell_payload(value=None):
+    if value is None:
+        raise ValueError("no command")
+    if value.startswith(("-", "+")):  # more options: the command line comes later
+        raise ValueError("unsupported shell syntax")
+    return value
+
+
 def commands(command, depth=0, *, windows_ps=False, cwd=""):
     """Unwrap launchers without normalizing their payload as a path."""
     if depth > 4:
@@ -899,36 +911,21 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
         # The shell builtin looks up names here. Plain "command name" still launches name.
         if raw == "command" and command.ps_args is None and args[:1] in (["-v"], ["-V"]):
             return
-        if word in {"fish", "zsh"}:
-            if args == ["--version"] or (word == "fish" and args == ["-v"]):
-                return
-            # Only accept command-string invocations with known flag shapes.
+        if word == "fish":
             # Fish permits repeated -c and --init-command, so inspect every payload.
             found = False
-            flags = r"-[ilf]*c" if word == "zsh" else r"-[ilN]*[cC]"
             it = iter(args)
             for option in it:
-                if option == "--" or not option.startswith("-"):
+                if option == "--":
                     break
-                if option in {"-l", "-i", "--login", "--interactive"}:
-                    continue
-                if option in ({"-f"} if word == "zsh" else {"-N", "--no-config"}):
-                    continue
-                if not re.fullmatch(flags, option) and not (
-                    word == "fish" and option in {"--command", "--init-command"}
-                ):
+                if option in {"--command", "--init-command"} or re.fullmatch(r"-[a-zA-Z]*[cC]", option):
+                    yield from nested(syntax.fish(_shell_payload(next(it, None))))
+                    found = True
+                elif re.match(r"-[a-zA-Z]*[cC]|--c|--ini", option):  # joined to its value, or abbreviated
                     raise ValueError("unsupported shell syntax")
-                payload = next(it, None)
-                if payload is None:
-                    raise ValueError("no command")
-                yield from nested(syntax.shell_commands(word, payload))
-                found = True
-                if word == "zsh":
-                    break
-            if not found:
-                raise ValueError("unsupported shell syntax")
-            return
-        if word in {"bash", "pwsh", "powershell", "cmd", "sh"}:
+            if found:
+                return
+        if word in {"bash", "zsh", "pwsh", "powershell", "cmd", "sh"}:
             for j, value in enumerate(args):
                 flag = value.casefold()
                 if value == "--":
@@ -947,10 +944,8 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
                         raise ValueError("unsupported cmd syntax")
                     yield from commands(syntax.Command(tuple(rest)), depth + 1, cwd=cwd)
                     return
-                if word == "bash" and SHELL_C_FLAG.fullmatch(value):
-                    if j + 1 >= len(args):
-                        raise ValueError("no command")
-                    children = syntax.bash(args[j + 1])
+                if word in {"bash", "zsh"} and SHELL_C_FLAG.fullmatch(value):
+                    children = syntax.shell_commands(word, _shell_payload(*args[j + 1 : j + 2]))
                 elif word in {"pwsh", "powershell"} and (
                     flag == "-c" or (len(flag) >= 4 and "-command".startswith(flag))
                 ):
@@ -962,6 +957,11 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
                 else:
                     continue
                 yield from nested(children, word == "powershell")
+                return
+            # Without a script name, a shell runs what it reads.
+            reads = "-s" in args or all(arg.startswith("-") for arg in args)
+            if word in {"bash", "zsh", "sh"} and command.stdin is not None and reads:
+                yield from nested(syntax.shell_commands("bash" if word == "sh" else word, command.stdin))
                 return
         if i == 1 and command.ps_args is not None:
             # Only bare PowerShell names can denote aliases, never cp.exe or /bin/cp.
@@ -1041,7 +1041,8 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
             continue
         if word in {"eval", "invoke-expression", "iex"}:
             parse = syntax.bash if word == "eval" else syntax.powershell
-            yield from nested(parse(" ".join(arg for arg in args if isinstance(arg, str))), windows_ps)
+            line = " ".join(arg for arg in args if isinstance(arg, str))
+            yield from nested(parse(line or command.stdin or ""), windows_ps)
             return
         if word == "find":
             for k, arg in enumerate(args):
@@ -1737,6 +1738,8 @@ def operands(name, args):
         outputs = {"-o", "--output", "-outfile"}
         reads = {"-infile", "--upload-file"}
         data = {"-d", "--data", "-H", "--header", "-body", "-method"}
+        if name == "wget":
+            outputs |= {"-O", "--output-document", "-P", "--directory-prefix"}
         write = False
     positional = []
     options = True
@@ -1914,10 +1917,12 @@ def check_python(source, cwd, developing, executing, body=""):
                 return reason
             if writes is None and (reason := check_search_roots((target,))):
                 return reason
-        for words in launched:
-            reason, _ = check_line(syntax.Command(tuple(words)), cwd, developing, body=body)
-            if reason:
-                return reason
+        for line in launched:
+            here = cwd
+            for command in syntax.launched_commands(line):
+                reason, here = check_line(command, here, developing, body=body)
+                if reason:
+                    return reason
     if not developing and any(restricted(name) for name in modules):
         return deny("direct")
 

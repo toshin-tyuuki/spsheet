@@ -118,18 +118,120 @@ def _shell_tree(source, name):
     root = parser.parse(source.encode()).root_node
     if root.has_error:
         raise ParseError(name)
-    return _tree_commands(root)
+    return _tree_commands(root, name)
 
 
-def _tree_commands(root):
+def _tree_commands(root, shell):
+    # Variables holding literal text at this point of the source, in reading order.
+    values: dict[str, str] = {}
 
     def literal(node):
         if node.type == "concatenation":
             return "".join(map(literal, node.named_children))
         text = node.text.decode()
-        if node.type in {"string", "raw_string"}:
-            return text[1:-1].replace('\\"', '"') if node.type == "string" else text[1:-1]
-        return text
+        if node.type == "raw_string":
+            return text[1:-1]
+        if node.type == "string":
+            text = text[1:-1].replace('\\"', '"')
+        return re.sub(r"(?<!\\)\$(?:(\w+)|\{(\w+)\})", lambda m: values.get(m[1] or m[2], m[0]), text)
+
+    def expanded(text):
+        """Commands in text that is expanded without treating its quotes as syntax."""
+        return _shell_tree(f"cat <<EOF\n{text}\nEOF\n", shell)
+
+    def redirection(node):
+        """The operator, the path and the following words, which the grammar also reads as targets."""
+        target, *others = node.children_by_field_name("destination") or [None]
+        if target is None:
+            return b"", None, []
+        operator = node.text[: target.start_byte - node.start_byte]
+        path = literal(target)
+        # The zsh grammar reads the "!" of the operator >&! as part of the target.
+        if shell == "zsh" and operator.endswith(b">&") and target.text.startswith(b"!"):
+            path = path[1:] or (literal(others.pop(0)) if others else path)
+        return operator, path, others
+
+    def command_words(node):
+        name = node.child_by_field_name("name").named_children[0]
+        args = node.children_by_field_name("argument")
+        words = [command_word(name)]
+        if name.type in {"simple_expansion", "expansion", "variable_ref"}:
+            words = words[0].split()
+        dash = []
+        parent = node.parent
+        if parent.type == "redirected_statement":
+            after = [child for child in parent.named_children if child.start_byte >= node.end_byte]
+            # The Bash grammar leaves out a "-" just before a heredoc.
+            end = after[0].start_byte if after else node.end_byte
+            gap = parent.text[node.end_byte - parent.start_byte : end - parent.start_byte]
+            dash = ["-"] if gap.strip() == b"-" else []
+            for child in after:
+                if child.type == "file_redirect":
+                    args += redirection(child)[2]
+                elif child.type == "heredoc_redirect":
+                    args += child.children_by_field_name("argument")
+        return [*words, *map(command_word, args), *dash]
+
+    def given(node):
+        """Literal text a command, or a command with redirects, takes from a heredoc or a here-string."""
+        for child in node.named_children:
+            if child.type == "heredoc_redirect":
+                return next((n.text.decode() for n in child.named_children if n.type == "heredoc_body"), "")
+            if child.type == "herestring_redirect":
+                return literal(child.named_children[-1])
+
+    def stdin(node):
+        whole = node.parent if node.parent.type == "redirected_statement" else node
+        if (text := given(whole)) is not None or (text := given(node)) is not None:
+            return text
+        pipe = whole.parent
+        if pipe is None or pipe.type != "pipeline":
+            return None
+        before = [child for child in pipe.named_children if child.end_byte <= whole.start_byte]
+        # The grammar puts the rest of the line "cat <<EOF | python" inside the heredoc.
+        source = before[-1] if before else pipe.parent.parent if pipe.parent.type == "heredoc_redirect" else None
+        if source is None:
+            return None
+        writer = source.child_by_field_name("body") if source.type == "redirected_statement" else source
+        if writer is None or writer.type != "command":
+            return None
+        name, *args = command_words(writer) or [""]
+        if name == "cat":
+            return given(source)
+        return " ".join(arg for arg in args if not arg.startswith("-")) if name in {"echo", "printf"} else None
+
+    def in_double_quotes(node):
+        """Whether a quote is literal, and the text in it live: "${x:-'...'}"."""
+        expansion = False
+        while (node := node.parent) and node.type not in {"command_substitution", "process_substitution"}:
+            expansion |= node.type == "expansion"
+            if node.type == "string":
+                return expansion
+        return False
+
+    def assign(name, value, known=True):
+        if known and value is not None and value.type != "array" and not re.search(rb"\$\(|`", value.text):
+            values[name.text.decode()] = literal(value)
+        else:
+            values.pop(name.text.decode(), None)
+
+    def command_word(node):
+        text = literal(node)
+        # zsh replaces an unquoted =name with the path of that command.
+        return text[1:] if shell == "zsh" and len(text) > 1 and node.text.startswith(b"=") else text
+
+    def evaluated(node):
+        """Commands in the quoted text that ${(e)...} expands once more."""
+        todo = [node]
+        while todo:
+            child = todo.pop()
+            if child.type in {"raw_string", "string", "word"}:
+                text = literal(child)
+                if "\\" in text:
+                    raise ValueError("unsupported shell syntax")
+                yield from expanded(text)
+            else:
+                todo.extend(child.named_children)
 
     def assignment_text(node):
         name_node = node.child_by_field_name("name")
@@ -147,31 +249,29 @@ def _tree_commands(root):
             continue
         todo.extend(reversed(node.named_children))
         if node.type == "command":
-            name = node.child_by_field_name("name")
-            args = node.children_by_field_name("argument")
             assignments = []
             for child in node.named_children:
                 if child.type == "variable_assignment":
                     assignments.append(assignment_text(child))
                     prefixed.add(id(child))
                     prefixed.update(id(sub) for sub in child.named_children)
-            body = None
-            if node.parent.type == "redirected_statement":
-                for redirect in node.parent.named_children:
-                    if redirect.type == "heredoc_redirect":
-                        body = next((literal(n) for n in redirect.named_children if n.type == "heredoc_body"), "")
-            yield Command((literal(name.named_children[0]), *map(literal, args)), body, None, tuple(assignments))
+            yield Command(tuple(command_words(node)), stdin(node), None, tuple(assignments))
         elif node.type == "file_redirect":
-            target = node.child_by_field_name("destination")
-            if target and not target.text.isdigit():
-                yield Command(
-                    (
-                        ":output" if b">" in node.text[: target.start_byte - node.start_byte] else ":input",
-                        literal(target),
-                    )
-                )
+            operator, path, _ = redirection(node)
+            if path and not path.isdigit():
+                yield Command((":output" if b">" in operator else ":input", path))
+        elif node.type == "raw_string" and in_double_quotes(node):
+            yield from expanded(node.text.decode()[1:-1])
+        elif node.type == "for_statement":
+            assign(node.child_by_field_name("variable"), node.child_by_field_name("value"))
+        elif node.type == "expansion" and any(
+            child.type == "expansion_flags" and b"e" in child.text for child in node.children
+        ):
+            yield from evaluated(node)
         elif node.type == "variable_assignment":
             yield Command((":assignment", assignment_text(node)))
+            appended = any(child.type == "+=" for child in node.children)
+            assign(node.child_by_field_name("name"), node.child_by_field_name("value"), not appended)
         elif node.type in {"variable_name", "simple_variable_name"}:
             yield Command((":variable", literal(node)))
         elif node.type in {"declaration_command", "unset_command"}:
@@ -320,44 +420,80 @@ def python_facts(source):
     """
     import ast
     import textwrap
+    from collections import Counter
 
     try:
         tree = ast.parse(textwrap.dedent(source))
     except SyntaxError as exc:
         raise ParseError(f"Python（{exc.lineno}行{exc.offset}列）") from exc
 
+    # Names bound exactly once, with the expression they stand for.
+    constants: dict[str, ast.AST] = {}
+
+    def bind(target, value):
+        if isinstance(target, ast.Name):
+            constants[target.id] = value
+        elif isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple) and len(target.elts) == len(value.elts):
+            for pair in zip(target.elts, value.elts):
+                bind(*pair)
+
+    def through(name, read):
+        """Read what a name stands for. The name is hidden meanwhile, as it may refer to itself."""
+        value = constants.pop(name.id, None)
+        if value is None:
+            return None
+        try:
+            return read(value)
+        finally:
+            constants[name.id] = value
+
     def string(node):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return node.value
+        return through(node, string) if isinstance(node, ast.Name) else None
+
+    # In a path or a line that is partly known, "_" stands for each unknown part.
+    def joined(nodes, join):
+        parts = [literal_path(node) for node in nodes]
+        return None if set(parts) <= {None} else join(*("_" if part is None else part for part in parts))
 
     def literal_path(node):
-        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Add)):
-            left, right = literal_path(node.left), literal_path(node.right)
-            if left is None or right is None:
-                return None
-            return left + right if isinstance(node.op, ast.Add) else str(Path(left) / right)
+        if isinstance(node, ast.Name):
+            return through(node, literal_path)
+        if isinstance(node, ast.BinOp):
+            if isinstance(node.op, ast.Mod) and (text := string(node.left)) is not None:
+                return re.sub(r"%(?:\(\w+\))?[-#0 +]*[\d.*]*[a-zA-Z]", "_", text)
+            if isinstance(node.op, (ast.Div, ast.Add)):
+                add = isinstance(node.op, ast.Add)
+                return joined((node.left, node.right), lambda a, b: a + b if add else str(Path(a) / b))
+        if isinstance(node, ast.Attribute) and node.attr == "parent":
+            base = literal_path(node.value)
+            return None if base is None else str(Path(base).parent)
         if isinstance(node, ast.Call):
             name = resolve(dotted(node.func))
             if name in {"Path.home", "pathlib.Path.home"} and not node.args:
                 return "~"
+            if name in {"Path.cwd", "pathlib.Path.cwd", "os.getcwd"}:
+                return "."
             if name in {"Path", "pathlib.Path", "os.path.join", "posixpath.join", "ntpath.join"} and node.args:
-                parts = [literal_path(arg) for arg in node.args]
-                if None not in parts:
-                    return str(Path(*parts))
-            if name in {"os.path.expanduser", "os.fspath", "str"} and len(node.args) == 1:
+                return joined(node.args, lambda *parts: str(Path(*parts)))
+            if name in {"os.path.expanduser", "os.path.abspath", "os.fspath", "str"} and len(node.args) == 1:
                 return literal_path(node.args[0])
             if isinstance(node.func, ast.Attribute):
                 base = literal_path(node.func.value)
                 if base is not None:
-                    if node.func.attr == "expanduser" and not node.args:
+                    if node.func.attr in {"expanduser", "resolve", "absolute", "as_posix"}:
                         return base
                     if node.func.attr == "joinpath" and node.args:
-                        parts = [literal_path(arg) for arg in node.args]
-                        if None not in parts:
-                            return str(Path(base, *parts))
+                        return joined((node.func.value, *node.args), lambda *parts: str(Path(*parts)))
+                    if node.func.attr == "format":
+                        return re.sub(r"\{[^{}]*\}", "_", base)
             return None
-        if isinstance(node, ast.JoinedStr):  # an unknown part stands as a name of its own
-            return "".join(string(part) or "_" for part in node.values)
+        if isinstance(node, ast.JoinedStr):
+            return joined(
+                [part.value if isinstance(part, ast.FormattedValue) else part for part in node.values],
+                lambda *parts: "".join(parts),
+            )
         return string(node)
 
     def dotted(node):
@@ -380,18 +516,50 @@ def python_facts(source):
         return full + sep + tail if full and sep else (full or name)
 
     def argv(node):
-        """A literal command line: a list of strings, or one string split like a shell would."""
-        import shlex
-
+        """A command line: a list of words whose first one is known, or one string for a shell."""
+        if isinstance(node, ast.Name):
+            return through(node, argv)
         if isinstance(node, (ast.List, ast.Tuple)):
-            words = [string(item) for item in node.elts]
-            return None if None in words else words
-        if (line := string(node)) is not None:
-            try:
-                return shlex.split(line)
-            except ValueError:
-                return None
-        return None
+            words = []
+            for item in node.elts:
+                if isinstance(item, ast.Starred):
+                    more = argv(item.value)
+                    words.extend(more if isinstance(more, list) else ["_"])
+                    continue
+                called = resolve(dotted(item.func)) if isinstance(item, ast.Call) else ""
+                if resolve(dotted(item)) == "sys.executable":
+                    word = "python"
+                else:
+                    word = literal_path(item.args[0] if called == "shutil.which" and item.args else item)
+                words.append("_" if word is None else word)
+            return words if words and words[0] != "_" else None
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and isinstance(left := argv(node.left), list):
+            right = argv(node.right)
+            return left + (right if isinstance(right, list) else ["_"])
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "split":
+            return literal_path(node.args[0] if resolve(dotted(node.func)) == "shlex.split" else node.func.value)
+        return literal_path(node)
+
+    def environment(node):
+        """Whether a value is os.environ or a copy of it."""
+        if isinstance(node, ast.Name) and node.id in constants:
+            return through(node, environment)
+        name = resolve(dotted(node.func if isinstance(node, ast.Call) else node))
+        return name in {"os.environ", "os.environ.copy"} or (
+            isinstance(node, ast.Call) and name == "dict" and bool(node.args) and environment(node.args[0])
+        )
+
+    def set_names(node):
+        """Names of the variables that a mapping such as {**os.environ, "NAME": "1"} sets."""
+        if isinstance(node, ast.Name):
+            return through(node, set_names) or []
+        names = []
+        for part in ast.walk(node) if node else ():
+            if isinstance(part, ast.Dict):
+                names += [string(key) or "" for key in part.keys if key]
+            elif isinstance(part, ast.Call):
+                names += [kw.arg or "" for kw in part.keywords]
+        return names
 
     modules, files, urls, launched, variables = set(), [], [], [], []
     for node in ast.walk(tree):
@@ -407,8 +575,27 @@ def python_facts(source):
                 full = f"{node.module}.{alias.name}" if node.module else alias.name
                 modules.add(full)
                 bindings[alias.asname or alias.name] = full
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                bind(target, node.value)
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value:
+            bind(node.target, node.value)
+        elif isinstance(node, ast.withitem) and node.optional_vars:
+            bind(node.optional_vars, node.context_expr)
+        elif isinstance(node, ast.For) and getattr(getattr(node.iter, "func", None), "attr", "") in {
+            "glob",
+            "rglob",
+            "iterdir",
+        }:
+            bind(node.target, ast.BinOp(node.iter.func.value, ast.Div(), ast.Constant("_")))
+    bound = Counter(
+        node.arg if isinstance(node, ast.arg) else node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.arg) or isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    )
+    constants = {name: value for name, value in constants.items() if bound[name] == 1}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Subscript) and resolve(dotted(node.value)) == "os.environ":
+        if isinstance(node, ast.Subscript) and environment(node.value):
             variables.append(string(node.slice) or "")
         if isinstance(node, ast.Call):
             name = resolve(dotted(node.func))
@@ -456,9 +643,11 @@ def python_facts(source):
                     root = literal_path(keywords.get("root_dir"))
                     files.append((str(Path(root, path)) if root else path, None))
             # Path(...) and a / b are path objects. a + b is a str, whose methods touch no file.
-            elif (isinstance(owner, ast.Call) or isinstance(owner, ast.BinOp) and isinstance(owner.op, ast.Div)) and (
-                path := literal_path(owner)
-            ):
+            elif (
+                isinstance(owner, (ast.Call, ast.Name, ast.Attribute))
+                or isinstance(owner, ast.BinOp)
+                and isinstance(owner.op, ast.Div)
+            ) and (path := literal_path(owner)):
                 # str.replace takes two arguments, Path.replace one.
                 moving = method in {"rename", "replace"} and len(node.args) + len(node.keywords) == 1
                 if method == "open":
@@ -477,16 +666,24 @@ def python_facts(source):
                     if moving and (dest := literal_path(first or keywords.get("target"))):
                         files.append((dest, True))
             # requests.Session().get reaches the same library as requests.get.
-            client = resolve(dotted(owner.func if isinstance(owner, ast.Call) else owner))
+            client = constants.get(owner.id, owner) if isinstance(owner, ast.Name) else owner
+            client = resolve(dotted(client.func if isinstance(client, ast.Call) else client))
             if name in {"urlopen", "urllib.request.urlopen", "urllib.request.Request"} or (
                 (client.partition(".")[0] in {"requests", "httpx"} or client in {"session", "client"})
                 and method in {"get", "post", "put", "patch", "delete", "request"}
             ):
                 url = node.args[1] if method == "request" and len(node.args) > 1 else first
-                if value := string(url or keywords.get("url")):
+                if value := literal_path(url or keywords.get("url")):
                     urls.append(value)
-            if name in LAUNCHERS and (words := argv(first or keywords.get("args") or keywords.get("cmd"))):
-                launched.append(words)
+            if name == "os.environ.update":
+                variables += set_names(node) + set_names(first)
+            if name in LAUNCHERS:
+                variables += set_names(keywords.get("env"))
+                line = first or keywords.get("args") or keywords.get("cmd")
+                if name == "asyncio.create_subprocess_exec":
+                    line = ast.List(node.args)
+                if line := argv(line):
+                    launched.append(line)
     return modules, files, urls, launched, variables
 
 
@@ -506,4 +703,19 @@ PATH_CALLS = (
 LAUNCHERS = {
     f"subprocess.{name}"
     for name in ("run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput")
-} | {"os.system", "os.popen"}
+} | {"os.system", "os.popen", "asyncio.create_subprocess_exec", "asyncio.create_subprocess_shell"}
+
+
+def launched_commands(line):
+    """The commands of a line that python_facts found: a list of words, or a string for a shell."""
+    if isinstance(line, list):
+        return [Command(tuple(line))]
+    try:
+        return list(bash(line))
+    except ParseError:  # perhaps the syntax of cmd
+        import shlex
+
+        try:
+            return [Command(tuple(shlex.split(line)))]
+        except ValueError:
+            return []
