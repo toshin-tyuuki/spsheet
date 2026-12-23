@@ -127,10 +127,10 @@
 
 読み取りが `google_permission` か `google_not_found` で止まったら，対象のIDを確かめたうえで，人に次のどちらかを選んでもらう．AIは再試行しない．
 
-- 対象のファイルを[サービスアカウントに共有する](../user/agent-installation.md#share)
-- [自分のGoogleログインで読む](../user/agent-installation.md#login)．フォルダの棚卸しで保存したログインがあれば，次の依頼で，人へ承認を求める画面が開く
+- 対象のファイルを[サービスアカウントに共有する](../user/setup.md#share)
+- [自分のGoogleログインで読む](../user/inventory.md#login)．フォルダの棚卸しで保存したログインがあれば，次の依頼で，人へ承認を求める画面が開く
 
-`google_auth` は，サービスアカウントの認証の失敗か，棚卸しで保存したログインの期限切れを示す．後者なら，人が[同意し直す](../user/agent-installation.md#login)．
+`google_auth` は，サービスアカウントの認証の失敗か，棚卸しで保存したログインの期限切れを示す．後者なら，人が[同意し直す](../user/inventory.md#login)．
 
 ### 履歴DBで止まったとき
 

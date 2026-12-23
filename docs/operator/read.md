@@ -32,7 +32,7 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 
 ## ピボットテーブルを調べる
 
-各タブの [`pivot_tables`](../user/reference.md#pivots) を読む．`show` で絞る場合は `--section pivot_tables` を使う．空配列だけが取得済み0件を表す．項目がなければ `grid_extraction` を確認する．旧出力で有無を判断できない場合は，委任された範囲で再取得する．
+各タブの [`pivot_tables`](../user/advanced/reference.md#pivots) を読む．`show` で絞る場合は `--section pivot_tables` を使う．空配列だけが取得済み0件を表す．項目がなければ `grid_extraction` を確認する．旧出力で有無を判断できない場合は，委任された範囲で再取得する．
 
 `UNSUPPORTED` は未対応の設定を，`unsupported: true` は設定全体を解釈できなかったピボットを表す．表示された設定だけで集計を再現できるとは限らない．フィルタの選択値や計算フィールドの式はシート名や文字も共有する場合でも取得しない．この目的でシート名や文字も共有するよう求めない．集計結果を確認する場合は必要なセルだけを別途依頼する．
 
@@ -96,7 +96,7 @@ uv run --locked --no-sync spsheet-read show projects/案件名/data/structure-�
 
 ## 内容の解釈
 
-出力は `format_version: 2` で，各スプレッドシートの先頭に `overview` がある．該当のない節は省略され，シート名や文字を伏せる場合は情報保護のために省かれる項目もある．項目の一覧は[出力JSON](../user/reference.md#出力json)を参照する．
+出力は `format_version: 2` で，各スプレッドシートの先頭に `overview` がある．該当のない節は省略され，シート名や文字を伏せる場合は情報保護のために省かれる項目もある．項目の一覧は[出力JSON](../user/advanced/reference.md#出力json)を参照する．
 
 - **数式**　パターン，位置，件数，依存関係を調べる．概要に「参照未解決 nセル」「参照が曖昧 nセル」と出たら，そのシートの `formula_analysis_issues` を確認する．未解析・未取得を依存なしや正常とみなさない．`dynamic_references`，`unfollowed_import_ids`，`failed_imports` も必要に応じて確認する．1万文字を超える数式は `formula_too_long` として解析しない．配列数式の展開範囲は出力されない．仕様を確定できない式は人に確認する．
 - **エラー**　範囲が多い種別は主な20範囲に絞られ，省いた数が `ranges_omitted`，全セルの列別件数が `by_column` に入る．`by_column` は表示した範囲の分も含むので足し合わせない．`count` は全体の件数である．
