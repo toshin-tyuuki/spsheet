@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -19,6 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.as_posix()
 HOME = Path.home().as_posix()
 ALLOW = None
+HAS_PWSH = shutil.which("pwsh") is not None
+NO_PWSH = "PowerShell 7 (pwsh) is not installed"
+requires_pwsh = unittest.skipUnless(HAS_PWSH, NO_PWSH)
 
 
 def claude(tool, **args):
@@ -68,13 +72,20 @@ class HookCase(unittest.TestCase):
         # parser errors and both policy checks; discard this cache after the table.
         parse = guard.syntax.powershell
         sources = set()
-        for event, _normal, _developing in cases:
+        selected = []
+        for case in cases:
+            event = case[0]
             try:
                 op = guard.read_event(event)
             except Exception:
-                continue
-            if op.kind == "shell" and op.shell in {"pwsh", "powershell"} and op.text and not op.argv:
+                op = None  # Invalid events still need their refusal checked.
+            if op and op.kind == "shell" and op.shell in {"pwsh", "powershell"} and op.text and not op.argv:
+                if not HAS_PWSH:
+                    with self.subTest(event=event):
+                        self.skipTest(NO_PWSH)
+                    continue
                 sources.add(op.text)
+            selected.append(case)
 
         def parse_one(source):
             try:
@@ -97,7 +108,7 @@ class HookCase(unittest.TestCase):
             return commands
 
         with patch.object(guard.syntax, "powershell", lambda source: iter(cached(source))):
-            for event, normal, dev in cases:
+            for event, normal, dev in selected:
                 for developing, expected in ((False, normal), (True, dev)):
                     with self.subTest(event=event, developing=developing):
                         os.environ["SPSHEET_GUARD_DEV"] = "1" if developing else ""  # setUp restores it
@@ -112,6 +123,7 @@ class HookCase(unittest.TestCase):
 
 
 class ArgumentTest(HookCase):
+    @requires_pwsh
     def test_powershell_metadata(self):
         script = r"""
         $cmd = Get-Command Get-Content
@@ -133,7 +145,8 @@ class ArgumentTest(HookCase):
         expected = guard.PS_ALIASES | (guard.PS_WINDOWS_ALIASES if os.name == "nt" else {})
         self.assertEqual({k: v for k, v in aliases.items() if v in guard.PS_FILES}, expected)
 
-    def test_alias_scope(self):
+    @requires_pwsh
+    def test_powershell_alias_scope(self):
         parsed = list(guard.syntax.powershell("cp -LP a,b -Dest c; cp.exe a b; /bin/cp a b; sc x note"))
         for platform in ("nt", "posix"):
             with guard_platform(platform):
@@ -142,6 +155,8 @@ class ArgumentTest(HookCase):
                 self.assertEqual(
                     next(guard.commands(parsed[-1], windows_ps=True))[0], "set-content" if platform == "nt" else "sc"
                 )
+
+    def test_alias_scope(self):
         self.assertEqual(next(guard.commands(next(guard.syntax.bash("cp a b")))), ("cp", ["a", "b"]))
         self.assertEqual(next(guard.commands(guard.syntax.Command(("ni", "x")))), ("ni", ["x"]))
         for alias, cmdlet in (guard.PS_ALIASES | guard.PS_WINDOWS_ALIASES).items():
@@ -196,6 +211,7 @@ class ArgumentTest(HookCase):
             ]
         )
 
+    @requires_pwsh
     def test_cmdlet_arguments_and_roles(self):
         cases = [
             ("New-Item -Path a,b -Name x -Value note", [("a/x", True), ("b/x", True)]),
@@ -384,10 +400,13 @@ class ArgumentTest(HookCase):
             (guard.syntax.bash, sh("python - extra <<'PY'\nimport gspread\nPY")),
             (guard.syntax.powershell, ps("@'\nimport gspread\n'@ | python - extra")),
         ]:
-            (cmd,) = parser(event["tool_input"]["command"])
-            self.assertEqual(list(guard.commands(cmd)), [(":python", [cmd.stdin])])
-            self.assertEqual(cmd.stdin.strip(), "import gspread")
-            self.check([(event, "モジュール", ALLOW)])
+            with self.subTest(parser=parser.__name__):
+                if parser is guard.syntax.powershell and not HAS_PWSH:
+                    self.skipTest(NO_PWSH)
+                (cmd,) = parser(event["tool_input"]["command"])
+                self.assertEqual(list(guard.commands(cmd)), [(":python", [cmd.stdin])])
+                self.assertEqual(cmd.stdin.strip(), "import gspread")
+                self.check([(event, "モジュール", ALLOW)])
         self.check(
             [
                 (sh("python - guard.py <<'PY'\npass\nPY"), ALLOW, ALLOW),
@@ -1769,10 +1788,13 @@ class EventTest(HookCase):
             # Parsed fine but nested too deep: not a syntax error, so no invitation to resend.
             (sh(nested_shells(6)), "起動用コマンドの入れ子"),
         ):
-            reason = inspect_event(event)
-            self.assertIn("判定できなかった", reason)
-            self.assertIn(detail, reason)
-            self.assertTrue(reason.endswith(guard.STOP))
+            with self.subTest(event=event):
+                if event.get("tool_name") == "PowerShell" and not HAS_PWSH:
+                    self.skipTest(NO_PWSH)
+                reason = inspect_event(event)
+                self.assertIn("判定できなかった", reason)
+                self.assertIn(detail, reason)
+                self.assertTrue(reason.endswith(guard.STOP))
         with patch.object(guard.syntax.subprocess, "run", side_effect=FileNotFoundError("pwsh")):
             reason = inspect_event(ps("Get-Content README.md"))
             self.assertIn("判定できなかった", reason)
@@ -1820,6 +1842,8 @@ class EventTest(HookCase):
         ):
             for mode in ("", "1"):
                 with self.subTest(event=event, mode=mode), patch.dict(os.environ, SPSHEET_GUARD_DEV=mode):
+                    if event["tool_name"] == "PowerShell" and not HAS_PWSH:
+                        self.skipTest(NO_PWSH)
                     reason = inspect_event(event)
                     self.assertRegex(reason, location)
                     self.assertNotIn("PRIVATE_CANARY", reason)
@@ -2188,21 +2212,24 @@ class EventTest(HookCase):
         # The names Muse Code 1.5.1 passes to a hook.
         names = {"COMSPEC", "PATH", "PATHEXT", "PROMPT", "SYSTEMROOT", "TEMP", "TMP", "WINDIR"}
         env = {k: v for k, v in os.environ.items() if k.upper() in names | (set() if os.name == "nt" else {"HOME"})}
-        for command, denied in [("spsheet-auto manage", True), ("git status", False)]:
-            event = claude("powershell", command=command)
-            proc = subprocess.run(
-                hook["command"],
-                shell=True,
-                cwd=ROOT,
-                env=env,
-                input=json.dumps(event),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                timeout=30,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual("人だけ" in str(json.loads(proc.stdout or "{}")), denied, proc.stdout)
+        with self.subTest(tool="powershell"):
+            if not HAS_PWSH:
+                self.skipTest(NO_PWSH)
+            for command, denied in [("spsheet-auto manage", True), ("git status", False)]:
+                event = claude("powershell", command=command)
+                proc = subprocess.run(
+                    hook["command"],
+                    shell=True,
+                    cwd=ROOT,
+                    env=env,
+                    input=json.dumps(event),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual("人だけ" in str(json.loads(proc.stdout or "{}")), denied, proc.stdout)
         fallback = subprocess.run(hook["onFailure"]["command"], shell=True, env=env, capture_output=True, timeout=30)
         self.assertEqual(fallback.returncode, 2)  # exit code 2 denies the call
 
@@ -2280,6 +2307,10 @@ class EventTest(HookCase):
                         if antigravity
                         else {"tool_name": tool, "tool_input": {"command": cmd}}
                     )
+                    if cmd and not HAS_PWSH and guard.read_event(event).shell in {"pwsh", "powershell"}:
+                        with self.subTest(folder=folder, cmd=cmd):
+                            self.skipTest(NO_PWSH)
+                        continue
                     started.append(
                         (
                             folder,

@@ -34,10 +34,11 @@ def prepare():
 def run(names):
     output = io.StringIO()
     result = unittest.TextTestRunner(output, buffer=True).run(unittest.defaultTestLoader.loadTestsFromNames(names))
-    skipped = len(result.skipped)
+    subskips = sum(hasattr(test, "test_case") for test, _ in result.skipped)
+    skipped = len(result.skipped) - subskips
     if any(not isinstance(test, unittest.TestCase) for test, _reason in result.skipped):
         skipped = len(names)  # setUpClass skipped the batch before any test was counted
-    return result.testsRun, skipped, result.wasSuccessful(), output.getvalue(), result.collectedDurations
+    return result.testsRun, skipped, subskips, result.wasSuccessful(), output.getvalue(), result.collectedDurations
 
 
 def main():
@@ -54,11 +55,12 @@ def main():
         classes.setdefault(type(test), []).append(test.id())
     batches = [names[i : i + BATCH] for names in classes.values() for i in range(0, len(names), BATCH)]
     expected = sum(map(len, batches))
-    ran = skipped = 0
+    ran = skipped = subskipped = 0
     failed, durations = False, []
     with ProcessPoolExecutor(args.jobs, initializer=prepare) as pool:
         for done in as_completed([pool.submit(run, names) for names in batches]):
-            count, skips, successful, output, times = done.result()
+            count, skips, subskips, successful, output, times = done.result()
+            subskipped += subskips
             ran, skipped = ran + max(count, skips), skipped + skips
             durations += times
             if not successful:
@@ -66,8 +68,9 @@ def main():
                 print(output)
     for name, seconds in sorted(durations, key=lambda item: -item[1])[:10]:
         print(f"{seconds:6.2f}s  {name}")
+    extra = f", {subskipped} subtests skipped" if subskipped else ""
     print(
-        f"{ran}/{expected} tests, {skipped} skipped, {time.monotonic() - started:.1f}s: "
+        f"{ran}/{expected} tests, {skipped} skipped{extra}, {time.monotonic() - started:.1f}s: "
         f"{'FAILED' if failed or ran != expected or not ran else 'OK'}"
     )
     return 1 if failed or ran != expected or not ran else 0

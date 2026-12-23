@@ -23,6 +23,8 @@ Pythonのコードは，コミット前にRuffで整形する．規則と版は 
 
 `scripts/run_tests.py` は `python -m unittest discover -s tests` と同じテストを複数のプロセスで並列に実行し，失敗の内容と，時間のかかったテストを表示する．並列数は `-j`，対象のファイルは `-p` で変えられる．
 
+PATHに `pwsh` がない場合，フックの試験ではPowerShell 7の起動が必要なテストとサブテストだけをスキップする．PowerShellの構文解析や別名の扱いを変更したときは，`pwsh` が使える環境でも試験する．
+
 テストファイルを個別に実行するときは `discover` を使い，`-p` でファイルを指定する．テストは `tk_support` などの補助を `tests/` 直下から読み込むため，`python -m unittest tests.test_write` の形では読み込みに失敗する．
 
 ```text
