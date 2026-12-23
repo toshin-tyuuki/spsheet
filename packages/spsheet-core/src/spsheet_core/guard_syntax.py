@@ -223,7 +223,8 @@ def import_statements(source):
 
 
 def python_facts(source):
-    """Return imported/used names, literal file operands and network call arguments.
+    """Return imported/used names, literal file operands, network call arguments, command lines and
+    the names of environment variables, "*" when all their values are shown.
 
     A file operand is (path, writes). writes is None for a path whose contents are enumerated.
     """
@@ -265,6 +266,8 @@ def python_facts(source):
                         if None not in parts:
                             return str(Path(base, *parts))
             return None
+        if isinstance(node, ast.JoinedStr):  # an unknown part stands as a name of its own
+            return "".join(string(part) or "_" for part in node.values)
         return string(node)
 
     def dotted(node):
@@ -300,7 +303,7 @@ def python_facts(source):
                 return None
         return None
 
-    modules, files, urls, launched = set(), [], [], []
+    modules, files, urls, launched, variables = set(), [], [], [], []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             modules.update(alias.name for alias in node.names)
@@ -315,6 +318,8 @@ def python_facts(source):
                 modules.add(full)
                 bindings[alias.asname or alias.name] = full
     for node in ast.walk(tree):
+        if isinstance(node, ast.Subscript) and resolve(dotted(node.value)) == "os.environ":
+            variables.append(string(node.slice) or "")
         if isinstance(node, ast.Call):
             name = resolve(dotted(node.func))
             if name:
@@ -332,7 +337,23 @@ def python_facts(source):
                     files.append((path, False))
             owner = node.func.value if isinstance(node.func, ast.Attribute) else None
             method = getattr(node.func, "attr", "")
-            if name in {"open", "io.open"}:
+            if name in PATH_CALLS:
+                roles = PATH_CALLS[name]
+                for i, (key, writes) in enumerate(roles):
+                    if path := literal_path(node.args[i] if len(node.args) > i else keywords.get(key)):
+                        files.append((path, writes))
+            elif name == "os.open":
+                if path := literal_path(first or keywords.get("path")):
+                    flags = node.args[1] if len(node.args) > 1 else keywords.get("flags")
+                    files.append((path, bool(flags and re.search(r"O_(?:WRONLY|RDWR|CREAT)", ast.unparse(flags)))))
+            elif name in {"os.getenv", "os.putenv", "os.unsetenv"} or name.startswith("os.environ."):
+                every = name in {"os.environ.items", "os.environ.values"}
+                variables.append("*" if every else string(first or keywords.get("key")) or "")
+            elif name in {"print", "pprint.pprint", "json.dumps"}:
+                shown = first.args[0] if isinstance(first, ast.Call) and first.args else first
+                if resolve(dotted(shown)) == "os.environ":
+                    variables.append("*")
+            elif name in OPENERS:
                 path = literal_path(first or keywords.get("file"))
                 mode = node.args[1] if len(node.args) > 1 else keywords.get("mode")
                 if path:
@@ -376,9 +397,22 @@ def python_facts(source):
                     urls.append(value)
             if name in LAUNCHERS and (words := argv(first or keywords.get("args") or keywords.get("cmd"))):
                 launched.append(words)
-    return modules, files, urls, launched
+    return modules, files, urls, launched, variables
 
 
+OPENERS = {"open", "io.open", "builtins.open", "codecs.open", "io.FileIO", "zipfile.ZipFile"} | {
+    f"{name}.open" for name in ("gzip", "bz2", "lzma", "tarfile")
+}
+# Calls that change files by path: the keyword and whether it is written, for each leading argument.
+PATH_CALLS = (
+    {f"os.{name}": (("path", True),) for name in ("remove", "unlink", "rmdir", "mkdir", "truncate")}
+    | {f"os.{name}": (("name", True),) for name in ("makedirs", "removedirs")}
+    | {f"os.{name}": (("src", True), ("dst", True)) for name in ("rename", "replace")}
+    | {f"os.{name}": (("src", False), ("dst", True)) for name in ("link", "symlink")}
+    | {f"shutil.{name}": (("src", False), ("dst", True)) for name in ("copy", "copy2", "copyfile", "copytree")}
+    | {"shutil.move": (("src", True), ("dst", True)), "shutil.rmtree": (("path", True),)}
+    | {"sqlite3.connect": (("database", True),)}
+)
 LAUNCHERS = {
     f"subprocess.{name}"
     for name in ("run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput")

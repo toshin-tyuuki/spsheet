@@ -168,10 +168,10 @@ def build_bundle(data, omitted_books, omitted_scripts, pseudonyms):
 
     scripts = {entry["id"]: entry for entry in data["scriptFiles"]}
     containers = {entry["id"]: entry for key in ("spreadsheets", "forms") for entry in data[key]}
-    unverified = 0
+    unverified = set()
     for project in data["scriptProjects"]:
         if project["status"] != "ok" and project["scriptId"] not in scripts:
-            unverified += 1  # 親が分からず，フォルダの中にあるとは言えない．
+            unverified.add(project["scriptId"])  # 親が分からず，フォルダの中にあるとは言えない．
             continue
         base = scripts.get(project["scriptId"], {})
         scripts[project["scriptId"]] = {
@@ -184,6 +184,7 @@ def build_bundle(data, omitted_books, omitted_scripts, pseudonyms):
             "containerId": project["parentId"],
             "executions": project["executions"],
         }
+    counts["omitted_scripts"] = len(omitted_scripts - unverified)
     for entry in scripts.values():
         if entry["id"] in omitted:
             continue
@@ -229,11 +230,11 @@ def build_bundle(data, omitted_books, omitted_scripts, pseudonyms):
             "unreadableDriveEntries": summary["skipped_drive_entries"],
             "contentMissing": counts["missing"],
             "scriptIdsChecked": summary["script_ids_requested"],
-            "scriptIdsUnverified": unverified,
+            "scriptIdsUnverified": len(unverified),
             "omittedByPolicy": {
                 "spreadsheets": len(omitted_books - _forms(data)),
                 "forms": len(omitted_books & _forms(data)),
-                "scripts": len(omitted_scripts),
+                "scripts": counts["omitted_scripts"],
             },
         },
         "notes": [
@@ -371,7 +372,7 @@ def _confirm_and_share(store, project, data, ask):
             f"GASのソース　{counts['script']}件（構文などの理由で本文を渡さないファイル {counts['withheld']}件）\n"
             f"本文を取得できておらず，一覧だけを渡す対象　{counts['missing']}件\n"
             f"許可設定により除いた対象　スプレッドシート {len(omitted[0] - _forms(data))}件，"
-            f"フォーム {len(omitted[0] & _forms(data))}件，GAS {len(omitted[1])}件\n"
+            f"フォーム {len(omitted[0] & _forms(data))}件，GAS {counts['omitted_scripts']}件\n"
             f"認証情報として伏せた箇所　{counts['secret']}件"
         )
         if counts["old_headers"]:

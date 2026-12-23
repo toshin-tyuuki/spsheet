@@ -97,6 +97,21 @@ class RemovalObserveTest(unittest.TestCase):
 
 
 class ChangesTest(unittest.TestCase):
+    def test_a_formula_may_be_laid_out_over_several_lines(self):
+        formula = "=LET(\n\tx, A1,\n\tx*2\n)"
+        for change in (
+            op("write", range="B2", values=[[{"formula": formula}]]),
+            op("conditional", range="A1:A2", formula=formula, style={"bold": True}),
+            op("validation", range="A1:A2", type="CUSTOM_FORMULA", values=[formula]),
+        ):
+            with self.subTest(change["op"]):
+                batch = compile_changes(plan(change), metadata())
+                self.assertIn(json.dumps(formula), json.dumps(batch.requests))
+                self.assertFalse(any("\n" in line for line in batch.lines))
+        for bad in ("=A1\r\n", "=A1\u200b", "=\u202eA1"):
+            with self.subTest(bad), self.assertRaises(ReviewError):
+                plan(op("write", range="B2", values=[[{"formula": bad}]]))
+
     @staticmethod
     def pivot_metadata(source):
         meta = metadata("COMMENTS_VIEW_MODE_INCLUDED")
@@ -1314,12 +1329,15 @@ class Stage1OperationsTest(unittest.TestCase):
         meta = self.meta_with(merges=[existing])
         batch = compile_changes(plan(op("merge", range="A1:C1", mode="MERGE_ROWS")), meta)
         self.assertEqual(batch.requests[0]["mergeCells"]["mergeType"], "MERGE_ROWS")
-        self.assertIn("全体を結合", compile_changes(plan(op("merge", range="A1:B2", mode="MERGE_ALL")), meta).lines[0])
+        for area in ("A1:B2", "A1:C1", "A1:A3"):
+            batch = compile_changes(plan(op("merge", range=area, mode="MERGE_ALL")), meta)
+            self.assertIn("全体を結合", batch.lines[0])
         batch = compile_changes(plan(op("unmerge", range="A5:C5")), meta)
         self.assertEqual(batch.requests[0]["unmergeCells"]["range"]["endRowIndex"], 5)
         for change, probe_meta in (
             (op("merge", range="A1:C1", mode="ALL"), meta),
-            (op("merge", range="A1:C1", mode="MERGE_ALL"), meta),
+            (op("merge", range="A1", mode="MERGE_ALL"), meta),
+            (op("merge", range=None, mode="MERGE_ALL"), meta),
             (op("merge", range="A5:C6", mode="MERGE_ROWS"), meta),
             (op("unmerge", range="A1:C1"), meta),
         ):

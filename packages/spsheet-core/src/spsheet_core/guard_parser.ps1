@@ -40,6 +40,10 @@ $items = foreach ($node in $tree.FindAll({param($n) $true}, $true)) {
         InvokeMemberExpressionAst {
             if ($node.Member.Value -eq 'SetEnvironmentVariable' -and $node.Arguments.Count) {
                 @{assignment=(LiteralText $node.Arguments[0])}
+            } elseif ($node.Member.Value -eq 'GetEnvironmentVariable' -and $node.Arguments.Count) {
+                @{variable=(LiteralText $node.Arguments[0])}
+            } elseif ($node.Member.Value -eq 'GetEnvironmentVariables') {
+                @{variable='env:'}
             }
         }
         VariableExpressionAst {

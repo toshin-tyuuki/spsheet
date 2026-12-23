@@ -39,13 +39,14 @@ UNKNOWN = "〈不明〉"
 # Ordinary words, dates and numbers, as in "Basic Vocabulary" and "Token Economy2026".
 _WORD = r"(?:(?:[A-Z]?[a-z]{1,20}(?:[A-Z][a-z]{2,20})*|[A-Z]{1,20})\d{0,8}|\d{1,8})"
 _WORDS = rf"{_WORD}(?:[._~+/=-]+{_WORD})*[._~+/=-]*(?![A-Za-z0-9._~+/=-])"
+_REST = r"[^\s\"'<>`]"  # the rest of an address, not the quote or the argument after it
 SECRET_PATTERNS = re.compile(
     "|".join(
         [
             r"xox[abposre]-[0-9A-Za-z-]{8,}",
             r"xapp-\d-[0-9A-Za-z-]{8,}",
-            r"(?i:https?://hooks\.slack\.com/\S+)",
-            r"(?i:https?://(?:www\.)?discord(?:app)?\.com/api/webhooks/\S+)",
+            rf"(?i:https?://hooks\.slack\.com/{_REST}+)",
+            rf"(?i:https?://(?:www\.)?discord(?:app)?\.com/api/webhooks/{_REST}+)",
             r"AIza[0-9A-Za-z_-]{30,}",
             r"(?:AKIA|ASIA)[0-9A-Z]{16}",
             r"gh[pousr]_[A-Za-z0-9]{30,}",
@@ -61,7 +62,8 @@ SECRET_PATTERNS = re.compile(
             rf"(?i:\b(?:basic|token)\s+)(?!{_WORDS})[A-Za-z0-9._~+/=-]{{8,}}",
             r"(?i:\b(?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?token|client[-_]?secret)"
             r"\s*[:=]\s*[\"']?[^\s\"',;&]{4,})",
-            r"(?i:[a-z][a-z0-9+.-]{0,30}://[^/\s:@]+:[^/\s@]+@\S*)",  # unbounded, a long word takes quadratic time
+            # unbounded, a long word takes quadratic time
+            rf"(?i:[a-z][a-z0-9+.-]{{0,30}}://[^/\s:@]+:[^/\s@]+@{_REST}*)",
         ]
     )
 )
@@ -76,6 +78,9 @@ URL = re.compile(r"https?://[^\s\"'<>`]+", re.I)
 WHOLE_URL = re.compile(r"https?://\S+", re.I)
 GAP = "\0"  # stands for a part of a joined text that is not known
 TOKEN = re.compile(r"[A-Za-z0-9+/=_.~-]{20,}")
+# An address of words, numbers and versions, as in v2/bot/message/push. Together they only look random.
+_STEP = r"(?:v\d{1,2}(?:(?:alpha|beta|rc)\d{0,2})?|[A-Z]?[a-z]{1,30}(?:[A-Z][a-z]{1,20})*|[A-Z]{1,20}|\d{1,12})"
+PLAIN_PATH = re.compile(rf"/*{_STEP}(?:[/._=-]+{_STEP})*[/.]*")
 A1 = re.compile(r"\$?[A-Z]{1,3}\$?\d*(?::\$?[A-Z]{1,3}\$?\d*)?|\$?\d+:\$?\d+|R\d*C\d*(?::R\d*C\d*)?")
 # Fragments of A1 references split around ${...}, e.g. "!A1:B2", "A1:", ":C", "!A", "$10".
 _A1_PART = r"(?:\$?[A-Z]{1,3}\$?\d*|\$?\d+)"
@@ -136,6 +141,7 @@ SECRET_ARGUMENT_METHODS = {
 }
 MARKER = re.compile(r"(__spsheet_scriptlet_\d+__)")  # stands for a scriptlet while its page is processed
 SCRIPTLET = re.compile(r"<\?(=|!=)?([\s\S]*?)\?>")
+CUT = "\n__spsheet_cut__;\n"  # stands for the HTML between two scriptlets
 LIMIT = 1_000_000
 EXHAUSTED = "値の追跡に予算を超える手数が必要なため，本文を共有しません．"
 
@@ -521,7 +527,11 @@ class Redactor:
         checked = rest.replace(SECRET, "")
         if sheet:
             checked = checked.replace(sheet.group(1), "")
-        if contains_secret(checked) or contains_secret(unquote_plus(checked)):
+        if any(
+            SECRET_PATTERNS.search(form)
+            or any(high_entropy(found) and not PLAIN_PATH.fullmatch(found) for found in TOKEN.findall(form))
+            for form in (checked, unquote_plus(checked))
+        ):
             self.counts["secret"] += 1
             return base + "/" + SECRET
         return base + rest if hidden else value
@@ -529,8 +539,14 @@ class Redactor:
     def free_text(self, value: str) -> str:
         """Full disclosure: keep the text, hiding credentials and URL secrets inside it."""
         value = SECRET_PATTERNS.sub(lambda m: self.secret(), value)
-        value = URL.sub(lambda m: self.url(m.group(0)), value)
-        return TOKEN.sub(lambda m: self.secret() if high_entropy(m.group(0)) else m.group(0), value)
+        shown, end = [], 0
+        for found in [*URL.finditer(value), None]:
+            around = value[end : found.start() if found else None]
+            shown.append(TOKEN.sub(lambda m: self.secret() if high_entropy(m.group(0)) else m.group(0), around))
+            if found:
+                shown.append(self.url(found.group(0)))  # judges its own parts
+                end = found.end()
+        return "".join(shown)
 
     def safe_constant(self, value: str) -> bool:
         return (
@@ -720,7 +736,7 @@ class Redactor:
             return self.url(value)
         if kind == "sheet":
             existing = method != "insertSheet"
-            label = self.sheet_label(book if existing else None, value)
+            label = self.sheet_label(book if existing or self.context.reveals(book) else None, value)
             self.refer(
                 node,
                 method,
@@ -1045,12 +1061,13 @@ class _Html(HTMLParser):
 
     def tag(self, tag, attrs, end):
         parts = [tag]
-        for key, value in attrs:
-            if not re.fullmatch(r"[\w:.-]+", key):
+        for written, value in attrs:
+            if not re.fullmatch(r"[\w:.-]+", written):
                 raise Withheld("HTMLの属性を解析できません．")
             if value is None:
-                parts.append(key)
+                parts.append(written)
                 continue
+            key = MARKER.sub("", written)  # <a <? if (x) { ?>href="..."<? } ?>>
             if key.startswith("on"):
                 replaced = self.code(value)
             elif "__spsheet_scriptlet_" in value:
@@ -1072,13 +1089,18 @@ class _Html(HTMLParser):
                 replaced = value
             else:
                 replaced = self.value(value)
-            parts.append(f'{key}="{replaced.replace(chr(34), "&quot;")}"')
+            parts.append(f'{written}="{replaced.replace(chr(34), "&quot;")}"')
         return "<" + " ".join(parts) + end
 
     def code(self, value):
         result = script(self.redactor.name, value, self.redactor.scripts)
         if result.text is None:
-            return self.redactor.secret() if contains_secret(value) else self.redactor.hidden("text", value, "コード")
+            r = self.redactor
+            hide = contains_secret(value) or _joined_hides_secret(value, url_attr=False)
+            return around_markers(
+                value,
+                lambda part: (r.secret() if hide else r.hidden("text", part, "コード")) + "\n" * part.count("\n"),
+            )
         self.redactor.merge(result)
         return result.text
 
@@ -1140,24 +1162,36 @@ class _Html(HTMLParser):
         raise Withheld("HTMLの宣言を解析できません．")
 
 
+def scriptlets(source: str) -> list[str]:
+    """The code of a page's scriptlets, one text each, or one text joined by CUT when a statement goes on
+    across the HTML between them, as in <? if (x) { ?>...<? } ?>. A printed expression is put in ( )."""
+    found = [
+        "(" + re.sub(r";\s*$", "", match[2]) + ")" if match[1] else match[2] for match in SCRIPTLET.finditer(source)
+    ]
+    return [CUT.join(found)] if any(parse(code)[0].root_node.has_error for code in found) else found
+
+
 def html(name: str, source: str, scripts: Scripts) -> Result:
     """Scriptlets (<? ?>, <?= ?>, <?!= ?>) are code; they are processed as script and put back in place."""
     redactor = Redactor(scripts, name)
     pieces = {}
+    shown = []
+    for code in scriptlets(source):
+        processed = script(name, code, scripts)
+        if processed.text is None:
+            return Result(name, None, processed.reason)
+        redactor.merge(processed)
+        shown.extend(processed.text.split(CUT))
+    if len(shown) != len(SCRIPTLET.findall(source)):
+        return Result(name, None, "HTMLとスクリプトの境界を解析できません．")
 
     def stash(match):
         marker = f"__spsheet_scriptlet_{len(pieces)}__"
-        code = match.group(2)
-        if (match.group(1) or "") in ("=", "!="):
-            processed = script(name, "(" + code + ")", scripts)
-            body = processed.text[1:-1] if processed.text is not None else None
-        else:
-            processed = script(name, code, scripts)
-            body = processed.text
-        if body is None:
-            raise Withheld(processed.reason)
-        redactor.merge(processed)
-        pieces[marker] = f"<?{match.group(1) or ''}{body}?>"
+        body = shown[len(pieces)]
+        if match[1]:
+            end = re.search(r";\s*$", match[2])
+            body = match[1] + body[1:-1] + (end[0] if end else "")
+        pieces[marker] = f"<?{body}?>"
         return marker
 
     try:
@@ -1184,16 +1218,16 @@ def process(files: dict[str, str], context: Context) -> list[Result]:
         if name.lower().endswith((".gs", ".js")) and len(source) <= LIMIT:
             trees[name] = parse(source)
     # Scriptlets run with the project's global scope, so what they assign counts too.
-    scriptlets = [
-        parse(match.group(2))[0]
+    pages = [
+        parse(code)[0]
         for name, source in files.items()
         if len(source) <= LIMIT and name.lower().endswith((".html", ".htm"))
-        for match in SCRIPTLET.finditer(source)
+        for code in scriptlets(source)
     ]
     try:
         scripts = Scripts(
             context,
-            [tree for tree, _ in trees.values()] + [tree for tree in scriptlets if not tree.root_node.has_error],
+            [tree for tree, _ in trees.values()] + [tree for tree in pages if not tree.root_node.has_error],
         )
     except gas_scope.Exhausted, RecursionError:
         scripts = None

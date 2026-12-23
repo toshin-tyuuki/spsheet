@@ -145,6 +145,7 @@ gc.open_by_key("synthetic-%s" % "book")
             "CONFIG.setdefault('book', 'syntheticbook1234567891')",
             "CONFIG['book'] += '-later'",
             "del CONFIG['book']",
+            "alias = CONFIG\nother = alias\nother['book'] = 'syntheticbook1234567891'",
         )
         for mutation in mutations:
             with self.subTest(mutation=mutation):

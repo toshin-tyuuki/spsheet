@@ -2024,6 +2024,9 @@ class CellReview:
             self._advance_search()
             return
         added = run.last_added
+        for key in added:
+            if self.store.is_loaded(*key) and self.store.get(*key) != run.matches[key]:
+                self.store.forget_row(*key[:2])  # changed since the row was read: adding it has to read it again
         if added:
             self.grid.add_matches(added)
         if index == self._search_active:

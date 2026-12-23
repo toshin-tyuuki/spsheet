@@ -379,6 +379,16 @@ class PivotReauditDisplayTest(unittest.TestCase):
         bare.compiled.clear()
         self.assertEqual("\n".join(row for _number, row in observed_rows(proposal, bare, previous)), shown)
 
+    def test_a_pivot_beside_its_source_can_be_updated(self):
+        change = dict(source="明細", area="A2:C50", groups=["A"], metrics=[["SUM", "C", "合計"]])
+        for anchor, row, column in (("D2", 1, 3), ("A1", 0, 0), ("A51", 50, 0)):
+            batch = compile_changes(self.plan(self.op("pivotUpdate", "明細", range=anchor, **change)))
+            start = {"sheetId": 0, "rowIndex": row, "columnIndex": column}
+            self.assertEqual(batch.requests[0]["updateCells"]["start"], start)
+        for anchor in ("A2", "C50"):
+            with self.subTest(anchor), self.assertRaises(ReviewError):
+                compile_changes(self.plan(self.op("pivotUpdate", "明細", range=anchor, **change)))
+
     def test_compile_reorders_value_bucket_with_metrics(self):
         old = {
             "source": {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 50, "startColumnIndex": 0, "endColumnIndex": 4},

@@ -140,14 +140,14 @@ def listen():
     directory = projects.direct(receiver.FOLDER)
     directory.mkdir(mode=0o700, exist_ok=True)
     with access.exclusive(directory), socket.socket() as listener:
-        listener.bind((receiver.HOST, 0))
-        listener.listen(1)
-        listener.settimeout(0.5)
         key = secrets.token_bytes(32)
         session = receiver.SESSION
-        # Replace stale sessions after a crash. The lock prevents two publishers.
+        # Replace or remove stale sessions after a crash. The lock prevents two publishers.
         temp = directory / secrets.token_hex(16)
         try:
+            listener.bind((receiver.HOST, 0))
+            listener.listen(1)
+            listener.settimeout(0.5)
             with open(temp, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
                 f.write(receiver.encode([listener.getsockname()[1], key.hex()]))
             temp.replace(session)

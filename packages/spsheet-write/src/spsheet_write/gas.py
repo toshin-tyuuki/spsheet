@@ -44,7 +44,11 @@ ADDABLE = (".gs", ".js", ".html")
 MAX_EDITS = 200
 MAX_DIFF_WORK = 3_000_000  # token pairs looked at in one comparison, well under a second
 STANDALONE = share.STANDALONE
-MARKER = re.compile(r"〈[^〉\n]{0,80}〉|<spreadsheet-[0-9a-f]{6,}>|(?:シート|名前付き範囲)_[0-9a-f]{12,}")
+# The labels sharing puts in place of a value. Other text in 〈 〉 is the author's own.
+MARKER = re.compile(
+    r"〈(?:秘密|不明|コメント|パス|クエリ|伏せ字|数式を非開示|除いた対象のID|仮名\d+|[^〈〉\s_]{1,20}_[0-9a-f]{6,})〉"
+    r"|<spreadsheet-[0-9a-f]{6,}>|(?:シート|名前付き範囲)_[0-9a-f]{12,}"
+)
 TOKENS = re.compile(MARKER.pattern + r"|\w+|\s+|[^\w\s]")
 UNSAFE = re.compile(r"[\\'\"`\n\r  ]|\$\{")
 REVEALS = (
@@ -156,6 +160,26 @@ def _changes(before, after, replaceable=lambda start, end: True):
                 inner = [(0, b - a, 0, d - c)]
             found.extend((a + k1, a + k2, c + l1, c + l2) for k1, k2, l1, l2 in inner)
     return [(i1 + head, i2 + head, j1 + head, j2 + head) for i1, i2, j1, j2 in found]
+
+
+def _whole(regions, inside):
+    """The regions, taken out to the edges of the hidden tokens they end in and joined where they meet.
+
+    inside(i) is the (start, end) index of the hidden token that index i splits, or None. The last
+    item of each result says whether the region was taken out. Tokens between two regions are equal.
+    """
+    found = []
+    for i1, i2, j1, j2 in regions:
+        first, last = inside(i1), inside(i2)
+        start, stop = first[0] if first else i1, last[1] if last else i2
+        if found and start <= found[-1][1]:
+            found[-1][1], found[-1][3], found[-1][5] = stop, i2, j2
+        else:
+            found.append([start, stop, i1, i2, j1, j2])
+    return [
+        (start, stop, j1 - (i1 - start), j2 + (stop - i2), start < i1 or i2 < stop)
+        for start, stop, i1, i2, j1, j2 in found
+    ]
 
 
 def _lines(tokens):
@@ -337,6 +361,11 @@ class Script:
         if self.out[i] == offset:
             return self.orig[i]
         return self.orig[i] + offset - self.out[i] if self.verbatim[i] else None
+
+    def hidden(self, offset):
+        """The shared (start, end) of the hidden token around an offset, or None at an edge or in plain text."""
+        i = bisect_right(self.out, offset) - 1
+        return None if self.out[i] == offset or self.verbatim[i] else (self.out[i], self.out[i + 1])
 
 
 @dataclass
@@ -589,16 +618,26 @@ class Change:
                 f"変更 {number}：{name} の変更範囲は，伏せ字や仮名を含み，大きすぎて比べられません．変更する箇所ごとに分けてください．",
                 reason="request_invalid",
             ) from None
-        for i1, i2, j1, j2 in regions:
+        index = {offset: i for i, offset in enumerate(offsets)}
+
+        def inside(i):
+            """The hidden token around a place, as in the quotes that '〈秘密〉' and its replacement share."""
+            span = script.hidden(offsets[i])
+            return (index[span[0]], index[span[1]]) if span and index.keys() >= set(span) else None
+
+        for i1, i2, j1, j2, widened in _whole(regions, inside):
             first, last = script.position(offsets[i1]), script.position(offsets[i2])
+            kept = set(MARKER.findall("".join(before[i1:i2]))) & set(after[j1:j2]) if widened else set()
+            # A sheet's name beside the change, as in 'シート_…'!B2, is restored. Other labels stand for the whole text.
             check(
-                first is not None and last is not None,
+                first is not None and last is not None and not any(re.match("〈(?!未解決)", label) for label in kept),
                 f"変更 {number}：{name} の伏せ字・仮名の一部だけを変更しています．伏せた値はまとめて残すか置き換えてください．",
             )
             for i in range(bisect_left(script.orig, first), bisect_left(script.orig, last)):
-                if not script.verbatim[i] and script.orig[i + 1] <= last:
+                token = script.text[script.out[i] : script.out[i + 1]]
+                if not script.verbatim[i] and script.orig[i + 1] <= last and kept.isdisjoint(MARKER.findall(token)):
                     edit.hidden_removed += 1
-                    edit.secrets_removed += gas_redact.SECRET in script.text[script.out[i] : script.out[i + 1]]
+                    edit.secrets_removed += gas_redact.SECRET in token
             edit.hunks.append((first, last, (offsets[i1], start), *self._restore(edit, "".join(after[j1:j2]), aliases)))
         return edit
 
@@ -624,13 +663,22 @@ class Change:
 
         pieces are the new redaction's (original, shared) tokens. A token outside the edits must be
         the same token as before, and if it was hidden, hidden with the same text. A token in an edit
-        is the AI's own text; one that holds a restored value must read exactly as the AI wrote it.
+        is the AI's own text, with text shared as written around it, as in a line turned into a comment;
+        one that holds a restored value must read exactly as the AI wrote it.
         """
-        before, pos = {}, 0
+        before, unseen, pos = {}, [], 0
         for original, shown in self.pieces.get(name, ()):
             if original:  # an empty gap carries nothing, and would hide the token at the same offset
                 before[pos] = (original, shown)
+                if original != shown:
+                    unseen.append((pos, pos + len(original)))
             pos += len(original)
+
+        def seen(start, end):
+            """Whether the AI saw all of this part of the original as written."""
+            i = bisect_left(unseen, (end,)) - 1
+            return start >= end or i < 0 or unseen[i][1] <= start
+
         pos = cursor = shift = 0
         for original, shown in pieces:
             a, b = pos, pos + len(original)
@@ -652,7 +700,10 @@ class Change:
             within = len(touched) == 1 and touched[0][0] <= a and b <= touched[0][1]
             restored = [r for s in touched for r in s[4] if r[0] < b and a < r[1]]
             if not restored:
-                if not (within or original == shown):
+                # The parts of the token before, between and after the edits, in the original.
+                edges = [touched[0][2] - max(0, touched[0][0] - a), *(p for s in touched for p in s[2:4])]
+                edges.append(touched[-1][3] + max(0, b - touched[-1][1]))
+                if not (within or all(map(seen, edges[::2], edges[1::2]))):
                     return False
                 continue
             if not within or any(r[0] < a or b < r[1] for r in restored):

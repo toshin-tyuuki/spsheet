@@ -230,23 +230,20 @@ def still_matching_search_keys(keys, matches, query, mode, store):
 
     A match whose search cell was reloaded into ``store`` must still satisfy
     ``query``/``mode``. Unchanged cells keep the original result without
-    re-running a regex, and cells with no loaded value yet (a search fetch
-    never enters the store) keep theirs because no newer value is on hand;
-    that fetches nothing. A cell whose tile is loaded but now blank no
-    longer matches. Returns the kept keys and how many were excluded.
+    re-running a regex, and cells not loaded (a search fetch never enters the
+    store, and a row the search found changed is forgotten) keep theirs
+    because no newer value is on hand; that fetches nothing. A cell whose
+    tile is loaded but now blank no longer matches. Returns the kept keys and
+    how many were excluded.
     """
     requested = list(keys)
     kept: list = []
     changed: list[Candidate] = []
     for key in requested:
         current = store.get(*key)
-        if current is None:
-            if not store.is_loaded(*key):
-                kept.append(key)
-            continue
-        if current == matches.get(key):
+        if not store.is_loaded(*key) or (current is not None and current == matches.get(key)):
             kept.append(key)
-        else:
+        elif current is not None:
             changed.append(current)
     if changed:
         try:

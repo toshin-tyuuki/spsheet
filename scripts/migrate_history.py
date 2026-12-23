@@ -42,6 +42,7 @@ POST_V5_TABLES = frozenset(
         "write_attempt_pre_values",
         "attempt_proposals",
         "write_attempt_undo_snapshots",
+        "write_undo_links",
     }
 )
 MIGRATED_MARKER = access.MIGRATED_MARKER
@@ -884,16 +885,8 @@ def migrate(folder):
                     db.execute("DROP TABLE disclosures")
                 db.execute("DELETE FROM settings WHERE name GLOB 'header_tab_names:*'")
             if plan is not None:
-                # Shared-history rows carry the same project key; an ID with no
-                # correspondence in the registry cannot be re-keyed safely.
-                if plan.get("drop_gas_projects") and "publication_intents" in tables(db):
-                    known = plan.get("known_gas_ids", set())
-                    unknown = {
-                        row[0] for row in db.execute("SELECT DISTINCT project_id FROM publication_intents")
-                    } - known
-                    if unknown:
-                        raise ValueError("対応する案件を特定できない共有履歴があります．移行を止めます．")
                 _apply_releases(releases_db, plan)
+                # Shared-history rows carry the same project key. One with no old key is already current.
                 if plan.get("gas_map") and "publication_intents" in tables(db):
                     for old_id, identity in plan["gas_map"].items():
                         db.execute("UPDATE publication_intents SET project_id=? WHERE project_id=?", (identity, old_id))

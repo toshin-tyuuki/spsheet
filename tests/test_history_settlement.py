@@ -23,7 +23,7 @@ from unittest.mock import Mock, patch
 from spsheet_auto import dashboard_data
 from spsheet_core import access
 from spsheet_write import engine, undo, undo_flow
-from spsheet_write.changes import ChangePlan, Reviewed, approval_groups, selected_plan
+from spsheet_write.changes import ChangePlan, Reviewed, ReviewError, approval_groups, selected_plan
 from test_write import SID
 
 BOOK = SID
@@ -110,6 +110,31 @@ class AppendAuthorizationReleaseTest(unittest.TestCase):
             )
         ]
 
+    def test_consumers_that_changed_nothing_release_the_permission(self):
+        # A refusal by Sheets and a review cut off by a killed process, too.
+        for state, effect in (
+            ("REJECTED_NOT_APPLIED", "none"),
+            ("PREPARED", ""),
+            ("REVIEW", ""),
+            ("READY", ""),
+        ):
+            with self.subTest(state=state):
+                store = self.fresh_store()
+                plan = append_plan()
+                _prior_digest, prior = applied_append_prior(store, plan)
+                first_digest, first_attempt, granted = self.authorize_new(store, plan, prior)
+                self.assertIsNotNone(granted)
+                with store.db:
+                    store.db.execute(
+                        "UPDATE attempts SET state=?,effect=? WHERE attempt_id=?", (state, effect, first_attempt)
+                    )
+                _d2, second_attempt, granted2 = self.authorize_new(store, plan, prior)
+                self.assertIsNotNone(granted2)
+                self.assertEqual(self.consumed_attempts(store, prior), [second_attempt])
+                # The dropped grant can no longer send.
+                with self.assertRaises(ReviewError):
+                    store.start_send(first_digest, plan, attempt_id=first_attempt, authorized_prior=prior)
+
     def test_unsent_terminal_outcomes_release_the_permission_for_a_fresh_grant(self):
         for state in ("ABORTED_PRE_SEND", "DECLINED", "NOOP"):
             with self.subTest(state=state):
@@ -127,23 +152,15 @@ class AppendAuthorizationReleaseTest(unittest.TestCase):
                 self.assertEqual(granted2, engine.append_keys(plan)[0])
                 # The stale row is gone; exactly the fresh grant remains.
                 self.assertEqual(self.consumed_attempts(store, prior), [second_attempt])
-                # A live second attempt keeps its grant held (one send only).
-                _d3, _third_attempt, granted3 = self.authorize_new(store, plan, prior)
-                self.assertIsNone(granted3)
-                self.assertEqual(self.consumed_attempts(store, prior), [second_attempt])
 
-    def test_live_dispatched_or_refused_consumers_keep_the_permission_held(self):
+    def test_dispatched_consumers_keep_the_permission_held(self):
         held = [
-            ("PREPARED", ""),
-            ("REVIEW", ""),
-            ("READY", ""),
             ("DISPATCHING", ""),
             ("UNKNOWN", "unknown"),
             ("HISTORY_PENDING", "applied"),
             ("HISTORY_PENDING", "none"),
             ("APPLIED", "applied"),
-            ("REJECTED_NOT_APPLIED", "none"),
-            # The three releasable states only release with effect "none".
+            # The releasable states only release without an effect.
             ("ABORTED_PRE_SEND", "applied"),
             ("DECLINED", "applied"),
             ("NOOP", "unknown"),

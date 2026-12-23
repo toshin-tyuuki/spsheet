@@ -710,7 +710,9 @@ def limited(document: dict, dialects=(), pseudonyms: Pseudonyms | None = None) -
                         elif field == "ranges" and isinstance(val, list):
                             val = [_ranges(x, sheet_names) for x in val]
                         elif field == "warnings":
-                            val = ["解析情報" for _ in val] if isinstance(val, list) else []
+                            # A function name is no secret, and dependencies tells the causes apart by it.
+                            val = val if isinstance(val, list) else []
+                            val = [x if x in ("IMPORTRANGE", "INDIRECT", "OFFSET") else "解析情報" for x in val]
                         elif field == "resolution":
                             val = val if val in {"Resolved", "Ambiguous", "Unresolved", "Dynamic"} else "Unresolved"
                         elif field == "classification":

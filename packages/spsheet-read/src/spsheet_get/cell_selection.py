@@ -519,6 +519,13 @@ class SelectionStore:
                     cursor = max(0, cursor - 1)
                 self._plan_cursor = key, cursor, None, exhausted
 
+    def forget_row(self, sheet: str, row: int) -> None:
+        """Have the blocks that hold a row read again. What was read stays on screen until then."""
+        place = (*self._tile_key(sheet, (row - 1) // TILE_ROWS, 0)[:4],)
+        for key in [key for key in self._tiles if key[:4] == place]:
+            del self._tiles[key]
+        self._plan_cursor = None
+
     @staticmethod
     def _tile_bounds(window, rows, cols):
         r1, c1 = min(window.last_row, rows), min(window.last_col, cols)

@@ -77,7 +77,7 @@ def _legacy_v5(path):
     """A v0.5.1 (user_version=5) DB: no post-v5 tables at all.
 
     v0.5.1 created neither the veto tables nor write_attempt_pre_values,
-    attempt_proposals or write_attempt_undo_snapshots in the history DB;
+    attempt_proposals, write_attempt_undo_snapshots or write_undo_links in the history DB;
     retry_attempts (from the write engine) may also be absent.
     """
     _legacy_v7(path)
@@ -91,6 +91,7 @@ def _legacy_v5(path):
         DROP TABLE retry_attempts;
         DROP TABLE attempt_proposals;
         DROP TABLE write_attempt_undo_snapshots;
+        DROP TABLE write_undo_links;
         INSERT INTO settings VALUES('v4_write_guard',0);
         PRAGMA user_version=5;
     """,
@@ -988,6 +989,16 @@ class GasPlacementMigrationTest(unittest.TestCase):
             [(self.identity, self.label, rid) for rid in (previous, self.release_id)],
         )
         self.assertEqual(state["gas_active_releases"], [(self.identity, self.label, self.release_id)])
+
+    def test_a_share_already_recorded_under_the_project_id_does_not_stop_the_migration(self):
+        other = "project-" + "ef" * 16
+        row = (other, "other", "header", "shared/header.json", "c" * 64, "{}", "CONFIRMED")
+        _attempt(self.path, "att-header", "APPLIED", "published")
+        _sql(self.path, "INSERT INTO publication_intents VALUES(?,?,?,?,?,?,?,?)", "att-header", *row)
+        migration.migrate(self.folder)
+        with closing(sqlite3.connect(self.path)) as db:
+            found = {project for (project,) in db.execute("SELECT project_id FROM publication_intents")}
+        self.assertEqual(found, {self.identity, other})
 
     def test_old_placement_moves_and_records_are_rekeyed(self):
         migration.migrate(self.folder)

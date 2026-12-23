@@ -47,6 +47,11 @@ def label(value, size=100):
     )
 
 
+def formula_text(value):
+    """A formula. Unlike a label it may be laid out over several lines."""
+    return isinstance(value, str) and len(value) > 1 and value[0] == "=" and label(re.sub(r"[\n\t]", " ", value), 50000)
+
+
 def proposal_fields(plan):
     """Exclude presentation-only metadata, never operation data or reference tabs."""
     data = {f.name: getattr(plan, f.name) for f in fields(plan) if f.name != "purpose"}

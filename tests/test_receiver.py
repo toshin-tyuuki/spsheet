@@ -211,9 +211,13 @@ class ReceiverTest(unittest.TestCase):
         self.assertFalse(receiver.SESSION.exists())
 
     def test_session_failure_cleans_up_the_temporary_file(self):
-        for failure in ("write", "replace"):
+        for failure in ("bind", "write", "replace"):
             with self.subTest(failure=failure):
-                if failure == "write":
+                receiver.FOLDER.mkdir(exist_ok=True)
+                receiver.SESSION.write_text("left by a crash", encoding="utf-8")
+                if failure == "bind":
+                    context = patch.object(server.receiver, "HOST", "256.0.0.1")
+                elif failure == "write":
                     context = patch.object(server.receiver, "encode", side_effect=OSError("synthetic"))
                 else:
                     context = patch.object(Path, "replace", side_effect=OSError("synthetic"))

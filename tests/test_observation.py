@@ -199,6 +199,31 @@ class Observation(OfflineProject):
             cli.apply_once(self.http, proposal, reviewed)
         self.http.batch_update.assert_not_called()
 
+    def test_recalculation_alone_does_not_stop_a_send_but_a_new_formula_does(self):
+        def seen(formula, value):
+            return {"userEnteredValue": {"formulaValue": formula}, "effectiveValue": {"numberValue": value}}
+
+        write = op("write", range="B2", values=[[81]])
+        for checked, after, sent in (
+            (False, seen("=NOW()", 2), True),
+            (False, seen("=TODAY()", 1), False),
+            (True, seen("=NOW()", 2), False),  # a check-only range compares the result itself
+        ):
+            with self.subTest(checked=checked, after=after):
+                self.http.batch_update.reset_mock()
+                self.cells["B2"] = seen("=NOW()", 1)
+                checks = [{"sheet": "明細", "range": "B2"}] if checked else []
+                proposal = ChangePlan(SID, "採点", {"明細": 0}, [write], checks)
+                reviewed = cli.target(self.http, proposal)
+                self.cells["B2"] = after
+                if sent:
+                    cli.apply_once(self.http, proposal, reviewed)
+                else:
+                    with self.assertRaises(ReviewError) as stopped:
+                        cli.apply_once(self.http, proposal, reviewed)
+                    self.assertEqual(stopped.exception.reason, "observation_changed")
+                self.assertEqual(self.http.batch_update.called, sent)
+
     def test_offline_preview_cannot_collect_feedback(self):
         import tkinter as tk
 

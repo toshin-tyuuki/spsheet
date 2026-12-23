@@ -121,6 +121,36 @@ def gas_reader_name():
 
 
 class RedactionTest(unittest.TestCase):
+    def test_an_ordinary_api_address_stays_and_a_random_part_is_hidden(self):
+        for path in (
+            "api.line.me/v2/bot/message/push",
+            "www.googleapis.com/calendar/v3/calendars/primary/events",
+            "generativelanguage.googleapis.com/v1beta/models/batchUpdate",
+        ):
+            with self.subTest(path):
+                code = f"UrlFetchApp.fetch('https://{path}');"
+                self.assertIn(path, processed("full", files={"a.gs": code})["a.gs"].text)
+        for hidden in ("Zq8Xv2Lm9Kp4Rt7Wn3Bc6", "qZxVbNmLkJhGfDsAqWeRtY"):
+            with self.subTest(hidden):
+                code = f"UrlFetchApp.fetch('https://example.test/v2/bot/{hidden}/push');"
+                self.assertNotIn(hidden, processed("full", files={"a.gs": code})["a.gs"].text)
+
+    def test_a_page_whose_statements_go_on_across_html_is_shared(self):
+        secret = "xoxb-" + "123456789012-synthetic"
+        for page, kept in (
+            ("<p><? if (show) { ?>案内<? } ?></p>", "<? if (show) { ?>"),
+            ("<ul><? for (const r of rows) { ?><li><?= r ?></li><? } ?></ul>", "<li><?= r ?></li>"),
+            ("<ul><? rows.forEach(r => { ?><li><?= r ?></li><? }) ?></ul>", "<? }) ?>"),
+            ("<head><?!= include('style'); ?></head>", "<?!= include("),
+        ):
+            for level in ("limited", "full"):
+                with self.subTest(page=page, level=level):
+                    self.assertIn(kept, processed(level, files={"p.html": page})["p.html"].text or "")
+        page = f"<? if (show) {{ const k = '{secret}'; ?><p>x</p><? }} ?>"
+        for level in ("limited", "full"):
+            self.assertNotIn(secret, processed(level, files={"p.html": page})["p.html"].text or "")
+        self.assertIsNone(processed("full", files={"p.html": "<? if (show) { ?><p>x</p>"})["p.html"].text)
+
     def test_release_acl_accepts_private_owner_fixture(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -2345,6 +2375,7 @@ ss.getSheetByName("STRASSE"); ss.getRangeByName("rate");"""
             "activated by the app": "if (SpreadsheetApp.setActiveSheet(o.getSheets()[0]).getName() === '顧客台帳') f();",
             "default element": "const [s=null]=o.getSheets(); if(s && s.getName()==='顧客台帳') s.hideSheet();",
             "default parameter": "o.getSheets().forEach((s=null)=>s.getName()==='顧客台帳');",
+            "added": "o.insertSheet('顧客台帳');",
             "clear and rename": "o.insertSheet().clear().setName('顧客台帳');",
             "hide and rename": "o.getSheets()[0].hideSheet().setName('顧客台帳');",
             "last index": "o.getSheets().forEach(t=>['顧客台帳'].lastIndexOf(t.getName()));",

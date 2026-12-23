@@ -257,6 +257,40 @@ _PRE_SEND_SAFE = frozenset(
 # Terminal unsent outcomes: closed with effect "none" and unable to send
 # again. PREPARED/REVIEW/READY stay out: a live owner may still dispatch.
 _TERMINAL_UNSENT = frozenset({"ABORTED_PRE_SEND", "DECLINED", "NOOP", "REJECTED_NOT_APPLIED"})
+_APPLIED = ("APPLIED", "applied")
+# Operations that set a state: sending one again over its own result changes
+# nothing. Only these may be re-applied, always through the review screen.
+# Additions, insertions, moves and deletions would take effect twice.
+REPEATABLE_OPS = frozenset(
+    {
+        "write",
+        "note",
+        "format",
+        "validation",
+        "textFormatRuns",
+        "sort",
+        "rename",
+        "visibility",
+        "tabColor",
+        "freeze",
+        "merge",
+        "unmerge",
+        "dimension",
+        "redefine",
+        "chartUpdate",
+        "chartPosition",
+        "pivotUpdate",
+        "bandingUpdate",
+        "groupUpdate",
+        "spreadsheetProperties",
+    }
+)
+
+
+def _repeatable(plan):
+    return isinstance(plan, ChangePlan) and all(
+        item["op"] in REPEATABLE_OPS and item["sheet"] in plan.tabs for item in plan.changes
+    )
 
 
 class Store(access.Store):
@@ -371,17 +405,25 @@ class Store(access.Store):
                     for item in plan.changes
                     if item["op"] == "append" and item["sheet"] in plan.tabs
                 }
-                if not gids or not gids.issubset(self.append_ids(book)):
+                if not gids or not gids.issubset(self.append_ids(book)) or self._append_unresolved(book):
                     manual = True
         return "確認" if manual or not actions else "許可"
+
+    def _append_unresolved(self, book):
+        """Whether an append may have arrived unrecorded: its rows, split or joined, would have another key."""
+        states = access.ATTEMPT_HISTORY["unresolved"]
+        return self.db.execute(
+            "SELECT 1 FROM append_attempts a JOIN attempts t ON t.attempt_id=a.attempt_id "
+            f"WHERE a.book=? AND t.state IN ({','.join('?' for _ in states)}) LIMIT 1",
+            (book, *states),
+        ).fetchone()
 
     def append_history_detail(self, book, *keys):
         """(state, attempt_id, created) for the given append keys.
 
-        ``attempt_id`` is the latest applied attempt the caller may name as
-        the prior attempt (None when a later rejection superseded it, and
-        for the none/rejected/unknown states); ``created`` is that applied
-        or rejected attempt's creation time for display.
+        ``attempt_id`` is the latest applied attempt, which the caller may
+        name as the prior attempt, or the latest rejected one when nothing
+        was applied; ``created`` is its creation time for display.
         """
         slots = ",".join("?" for _ in keys)
         prior = self.db.execute(
@@ -392,7 +434,6 @@ class Store(access.Store):
         if any(row[3:5] != (book, book) for row in prior):
             return "unknown", None, None
         success = rejection = None
-        last = None
         attempts = self.db.execute(
             "SELECT t.state,t.effect,a.attempt_id,t.created FROM append_attempts a "
             "LEFT JOIN attempts t ON t.attempt_id=a.attempt_id AND t.book=a.book "
@@ -401,16 +442,16 @@ class Store(access.Store):
         )
         for rows in ([row[:3] + row[5:] for row in prior], attempts):
             for state, effect, owner, created in rows:
-                if (state, effect) == ("APPLIED", "applied"):
-                    success, last = (owner, created), "applied"
+                if (state, effect) == _APPLIED:
+                    success = owner, created
                 elif state == "REJECTED_NOT_APPLIED" and effect in ("none", ""):
-                    rejection, last = (owner, created), "rejected"
+                    rejection = owner, created
                 else:
                     return "unknown", None, None
         if success:
-            return "applied", (None if last == "rejected" else success[0]), success[1]
+            return "applied", *success
         if rejection:
-            return "rejected", rejection[0], rejection[1]
+            return "rejected", *rejection
         return "none", None, None
 
     def append_history(self, book, *keys):
@@ -501,7 +542,7 @@ class Store(access.Store):
             )
         return refs
 
-    def _retry_history_detail(self, digest, plan=None, book=None):
+    def _retry_history_detail(self, digest, plan=None, book=None, *, applied_ok=False):
         """(retryable, reason) for duplicate guidance and the locked human retry.
 
         The caller holds the execution lock. A previous review left unfinished
@@ -509,6 +550,8 @@ class Store(access.Store):
         rejection stops retries until every rejection on the plan is released;
         that case reports ``vetoed`` instead of the generic duplicate reason.
         Plan-closed group work runs in _prepare, before any transaction here.
+        ``applied_ok`` asks for a re-apply instead: at least one trial was
+        applied, and settled applied trials are accepted (see claim_reapply).
         """
         owner = self.db.execute("SELECT owner_attempt FROM reservation_owners WHERE digest=?", (digest,)).fetchone()
         if not owner and self.db.execute("SELECT 1 FROM reservations WHERE digest=?", (digest,)).fetchone():
@@ -521,7 +564,14 @@ class Store(access.Store):
         ).fetchall()
         if not attempts or (owner and not any(identifier == owner[0] for identifier, _, _ in attempts)):
             return False, "already_submitted"
-        if any(state not in _PRE_SEND_SAFE or effect not in ("", "none") for _, state, effect in attempts):
+        applied = [row for row in attempts if row[1:] == _APPLIED] if applied_ok else []
+        if applied_ok and not applied:
+            return False, "retry_available"
+        if any(
+            state not in _PRE_SEND_SAFE or effect not in ("", "none")
+            for _, state, effect in attempts
+            if (state, effect) != _APPLIED or not applied
+        ):
             return False, "already_submitted"
         statuses = self.db.execute(
             f"""SELECT status FROM jobs
@@ -541,6 +591,8 @@ class Store(access.Store):
             "変更なし",
             "未適用を確認",
         }
+        if applied_ok:
+            retryable |= {"自動適用", "確認して適用", "適用を確認"}
         vetoes = {"却下", "一部却下", "却下済みの変更"}  # Unsent; retryable only after the human releases them.
         if any(status in vetoes for (status,) in statuses):
             prepared = _prepare(plan) if isinstance(plan, ChangePlan) else None
@@ -614,10 +666,12 @@ class Store(access.Store):
         # reservation keeps the original proposal fingerprint that
         # identifies the file, as the first claim recorded and as
         # _reserve_job recorded for the new recovery reservation above.
+        # An applied trial keeps its own record of what it sent.
         original = getattr(plan, "_source_proposal", plan)
         owner_ref = digest if original is plan else fingerprint(original)
         self.db.execute(
-            "UPDATE reservation_owners SET owner_attempt=?,proposal_ref=?,selected_op_ids=? WHERE digest=?",
+            "UPDATE reservation_owners SET owner_attempt=?,proposal_ref=?,selected_op_ids=? WHERE digest=? "
+            "AND owner_attempt NOT IN (SELECT attempt_id FROM attempts WHERE state='APPLIED' AND effect='applied')",
             (attempt_id, owner_ref, json.dumps(selected_op_ids(plan), separators=(",", ":")), digest),
         )
         self.db.execute("INSERT INTO retry_attempts VALUES(?,?,?)", (attempt, digest, int(time.time())))
@@ -631,6 +685,21 @@ class Store(access.Store):
             if not self._retry_history(digest, plan, book):
                 return None
             return self._reserve_recovery(plan, book or plan.spreadsheet_id, digest, "retry-")
+
+    def claim_reapply(self, plan):
+        """Reserve a review of content that was applied before and may have changed since.
+
+        The caller always opens the review screen. Unresolved trials keep the
+        content shut, as do operations that would take effect twice.
+        """
+        if not _repeatable(plan):
+            return None
+        digest = _prepare(plan).fingerprint
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if not self._retry_history_detail(digest, plan, plan.spreadsheet_id, applied_ok=True)[0]:
+                return None
+            return self._reserve_recovery(plan, plan.spreadsheet_id, digest, "again-")
 
     def _undo_prior_blocked(self, prior_attempt_id):
         """True when this prior trial already has an undo attempt that is not
@@ -655,12 +724,11 @@ class Store(access.Store):
         """(reclaimable, reason) for an undo whose content was already claimed.
 
         Content alone must not decide: the same restored values may belong
-        to a different applied trial, which stays undoable. Attempts linked
-        to another prior are ignored once they are applied or ended before
-        sending; an unresolved one still blocks. Attempts for this prior,
-        and legacy attempts from before undo links existed (no link row),
-        may be reclaimed only when every one stopped before sending or was
-        refused unapplied, and no veto still covers the plan.
+        to a different undo, or to the ordinary change that first wrote
+        them. Such attempts are ignored once they are applied or ended
+        before sending; an unresolved one still blocks. Attempts for this
+        prior may be reclaimed only when every one stopped before sending
+        or was refused unapplied, and no veto still covers the plan.
         """
         if not isinstance(prior_attempt_id, str) or not prior_attempt_id:
             return False, "already_submitted"
@@ -671,7 +739,9 @@ class Store(access.Store):
         attempts = self.db.execute(
             "SELECT a.attempt_id,a.state,a.effect,l.prior_attempt_id FROM attempts a "
             "LEFT JOIN write_undo_links l ON l.undo_attempt_id=a.attempt_id "
-            "WHERE a.proposal_ref=?",
+            # A partly applied trial records the whole proposal; its reservation names this content.
+            "WHERE a.proposal_ref=?1 OR a.attempt_id IN "
+            "(SELECT owner_attempt FROM reservation_owners WHERE digest=?1 OR proposal_ref=?1)",
             (digest,),
         ).fetchall()
         owner = self.db.execute("SELECT owner_attempt FROM reservation_owners WHERE digest=?", (digest,)).fetchone()
@@ -686,11 +756,9 @@ class Store(access.Store):
             # claim owns the first undo, and an orphan reservation stays shut.
             return False, "already_submitted"
         for _attempt_id, state, effect, linked_prior in attempts:
-            if linked_prior is not None and linked_prior != prior_attempt_id:
-                if (state, effect) == ("APPLIED", "applied") or (state in _PRE_SEND_SAFE and effect in ("", "none")):
-                    continue
-                return False, "already_submitted"
-            if state not in _PRE_SEND_SAFE or effect not in ("", "none"):
+            if state in _PRE_SEND_SAFE and effect in ("", "none"):
+                continue
+            if linked_prior == prior_attempt_id or (state, effect) != _APPLIED:
                 return False, "already_submitted"
         if plan is not None and self._vetoed(plan, book):
             return False, "vetoed"
@@ -701,8 +769,8 @@ class Store(access.Store):
 
         Mirrors ``claim_retry``: the new attempt takes over the plan digest
         reservation and is recorded in ``retry_attempts``. Returns None when
-        the prior trial's own history (or unlinked legacy history) is not
-        safely reclaimable; the first undo of a plan uses ``claim`` instead.
+        the history is not safely reclaimable; the first undo of a plan
+        uses ``claim`` instead.
         """
         if (
             not isinstance(plan, ChangePlan)
@@ -771,17 +839,19 @@ class Store(access.Store):
             history, latest, _created = self.append_history_detail(book, *keys)
             if history != "applied" or latest != prior_attempt_id:
                 return None
-            # A grant whose consuming attempt closed before sending with
-            # effect "none" never reached Sheets, so it holds nothing:
-            # drop only those stale rows for this prior, in this
-            # transaction, before judging this grant. Live, dispatched,
-            # unknown, history-pending, applied and refused consumers
+            # A grant whose consuming attempt changed nothing holds nothing:
+            # drop those rows for this prior, in this transaction, before
+            # judging this grant. That covers a refusal by Sheets and a
+            # review cut off by an interrupted process; start_send reads the
+            # grant again under its lock, so a dropped one can never send.
+            # Dispatched, unknown, history-pending and applied consumers
             # keep their grant held, so one grant still allows one send.
+            slots = ",".join("?" for _ in _PRE_SEND_SAFE)
             self.db.execute(
-                "DELETE FROM new_append_authorizations WHERE prior_attempt_id=? "
-                "AND consumed_attempt_id IN (SELECT attempt_id FROM attempts "
-                "WHERE state IN ('ABORTED_PRE_SEND','DECLINED','NOOP') AND effect='none')",
-                (prior_attempt_id,),
+                "DELETE FROM new_append_authorizations WHERE prior_attempt_id=? AND consumed_attempt_id<>? "
+                f"AND consumed_attempt_id IN (SELECT attempt_id FROM attempts WHERE state IN ({slots}) "
+                "AND effect IN ('','none'))",
+                (prior_attempt_id, attempt_id, *_PRE_SEND_SAFE),
             )
             if self.db.execute(
                 "SELECT 1 FROM new_append_authorizations WHERE prior_attempt_id=? OR consumed_attempt_id=?",
@@ -934,7 +1004,7 @@ class Store(access.Store):
         elif delete_own:
             self.delete_undo_snapshot(attempt_id)
 
-    def _already_sent_overlap(self, plan, prepared, attempt_id, authorized_prior):
+    def _already_sent_overlap(self, plan, prepared, attempt_id, authorized_prior, repeat=False):
         """True when an earlier sent trial already covers part of this selection.
 
         Two identities are rechecked under the send lock, neither of which a
@@ -946,17 +1016,19 @@ class Store(access.Store):
         free to a fresh proposal). Outcomes that stopped before sending,
         undo attempts belonging to a different prior trial, and an
         authorized append re-entry covering appends only stay allowed.
+        So do settled applied trials when a person confirmed this send and
+        its operations are repeatable (``repeat``), or when it is an undo of
+        some other trial: an undo is bound to its prior, not to its content.
         """
         if not isinstance(plan, ChangePlan) or not plan.changes:
             return False
         current_undo = self.undo_prior_for(attempt_id)
 
-        def other_prior(candidate):
-            return (
-                current_undo is not None
-                and (linked := self.undo_prior_for(candidate)) is not None
-                and linked != current_undo
-            )
+        def superseded(candidate, state, effect):
+            if current_undo is None:
+                return repeat and (state, effect) == _APPLIED
+            linked = self.undo_prior_for(candidate)
+            return linked != current_undo and (linked is not None or (state, effect) == _APPLIED)
 
         # Admission may reserve every operation, while dispatch reserves only
         # the selection. As in dashboard_data, trust only the dispatch count.
@@ -971,7 +1043,7 @@ class Store(access.Store):
         ):
             if state in _PRE_SEND_SAFE and effect in ("", "none"):
                 continue
-            if other_prior(candidate):
+            if superseded(candidate, state, effect):
                 continue
             choices = selections.setdefault(candidate, set())
             try:
@@ -1005,11 +1077,22 @@ class Store(access.Store):
             "LEFT JOIN attempts a ON a.attempt_id=o.owner_attempt WHERE o.digest=?",
             (selected, plan.spreadsheet_id, selected),
         ):
-            if candidate == attempt_id or candidate in selections or other_prior(candidate):
+            if candidate == attempt_id or candidate in selections or superseded(candidate, state, effect):
                 continue
             if state not in _PRE_SEND_SAFE or effect not in ("", "none"):
                 return True
         return False
+
+    def _applied_owner(self, digest):
+        """True when the reservation belongs to a settled applied trial, which keeps it."""
+        return (
+            self.db.execute(
+                "SELECT 1 FROM reservation_owners o JOIN attempts a ON a.attempt_id=o.owner_attempt "
+                "WHERE o.digest=? AND a.state='APPLIED' AND a.effect='applied'",
+                (digest,),
+            ).fetchone()
+            is not None
+        )
 
     def _take_over_retry_reservation(
         self, plan, digest, selected, proposal_ref, retry_of, attempt_id, authorized_prior, op_ids
@@ -1091,6 +1174,7 @@ class Store(access.Store):
         pre_send_values=None,
         undo_snapshot=None,
         merge_loss=False,
+        repeat=False,
     ):
         # Plan-closed work (formula analysis, groups, append keys) runs here,
         # before the transaction. Inside BEGIN IMMEDIATE only SQL rechecks run:
@@ -1145,18 +1229,23 @@ class Store(access.Store):
                     ).fetchone()
                     if not authorization or history != "applied" or owner != authorized_prior:
                         raise ReviewError("追記の再入力承認と対象が一致しません．", reason="approval_mismatch")
-                elif history != "none" and not (retry_of and history == "rejected"):
+                elif history != "none" and (automatic or history != "rejected"):
                     raise ReviewError(
                         "同一の追記または処理中の予約があります．履歴を照合してください．", reason="already_submitted"
                     )
             elif authorized_prior is not None:
                 raise ReviewError("承認対象に追記がありません．", reason="approval_mismatch")
-            if self._already_sent_overlap(plan, prepared, attempt_id, authorized_prior):
+            repeat = repeat and not automatic and _repeatable(plan)
+            if self._already_sent_overlap(plan, prepared, attempt_id, authorized_prior, repeat):
                 raise ReviewError(
                     "選択した変更は受付済みです．履歴とシートを確認してください．", reason="already_submitted"
                 )
             reservation_digest = (
-                digest if authorized_prior is not None or (retry_of and selected == retry_of) else selected
+                digest
+                if authorized_prior is not None
+                or (retry_of and selected == retry_of)
+                or (repeat and self._applied_owner(selected))
+                else selected
             )
             if not self.reserve_owned(
                 reservation_digest, attempt_id, proposal_ref, op_ids, append_key=append_key, book=plan.spreadsheet_id
@@ -1520,6 +1609,8 @@ class Session:
             authorized_prior=self.authorized_prior,
             pre_send_values=_pre_send_payload(plan, reviewed),
             undo_snapshot=None if self.undo_prior else _undo_snapshot_payload(plan, reviewed),
+            # A proposal reopened for its append sends nothing else twice.
+            repeat=self.duplicate_state is None,
         )
         self.approved_count = count
         self.submitted = plan, reviewed
@@ -1569,6 +1660,8 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
             state, owner, created = store.append_history_detail(plan.spreadsheet_id, *keys)
             if state in ("applied", "unknown"):
                 duplicate_state, duplicate_prior, duplicate_created = state, owner, created
+            # Rows that were refused before, in whatever proposal, are sent only after a person confirms them.
+            require_review = require_review or state == "rejected"
     require_review = require_review or duplicate_state is not None
     undo_prior_id = getattr(undo_context, "prior_attempt_id", None) if undo_context is not None else None
     if undo_prior_id is not None and store._undo_prior_blocked(undo_prior_id):
@@ -1577,19 +1670,24 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         # trial decides before any claim is attempted: an unresolved earlier
         # undo (sending, dispatched or unknown) for the same prior stays shut.
         return store.duplicate(plan, retry=retry, undo_prior=undo_prior_id)
-    undo_retry = False
+    reclaimed = retry
     try:
         if duplicate_state is not None:
             digest = store.claim_duplicate_review(plan)
         else:
             digest = store.claim_retry(plan) if retry else store.claim(plan)
-            if not digest and undo_context is not None:
-                # The restore plan was already claimed: reclaim it only when
-                # this prior trial's history stopped before sending (or was
-                # refused unapplied), or every earlier claim belongs to a
-                # different prior trial. Unknown/sending/vetoed stay shut.
-                digest = store.claim_undo_review(plan, getattr(undo_context, "prior_attempt_id", None))
-                undo_retry = digest is not None
+            if not digest:
+                # The content was already claimed. An undo is reclaimed only
+                # when this prior trial's own history stopped before sending
+                # (or was refused unapplied). An ordinary change that was
+                # applied before is reopened as a new, person-confirmed
+                # request. Unknown/sending/vetoed stay shut for both.
+                digest = (
+                    store.claim_undo_review(plan, getattr(undo_context, "prior_attempt_id", None))
+                    if undo_context is not None
+                    else store.claim_reapply(plan)
+                )
+                reclaimed = require_review = True
     except ReviewError as exc:
         return outcome.Outcome(
             "rejected",
@@ -1611,10 +1709,8 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
     session = Session(
         store,
         digest,
-        retry_of=_prepare(plan).fingerprint
-        if (retry or undo_retry) and isinstance(plan, ChangePlan)
-        else fingerprint(plan)
-        if (retry or undo_retry)
+        retry_of=(_prepare(plan).fingerprint if isinstance(plan, ChangePlan) else fingerprint(plan))
+        if reclaimed
         else None,
         attempt_id=attempt_id,
         proposal=original_plan,

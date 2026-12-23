@@ -327,6 +327,15 @@ class PublicationTest(OfflineProject):
         self.assertEqual(self._registry_rows(identity, locator), ((identity, locator, book, digest), None))
         self.assertEqual(store.publication_receipt(attempt)[-1], "CONFIRMED")
 
+    def test_verify_on_the_writable_path_settles_a_crash_after_placement(self):
+        store = self.history()
+        path, book, attempt, _gate = self._placed_cells(store, "crash-verify.json")
+        self._crash_pending(path)
+        with self.assertRaises(ValueError):
+            cell_exports.verify_shared(self.project, path.name, book)
+        self.assertEqual(cell_exports.verify_shared(self.project, path.name, book, store=store)[0], path)
+        self.assertEqual(store.publication_receipt(attempt)[-1], "CONFIRMED")
+
     def test_next_share_frees_name_after_crash_before_placement(self):
         store = self.history()
         path, book, attempt, _gate = self._placed_cells(store, "crash-before.json")

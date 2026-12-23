@@ -19,6 +19,7 @@ import posixpath
 import re
 import sys
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -675,13 +676,27 @@ READ_ONLY = {
     "file",
     "sort",
     "uniq",
+    "cut",
+    "tr",
+    "nl",
+    "paste",
+    "comm",
+    "join",
+    "column",
+    "jq",
     "diff",
+    "cmp",
     "fc",
     "echo",
     "write-output",
     "printf",
     "get-filehash",
     "sha256sum",
+    "md5sum",
+    "du",
+    "basename",
+    "dirname",
+    "realpath",
     "pwd",
     "get-location",
     "where",
@@ -690,6 +705,14 @@ READ_ONLY = {
     "select-object",
     "where-object",
     "foreach-object",
+    "sort-object",
+    "group-object",
+    "compare-object",
+    "import-csv",
+    "convertfrom-csv",
+    "convertfrom-json",
+    "convertto-csv",
+    "convertto-json",
     "format-table",
     "format-list",
     "out-string",
@@ -786,6 +809,49 @@ def _ps_flat_args(ps_args):
 SHELL_C_FLAG = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")
 
 
+# Start-Process parameters: those that take no value, and the files it writes or reads.
+START_SWITCHES = ("loaduserprofile", "nonewwindow", "passthru", "wait", "usenewenvironment")
+START_FILES = {
+    "workingdirectory": ":cwd",
+    "redirectstandardoutput": ":output",
+    "redirectstandarderror": ":output",
+    "redirectstandardinput": ":input",
+}
+START_VALUES = ("filepath", "argumentlist", "credential", "windowstyle", "environment", "verb", *START_FILES)
+
+
+def start_process(ps_args):
+    """(program words, [(role, path)]) of a Start-Process call, or None without a literal program."""
+    aliases = {"args": "argumentlist", "psp": "filepath", "nnw": "nonewwindow"}
+    aliases |= {"rso": "redirectstandardoutput", "rse": "redirectstandarderror", "rsi": "redirectstandardinput"}
+    bound, positional = {}, []
+    it = iter(ps_args)
+    for item in it:
+        if isinstance(item, tuple):
+            positional.append(item)
+            continue
+        key = item[1:].removesuffix(":").casefold()
+        key = aliases.get(key, key)
+        key = next((name for name in (*START_VALUES, *START_SWITCHES) if name.startswith(key)), key)
+        if item.endswith(":") or key not in START_SWITCHES:
+            bound[key] = next(it, ())
+    for key in ("filepath", "argumentlist"):
+        if key not in bound and positional:
+            bound[key] = positional.pop(0)
+    if not bound.get("filepath") or not isinstance(bound["filepath"], tuple):
+        return None
+    # It joins the list with spaces into one command line, which the program splits again.
+    given = bound.get("argumentlist", ())
+    line = " ".join(given if isinstance(given, tuple) else (given,))
+    words = [quoted or bare for quoted, bare in re.findall(r'"([^"]*)"|(\S+)', line)]
+    return [*bound["filepath"][:1], *words], [
+        (role, path)
+        for key, role in START_FILES.items()
+        for path in bound.get(key, ())
+        if isinstance(bound[key], tuple)
+    ]
+
+
 def _moved(here, args):
     target = _chdir_target(args)
     if target is None:
@@ -872,7 +938,15 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
             if cmdlet in PS_FILES:
                 yield cmdlet, command.ps_args
                 return
+            if cmdlet in {"start-process", "saps", "start"} and (found := start_process(command.ps_args)):
+                started, roles = found
+                for role, path in roles:
+                    yield role, [path]
+                yield from commands(syntax.Command(tuple(started)), depth + 1, windows_ps=windows_ps, cwd=cwd)
+                return
         if word == "env":
+            if not any(value.partition("=")[0] == value and not value.startswith("-") for value in args):
+                yield "env", []  # no command: it lists the variables
             while i < len(words):
                 opt = words[i]
                 if opt == "--":
@@ -1343,11 +1417,66 @@ def cli_operands(name, args):
                 yield item, key in CLI_OUTPUTS
 
 
+_SED_PLACE = r"(?:\d+|\$|/(?:[^/\\]|\\.)*/I?)"
+# Statements that only print, delete or replace. Others may write a file or run a command.
+SED_STATEMENT = re.compile(
+    rf"\s*(?:{_SED_PLACE}(?:,(?:{_SED_PLACE}|\+\d+))?)?\s*!?\s*"
+    r"(?:[pdq=]|s([/|#,@!])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpiI\d]*)\s*(?:[;\n]|$)"
+)
+AWK_ACTS = re.compile(r"\bprintf?\b[^;}]*>|(?<!\|)\|(?!\|)|\b(?:system|getline|environ|procinfo)\b|@", re.I)
+# A slash starts a pattern or divides, and a pattern may hold a quote: a script is read both ways.
+AWK_DATA = (r'"(?:[^"\\\n]|\\.)*"', r'"(?:[^"\\\n]|\\.)*"|/(?:[^/\\\n]|\\.)*/')
+FILTERS = {  # the options that take a value: a script, or other data
+    "sed": ({"-e", "--expression"}, {"-l", "--line-length"}, "nErsuz"),
+    "awk": (set(), {"-F", "--field-separator", "-v", "--assign"}, ""),
+}
+FILTERS["gawk"] = FILTERS["mawk"] = FILTERS["awk"]
+
+
+def only_prints(name, args):
+    """Whether a sed or awk call has only known options and a script that cannot change a file."""
+    scripts, data, flags = FILTERS[name]
+    texts, positional = [], []
+    it = iter(args)
+    for arg in it:
+        key, sep, value = arg.partition("=")
+        if not arg.startswith("-") or arg == "-":
+            positional.append(arg)
+            continue
+        if not arg.startswith("--"):
+            rest = arg[1:].lstrip(flags) if flags else arg[1:]
+            if not rest:
+                continue
+            key, value = "-" + rest[0], rest[1:]
+            sep = value
+        elif arg in {"--quiet", "--silent", "--regexp-extended", "--"}:
+            continue
+        if key not in scripts | data:
+            return False
+        value = value if sep else next(it, "")
+        if key in scripts:
+            texts.append(value)
+    if not texts:
+        texts = positional[:1]
+    if name != "sed":
+        return bool(texts) and not any(AWK_ACTS.search(re.sub(data, '""', texts[0])) for data in AWK_DATA)
+    for text in texts:
+        end = 0
+        while end < len(text):
+            found = SED_STATEMENT.match(text, end)
+            if not found or found.end() == end:
+                return False
+            end = found.end()
+    return bool(texts)
+
+
 def operands(name, args):
     """Yield (target, writes). None denotes a network endpoint, not a file."""
     reads, outputs, data = set(), set(), set()
     search = name in SEARCH
     write = name not in READ_ONLY and name != ":input"
+    if name in FILTERS and only_prints(name, args):
+        write, search = False, True
     if name in {
         "echo",
         "printf",
@@ -1474,11 +1603,20 @@ def operands(name, args):
         flags = "finv" + ("aHLPRrpu" if name == "cp" else "")
         outputs = {"-t", "--target-directory"}
         write = name == "mv"
+    elif name in FILTERS and not write:
+        scripts, data, flags = FILTERS[name]
+        data = scripts | data
+    elif name == "jq":
+        search = True
+        flags = "nrjaceCMSs"
+        reads = {"-f", "--from-file"}
+        data = {"--indent", "-L"}
     elif name == "sort":
         flags = "bdfghinrRuV"
         outputs = {"-o", "--output"}
     elif name == "find":
-        write = any(a in {"-delete", "-exec", "-execdir", "-ok", "-okdir"} for a in args)
+        run = [args[i + 1] for i, a in enumerate(args[:-1]) if a in {"-exec", "-execdir", "-ok", "-okdir"}]
+        write = "-delete" in args or any(command not in READ_ONLY for command in run)
         outputs = {"-fprint", "-fprint0", "-fprintf", "-fls"}
         data = {"-name", "-iname", "-type"}
     elif name == "uv":
@@ -1613,7 +1751,7 @@ def operands(name, args):
                         value = value.partition("#")[0]
                     yield os.path.join(base, value) if base else value, key in outputs
                     explicit_output |= key in outputs
-                pattern |= key in {"-e", "--regexp", "-f", "--file"}
+                pattern |= key in {"-e", "--regexp", "--expression", "-f", "--file", "--from-file"}
             elif sep and paths and write:
                 yield value, write
         else:
@@ -1648,6 +1786,8 @@ ENV_COMMANDS = {
     "clear-item",
     "printenv",
     "env",
+    "declare",
+    "typeset",
 }
 ENV_PATH_COMMANDS = {
     "get-content",
@@ -1726,8 +1866,10 @@ def check_python(source, cwd, developing, executing, body=""):
             raise
         # An edit may contain only part of a statement: still judge its imports.
         facts = syntax.python_facts(syntax.import_statements(source))
-    modules, files, urls, launched = facts
+    modules, files, urls, launched, variables = facts
     if executing:
+        if any(name.casefold() in p.KEY_VARIABLES for name in variables) or "*" in variables and env_listed():
+            return deny("key_variables")
         if any(map(google_url, urls)):
             return deny("network")
         for path, writes in files:
@@ -1778,6 +1920,11 @@ def check_paths(paths, writes, developing, body=""):
             return deny("source")
 
 
+def env_listed(pattern="*"):
+    """Whether a list of the variables would show one that only a person sets."""
+    return any(fnmatchcase(name, pattern) and os.environ.get(name.upper()) for name in p.KEY_VARIABLES)
+
+
 def check_command(name, args, cwd, developing, body):
     if name in {":input", ":output"}:
         return check_paths(tuple(absolute(a, cwd) for a in args), name == ":output", developing, body)
@@ -1801,6 +1948,11 @@ def check_command(name, args, cwd, developing, body):
                 return deny("key_variables")
             if var == p.GUARD_VARIABLE and name not in ENV_READ_ONLY:
                 return deny("dev_switch")
+            if raw_var.lstrip("$").startswith("env:") and env_listed(var or "*"):
+                return deny("key_variables")
+        listing = name in {"env", "printenv", "set", "export", "declare", "typeset"}
+        if listing and set(flat_args) <= {"-p", "-0", "-x"} and env_listed():
+            return deny("key_variables")
     if name in {":variable", ":assignment"}:
         return None
     file_targets = []

@@ -715,6 +715,48 @@ class AllowedWorkTest(HookCase):
             ]
         )
 
+    def test_shared_files_can_be_read_with_ordinary_filters(self):
+        shared = "projects/a/shared/x"
+        self.check(
+            [
+                (event, ALLOW, ALLOW)
+                for event in [
+                    sh(f"jq -r '.cells[] | .value' {shared}.json"),
+                    sh(f"sed -n '1,5p' {shared}.json"),
+                    sh(f"sed -ne '/a/,/b/p;9q' {shared}.json | sed 's/a/b/g'"),
+                    sh(f"cut -d, -f1 {shared}.csv | tr a-z A-Z"),
+                    sh(f"awk -F, -v OFS=, '$3 > 100 {{ print $1, \"|\" }}' {shared}.csv"),
+                    ps(f"Import-Csv {shared}.csv | Group-Object 区分"),
+                    ps(f"Compare-Object (Get-Content {shared}.json) (Get-Content projects/a/shared/y.json)"),
+                    codex("python", "-c", f"import shutil; shutil.copy('{shared}.json', 'projects/a/data/x.json')"),
+                    codex("python", "-c", f"import os; os.open('{shared}.json', os.O_RDONLY)"),
+                    codex("python", "-c", "p = 'a'; open(f'projects/{p}/shared/x.json')"),
+                    sh("find projects/a/shared -name '*.json' -exec grep -l x {} +"),
+                ]
+            ]
+            + [
+                (event, "shared", "shared")
+                for event in [
+                    sh(f"sed -i 's/a/b/' {shared}.json"),
+                    sh(f"sed -n 'w {shared}.json' notes.txt"),
+                    sh(f"sed -e 's/a/b/w {shared}.json' notes.txt"),
+                    sh(f"awk '{{ print > \"{shared}.json\" }}' notes.txt"),
+                    sh(f'awk \'/"/ {{ print > "{shared}.json" }}\' notes.txt'),
+                    sh(f"awk '{{ print $1,\n $2 > \"{shared}.json\" }}' notes.txt"),
+                    sh(f"jq . notes.json > {shared}.json"),
+                    codex("python", "-c", f"import os; os.remove('{shared}.json')"),
+                    codex("python", "-c", f"import os; os.replace('x.json', dst='{shared}.json')"),
+                    codex("python", "-c", f"import shutil as s; s.move('{shared}.json', 'x.json')"),
+                    codex("python", "-c", f"from shutil import rmtree; rmtree(path='{shared}')"),
+                    codex("python", "-c", f"import os; os.open('{shared}.json', os.O_WRONLY | os.O_CREAT)"),
+                    codex("python", "-c", f"import builtins; builtins.open('{shared}.json', 'w')"),
+                    codex("python", "-c", f"import gzip; gzip.open('{shared}.json.gz', 'wt')"),
+                    codex("python", "-c", "p = 'a'; open(f'projects/{p}/shared/x.json', 'w')"),
+                    sh("find projects/a/shared -name '*.json' -exec rm {} +"),
+                ]
+            ]
+        )
+
     def test_shell_selection_and_nested_arguments(self):
         self.check(
             [
@@ -806,6 +848,8 @@ class AllowedWorkTest(HookCase):
                 for code, reason in [
                     ("os.listdir(os.path.expanduser('~') + '/.spsheet-auto')", "許可・承認"),
                     ("open(str(Path.home()) + '/.spsheet-auto/' + 'x')", "許可・承認"),
+                    ("open(f'{h}/.spsheet-auto/x')", "許可・承認"),
+                    ("import sqlite3; sqlite3.connect(Path.home() / '.spsheet-auto/history.sqlite')", "許可・承認"),
                     ("os.scandir('projects/a/' + 'reviewed')", "reviewed"),
                     ("glob.glob('*', root_dir='projects/a/reviewed')", "reviewed"),
                     ("Path('projects/a/reviewed').glob('*')", "reviewed"),
@@ -1163,6 +1207,24 @@ class ProtectionTest(HookCase):
             ]
         )
 
+    def test_start_process_runs_the_program_it_names(self):
+        self.check(
+            [
+                (ps(command), reason, reason)
+                for command, reason in [
+                    ("Start-Process spsheet-auto -ArgumentList manage", "人だけが実行"),
+                    ("Start-Process spsheet-auto -WindowStyle Hidden -ArgumentList manage", "人だけが実行"),
+                    ("Start-Process pwsh -ArgumentList '-Command','spsheet-auto manage'", "人だけが実行"),
+                    ("saps -Args '-NoProfile -Command spsheet-auto manage' -FilePath pwsh -Wait", "人だけが実行"),
+                    ("Start-Process cmd '/c','spsheet-auto manage'", "人だけが実行"),
+                    ("Start-Process git -ArgumentList status -RedirectStandardOutput projects/a/shared/x", "shared"),
+                    ("Start-Process pwsh -ArgumentList '-Command','git status' -Wait -NoNewWindow", ALLOW),
+                    ("Start-Process git -ArgumentList 'grep','spsheet-auto manage' -WorkingDirectory docs", ALLOW),
+                    ("Start-Process docs/index.html", ALLOW),
+                ]
+            ]
+        )
+
     def test_a_launcher_option_value_does_not_hide_the_command(self):
         self.check(
             [
@@ -1206,6 +1268,43 @@ class ProtectionTest(HookCase):
             ]
         )
         self.check([(ps(r'Get-ChildItem "${env:USERPROFILE}\toshin\docs"'), ALLOW, ALLOW)])
+
+    def test_variables_only_a_person_sets_are_not_read_by_name_or_in_a_list(self):
+        named = [
+            ps("[Environment]::GetEnvironmentVariable('SPSHEET_WRITE_KEY')"),
+            codex("python", "-c", "import os; print(os.environ['SPSHEET_WRITE_KEY'])"),
+            codex("python", "-c", "from os import environ; print(environ.get('SPSHEET_RECEIVER'))"),
+            codex("python", "-c", "import os; os.getenv('SPSHEET_GAS_READER')"),
+        ]
+        self.check([(event, "環境変数", "環境変数") for event in named])
+        listed = [
+            sh("env"),
+            sh("printenv"),
+            sh("export -p"),
+            sh("env | sort"),
+            ps("Get-ChildItem env:"),
+            ps("gci env:*"),
+            ps("Get-ChildItem env:SPSHEET*"),
+            ps("[Environment]::GetEnvironmentVariables()"),
+            sh("declare -x"),
+            codex("python", "-c", "import os; print(dict(os.environ))"),
+            codex("python", "-c", "import os\nfor k, v in os.environ.items(): print(k, v)"),
+        ]
+        other = [
+            sh("env LANG=C git status"),
+            sh("export LANG=C"),
+            sh("set -e"),
+            ps("Get-ChildItem *"),
+            ps("Get-ChildItem env:PATH*"),
+            codex("python", "-c", "import os; env = dict(os.environ); env['A'] = '1'"),
+            ps("$env:PATH"),
+            ps("[Environment]::GetEnvironmentVariable('PATH')"),
+            codex("python", "-c", "import os; os.environ['PATH']; os.getenv('LANG')"),
+        ]
+        self.check([(event, ALLOW, ALLOW) for event in listed + other])  # nothing to show while none is set
+        with patch.dict(os.environ, {"SPSHEET_GAS_READER": "synthetic"}):
+            self.check([(event, "環境変数", "環境変数") for event in listed])
+            self.check([(event, ALLOW, ALLOW) for event in other])
 
     def test_inventory_results_and_credentials_are_private(self):
         self.check(

@@ -4,7 +4,7 @@ import re
 import unicodedata
 from datetime import date
 
-from .plan import MAX_SAFE_INTEGER, check, integer, label
+from .plan import MAX_SAFE_INTEGER, check, formula_text, integer, label
 
 THEME_COLORS = frozenset(
     (
@@ -108,10 +108,7 @@ GRADIENT_POINT_KEYS = frozenset(("minpoint", "midpoint", "maxpoint"))
 
 
 def _formula(value):
-    check(
-        isinstance(value, str) and label(value, 50000) and value.startswith("=") and len(value) > 1,
-        "数式は = で始まる文字列で指定してください．",
-    )
+    check(formula_text(value), "数式は = で始まる文字列で指定してください．")
     return value
 
 
@@ -190,7 +187,7 @@ def _condition_value(kind, value):
         return {"relativeDate": value["relativeDate"]}
     if type(value) in (int, float) and kind.startswith("NUMBER_"):
         return {"userEnteredValue": _number_text(str(value))}
-    check(isinstance(value, str) and label(value, 50000), "条件値を確認してください．")
+    check(label(value, 50000) or formula_text(value), "条件値を確認してください．")
     if kind in ("CUSTOM_FORMULA", "ONE_OF_RANGE"):
         return {"userEnteredValue": _formula(value)}
     if kind == "ONE_OF_LIST":
@@ -566,7 +563,9 @@ def compile_validation(grid, item):
             "ONE_OF_LIST の入力規則には choices または values の一方を指定してください．",
         )
         choices = item.get("choices", item.get("values"))
-        check(isinstance(choices, list) and choices and all(label(v) and not v.startswith("=") for v in choices))
+        check(
+            isinstance(choices, list) and choices and all(label(v, 50_000) and not v.startswith("=") for v in choices)
+        )
         rule_condition = {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": v} for v in choices]}
     elif kind:
         check(

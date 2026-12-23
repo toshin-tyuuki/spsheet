@@ -58,6 +58,26 @@ class AutoTest(unittest.TestCase):
         self.assertFalse(cli.target(self.http, chosen).ticket.backups)
         self.assertFalse(cli.target(self.http, plan(ADD), backup=True).ticket.backups)
 
+    def test_backup_copies_do_not_change_where_new_tabs_end_up(self):
+        def order(backup):
+            tabs = ["明細"]
+            changes = (
+                op("add", "追加", rows=1, cols=1),
+                op("duplicate", "複製", source="明細"),
+                op("duplicate", "先頭", source="明細", position="first"),
+                op("tabColor", color="ACCENT1"),
+            )
+            for request in json.loads(cli.target(self.http, plan(*changes), backup=backup).ticket.payload)["requests"]:
+                if body := request.get("duplicateSheet"):
+                    tabs.insert(body["insertSheetIndex"], body["newSheetName"])
+                elif body := request.get("addSheet"):
+                    self.assertNotIn("index", body["properties"])
+                    tabs.append(body["properties"]["title"])
+            return [name for name in tabs if not name.startswith("_BACKUP_")]
+
+        self.assertEqual(order(False), ["先頭", "明細", "追加", "複製"])
+        self.assertEqual(order(True), order(False))
+
     def test_backup_skips_tab_whose_writes_are_all_unchanged(self):
         from spsheet_write.approval import backup_sources
         from spsheet_write.changes import compile_changes, entered, omit_unchanged
@@ -426,6 +446,9 @@ class AutoTest(unittest.TestCase):
         outcome = self.store.duplicate(proposal, retry=True)
         self.assertEqual((outcome.status, outcome.reason), ("duplicate", "vetoed"))
         self.assertIn("却下", outcome.message)
+        # Known to be unsent: the person releases the rejection, there is nothing to reconcile.
+        result = outcome.project("write", "R-" + "0" * 32)
+        self.assertEqual((result["safe_next"], result["history"]), ("ask_human_review", "not_asserted"))
         for digest, _ in self.store.list_vetoes(SID):
             self.store.restore_veto(SID, digest)
         self.assertEqual(self.store.duplicate(proposal).reason, "retry_available")
@@ -970,6 +993,39 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(row[5:7], ("sheets_write", "ABORTED_PRE_SEND"))
         self.assertEqual(self.store.db.execute("SELECT count(*) FROM jobs WHERE status='禁止'").fetchone(), (1,))
 
+    def test_rows_of_an_append_with_an_unknown_result_are_not_sent_again_automatically(self):
+        self.allow("append")
+        self.store.update(SID, {}, append_ids={0})
+        self.http.batch_update.side_effect = TimeoutError()
+        sent = self.process(plan(op("append", values=[[1], [2]])))
+        self.assertEqual(sent.status, "unknown")
+        self.http.batch_update.side_effect = None
+        split = plan(op("append", values=[[1]]))
+        with patch.object(cli, "review", return_value=1) as review:
+            self.assertEqual(self.process(split).status, "declined")
+        review.assert_called_once()
+        self.http.batch_update.assert_called_once()
+        self.assertTrue(self.store.resolve_write(sent.attempt_id, "UNKNOWN", applied=False))
+        with patch.object(cli, "review") as review:
+            self.assertEqual(self.process(plan(op("append", values=[[3]]))).status, "applied")
+        review.assert_not_called()
+
+    def test_a_refused_append_can_be_sent_in_another_proposal_after_a_review(self):
+        self.allow("append")
+        self.store.update(SID, {}, append_ids={0})
+        self.http.batch_update.side_effect = self.rejection(403)
+        self.assertEqual(self.process(plan(op("append", values=[[1]]))).status, "rejected")
+        self.http.batch_update.side_effect = None
+        with patch.object(cli, "review", return_value=1) as review:
+            self.assertEqual(self.process(plan(op("append", values=[[1.0]]))).status, "declined")
+        review.assert_called_once()
+        sent = self.accepting(plan(op("append", values=[[1.0]])))
+        self.assertEqual(sent.status, "applied", sent.message)
+        self.assertEqual(self.http.batch_update.call_count, 2)
+        with patch.object(cli, "review", return_value=1):
+            self.assertEqual(self.process(plan(op("append", values=[[1]]))).status, "declined")
+        self.assertEqual(self.http.batch_update.call_count, 2)
+
     def test_rejected_explicit_append_does_not_erase_earlier_success(self):
         self.allow("append")
         self.store.update(SID, {}, append_ids={0})
@@ -981,17 +1037,18 @@ class AutoTest(unittest.TestCase):
         rejected = self.accepting(deliberate_repeat, permit_append=True)
         self.assertEqual(rejected.status, "rejected")
         key = engine.append_keys(deliberate_repeat)[0]
-        self.assertEqual(self.store.append_history(SID, key), ("applied", None))
+        state, owner = self.store.append_history(SID, key)
+        self.assertEqual((state, self.store.attempt(owner)[6]), ("applied", "APPLIED"))
         before = self.http.batch_update.call_count
-        # The rejection consumed the one-time permission and did not erase the
-        # earlier success: retry and a fresh tick both stop without sending.
+        # The rejection did not erase the earlier success: without a fresh
+        # tick nothing is sent, and one fresh tick sends exactly once.
         self.http.batch_update.side_effect = None
         with patch.object(cli, "review", return_value=1):
             self.assertEqual(self.process(deliberate_repeat, retry=True).status, "declined")
             self.assertEqual(self.process(original, retry=True).status, "declined")
         self.assertEqual(self.http.batch_update.call_count, before)
-        self.assertEqual(self.accepting(deliberate_repeat, permit_append=True).status, "declined")
-        self.assertEqual(self.http.batch_update.call_count, before)
+        self.assertEqual(self.accepting(deliberate_repeat, permit_append=True).status, "applied")
+        self.assertEqual(self.http.batch_update.call_count, before + 1)
 
     def test_reopened_append_history_blocks_alias_but_keeps_book_scope_and_reentry(self):
         append = lambda book, value: ChangePlan(

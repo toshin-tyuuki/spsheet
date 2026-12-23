@@ -278,9 +278,10 @@ class _Analyzer:
 
         Such a dict may hold a different value at a use site than at its
         literal assignment, so it never resolves, wherever the mutation
-        appears in the file.
+        appears in the file. A change through another name (``alias = CONFIG``)
+        counts too.
         """
-        names = set()
+        names, pairs = set(), []
         for node in self._nodes:
             if isinstance(node, (ast.Assign, ast.Delete)):
                 targets = node.targets
@@ -291,6 +292,8 @@ class _Analyzer:
             for target in targets:
                 if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
                     names.add(target.value.id)
+                if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                    self._constant_pairs(target, node.value, pairs)
             if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
                 names.add(node.target.id)
             if (
@@ -300,6 +303,16 @@ class _Analyzer:
                 and isinstance(node.func.value, ast.Name)
             ):
                 names.add(node.func.value.id)
+        same = {}
+        for name, value in pairs:
+            if isinstance(value, ast.Name):
+                same.setdefault(name, []).append(value.id)
+                same.setdefault(value.id, []).append(name)
+        queue = list(names)
+        while queue:
+            for name in same.pop(queue.pop(), ()):
+                names.add(name)
+                queue.append(name)
         return names
 
     def _constant_pairs(self, target, value_node, out):

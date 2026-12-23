@@ -1,6 +1,7 @@
 """棚卸し結果の閲覧コマンドの合成試験．Googleへは接続しない．"""
 
 import json
+import os
 import tempfile
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
@@ -214,6 +215,15 @@ class InventoryResultsTest(unittest.TestCase):
             )
             self.assertNotIn("credentials.json", shown)
             self.assertNotIn("token.json", shown)
+
+    def test_the_newest_result_is_the_last_one_saved_whatever_its_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for age, name in ((3, "z-first.json"), (2, "inventory-20261201-000000.json"), (1, "a-last.json")):
+                path = Path(folder, name)
+                path.write_text("{}", encoding="utf-8")
+                os.utime(path, (1_800_000_000 - age, 1_800_000_000 - age))
+            names = [path.name for path in inventory_results.result_candidates(folder)]
+        self.assertEqual(names, ["a-last.json", "inventory-20261201-000000.json", "z-first.json"])
 
     def test_summary_shows_drives_oldest_and_failures(self):
         text = inventory_results.summarize_result(result_data())

@@ -77,7 +77,8 @@ class BuildUndoPayloadTest(unittest.TestCase):
             ({"userEnteredValue": {"numberValue": -limit}}, True),
             ({"userEnteredValue": {"numberValue": limit + 1}}, False),
             ({"userEnteredValue": {"numberValue": -1e16}}, False),
-            ({"userEnteredValue": {"formulaValue": "=A1+\nB1"}}, False),
+            ({"userEnteredValue": {"formulaValue": "=A1+\n\tB1"}}, True),
+            ({"userEnteredValue": {"formulaValue": "=A1+\u200bB1"}}, False),
             ({"note": "a\u200bb"}, False),
         ):
             with self.subTest(before=before):

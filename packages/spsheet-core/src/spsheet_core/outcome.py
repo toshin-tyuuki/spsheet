@@ -309,7 +309,7 @@ class Outcome:
         )
         reconcile = (
             self.code == 3
-            or (self.status == "duplicate" and not retry_review)
+            or (self.status == "duplicate" and not retry_review and self.reason != "vetoed")
             or self.stage == "reconcile"
             or self.reason
             in {

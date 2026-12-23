@@ -47,6 +47,18 @@ class SecretTextTest(unittest.TestCase):
                     self.assertIn("〈秘密〉", shown)
         self.assertTrue(self.clean(f'{LONG}&"{RANDOM}"').startswith(LONG))
 
+    def test_a_credential_is_hidden_whole_and_the_text_after_it_stays(self):
+        bearer = "Bearer " + "Ab3dEf5h." + RANDOM + ".Jk7mNp9q"
+        # A tab name or an omitted ID inside it does not split it.
+        for inside in ({}, {"titles": (RANDOM,)}, {"titles": (f"一覧 {RANDOM}",)}, {"omitted": (RANDOM,)}):
+            with self.subTest(inside=inside):
+                clean = Cleaner(Pseudonyms(b"k" * 32), (), **inside)
+                self.assertEqual((clean(f"認証 {bearer}"), clean.name(bearer)), ("認証 〈秘密〉", "〈秘密〉"))
+        hook = "https://hooks.slack.com/services/T000/B000/abc"
+        self.assertEqual(self.clean(f'=HYPERLINK("{hook}",B2)'), '=HYPERLINK("〈秘密〉",B2)')
+        shown = self.clean('=IF(A1="","",IMPORTDATA("' + "https://user:pw@example.test/x.csv" + '"))')
+        self.assertEqual(shown, '=IF(A1="","",IMPORTDATA("〈秘密〉"))')
+
     def test_a_long_name_stays_unless_it_has_the_form_of_a_known_credential(self):
         tab = "backup_20261223_master"
         clean = Cleaner(Pseudonyms(b"k" * 32), (), titles=(tab, SECRET, None))

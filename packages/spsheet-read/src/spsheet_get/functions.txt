@@ -519,3 +519,5 @@ ISURL
 AI
 # https://support.google.com/docs/answer/12406049
 XMATCH
+# https://support.google.com/docs/answer/15877199
+GEMINI

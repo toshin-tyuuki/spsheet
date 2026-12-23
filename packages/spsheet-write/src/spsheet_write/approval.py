@@ -166,7 +166,15 @@ def _prepare_backup(plan, source, reviewed, ticket_allocations, previous_ticket)
     combined_allocations.update(backups)
     check_ordered_cell_budget(plan, reviewed.meta, copies + plan.changes, allocations=combined_allocations)
     omit_unchanged(backup_plan, batch, {})
-    payload = check_batch_budget(replace(batch, requests=batch.requests + reviewed.batch.requests))
+    # The copies sit after the reviewed tabs, so a duplicate placed "last" has to go behind them.
+    last = {i["sheet"] for i in plan.changes if i["op"] == "duplicate" and i.get("position", "last") == "last"}
+    requests = [
+        {"duplicateSheet": {**body, "insertSheetIndex": body["insertSheetIndex"] + len(copies)}}
+        if (body := request.get("duplicateSheet")) and body["newSheetName"] in last
+        else request
+        for request in reviewed.batch.requests
+    ]
+    payload = check_batch_budget(replace(batch, requests=batch.requests + requests))
     return stamp, backups, payload, tuple(batch.lines)
 
 

@@ -261,7 +261,7 @@ def _build(plan, reviewed, excluded):
         return UndoBuild(None, None, 0, tuple(excluded), "too_large")
     try:
         # Sheets can hold values this tool cannot write back, such as numbers past 2**53 or formulas with
-        # line breaks. Offering an undo that cannot be compiled would only fail after the change was sent.
+        # characters that do not print. Offering an undo that cannot be compiled would only fail after the change was sent.
         build_undo_plan(payload, spreadsheet_id=plan.spreadsheet_id, tabs=tabs)
     except ReviewError:
         return UndoBuild(None, None, 0, tuple(excluded), "unrestorable")

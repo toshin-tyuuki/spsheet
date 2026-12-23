@@ -4,7 +4,15 @@ from spsheet_core import access, google
 from spsheet_core import outcome as results
 
 from .approval import approve, issue, validate
-from .changes import ReviewError, ReviewRow, SendRejected, compile_changes, selected_plan, snapshot
+from .changes import (
+    ReviewError,
+    ReviewRow,
+    SendRejected,
+    compile_changes,
+    keep_seen_results,
+    selected_plan,
+    snapshot,
+)
 
 UNSENT = "適用直前の照合または送信の準備に失敗しました．変更は送信していません．通信と履歴の保存先を確認してください．"
 
@@ -57,6 +65,8 @@ def apply_once(
         return None
     # validate() rebuilds a ticket from this fresh observation exactly once.
     fresh = snapshot(http, plan, allocations=dict(approved.ticket.allocations))
+    if fresh.previous and reviewed.previous:
+        fresh = fresh._replace(previous=keep_seen_results(fresh.previous, reviewed.previous))
     try:
         payload = validate(approved, plan, fresh)
     except ReviewError:

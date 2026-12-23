@@ -33,13 +33,13 @@ from .inventory_graph import (
 
 
 def result_candidates(folder=None):
-    """非公開フォルダ内の結果候補を新しい順（名前の降順）に返す．"""
+    """非公開フォルダ内の結果候補を新しい順に返す．名前は --output で自由に付けられるので，保存日時で並べる．"""
     folder = Path(folder) if folder is not None else inventory.default_inventory_dir()
     if not folder.is_dir():
         return []
     names = {"credentials.json", "token.json"}
     files = [path for path in folder.glob("*.json") if path.is_file() and path.name.casefold() not in names]
-    return sorted(files, key=lambda path: path.name, reverse=True)
+    return sorted(files, key=lambda path: (path.stat().st_mtime, path.name), reverse=True)
 
 
 # 端末の表示を操作できる文字．ファイル名は，共有相手など他人も付けられる．

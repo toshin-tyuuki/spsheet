@@ -921,6 +921,68 @@ class GasChangeTest(OfflineProject):
                     self.assertIn(message, self.out.getvalue())
         self.assert_no_leak()
 
+    def test_a_hidden_value_can_be_replaced_by_text_that_shares_its_quotes(self):
+        stored = "PropertiesService.getScriptProperties().getProperty('SLACK_TOKEN')"
+        for new in (stored, "''", "'公開してよい値'"):
+            with self.subTest(new):
+                path = self.plan(
+                    [
+                        {
+                            "file": "Code.gs",
+                            "old": "const SLACK_TOKEN = '〈秘密〉';",
+                            "new": f"const SLACK_TOKEN = {new};",
+                        }
+                    ]
+                )
+                code, seen = self.apply(path)
+                self.assertEqual(code, 0, self.out.getvalue() + self.err.getvalue())
+                self.assertEqual(seen["change"].edits[0].secrets_removed, 1)
+                candidate = dict(seen["change"].composed.files)["Code.gs"].decode()
+                self.assertEqual(candidate, CODE.replace(f"'{SLACK}'", new))
+        self.assert_no_leak()
+
+    def test_a_range_and_a_formula_on_a_hidden_sheet_can_be_changed(self):
+        code = CODE.replace(
+            "  return rows",
+            """  sheet.getParent().getRange("'売上明細'!B2").setFormula('=SUM(売上明細!F2:F100)');
+  return rows""",
+        )
+        self.place({"Code.gs": code})
+        self.share()
+        line = next(line for line in self.shared_text().splitlines() if "setFormula" in line)
+        self.assertNotIn("売上明細", line)
+        new = line.replace("!B2", "!B3").replace("F100", "F200") + " // 〈確認済み〉"
+        code_, seen = self.apply(self.plan([{"file": "Code.gs", "old": line, "new": new}]))
+        self.assertEqual(code_, 0, self.out.getvalue() + self.err.getvalue())
+        self.assertEqual(seen["change"].edits[0].hidden_removed, 0)
+        self.assertEqual(
+            dict(seen["change"].composed.files)["Code.gs"].decode(),
+            code.replace("!B2", "!B3").replace("F100)');", "F200)'); // 〈確認済み〉"),
+        )
+        self.assert_no_leak()
+
+    def test_text_shared_as_written_can_be_turned_into_a_comment(self):
+        # A hidden value taken into the comment would be hidden in another way: that is still refused.
+        old = "const SLACK_TOKEN = '〈秘密〉';"
+        self.assert_hidden_edits_refused([{"file": "Code.gs", "old": old, "new": "// " + old}])
+        line = "  return 1;"
+        path = self.plan([{"file": "lib/Util.gs", "old": line, "new": "  // return 1;"}])
+        self.assertEqual(self.apply(path)[0], 0, self.out.getvalue() + self.err.getvalue())
+        candidate = (self.candidates()[-1] / "lib/Util.gs").read_text(encoding="utf-8")
+        self.assertEqual(candidate, UTIL.replace(line, "  // return 1;"))
+        self.assert_no_leak()
+
+    def test_a_name_hidden_in_a_detailed_share_is_not_shown_by_a_comment(self):
+        # A comment is shared as written, so it would show the tab of a book whose details were not chosen.
+        code = f"const book = SpreadsheetApp.openById('{MASTER}');\n"
+        code += "function read() {\n  return book.getSheetByName('顧客台帳');\n}\n"
+        self.place({"lib/Util.gs": code})
+        self.share("full")
+        self.assertNotIn("顧客台帳", (self.shared / "lib/Util.gs").read_text(encoding="utf-8"))
+        for old, new in (("  return book", "  // return book"), ("read() {\n", "read() { // ")):
+            with self.subTest(new):
+                self.assert_hidden_edits_refused([{"file": "lib/Util.gs", "old": old, "new": new}])
+
     def test_compose_refuses_a_selection_that_does_not_parse(self):
         path = self.plan(
             [

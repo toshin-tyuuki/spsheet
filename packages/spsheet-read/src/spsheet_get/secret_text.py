@@ -50,10 +50,12 @@ class Cleaner:
 
     def name(self, value):
         """A name or a path, or None: only what has the form of a known credential is hidden."""
-        return value and gas_redact.SECRET_PATTERNS.sub(lambda _: self._redactor.secret(), self.omit(value))
+        # The known form of a credential comes first: a name or an ID may occur inside one.
+        return value and self.omit(gas_redact.SECRET_PATTERNS.sub(lambda _: self._redactor.secret(), value))
 
     def text(self, value):
-        value = self.omit(value)
+        before = self.counts.total()
+        shown = self.name(value)
         kept = []
 
         def mark(text):
@@ -61,15 +63,14 @@ class Cleaner:
             return f"\ue000{len(kept) - 1}\ue001"
 
         marked = KEPT.sub(
-            lambda found: mark(found[0]) if found[0] == "\ue000" or found[0] in self._known else found[0], value
+            lambda found: mark(found[0]) if found[0] == "\ue000" or found[0] in self._known else found[0], shown
         )
         if value.startswith("="):
             marked = self._mark_code(marked, mark)
         marked = self._title.sub(lambda found: mark(found[0]), marked)
-        before = self.counts.total()
         hidden = self._redactor.free_text(marked)
         if self.counts.total() == before:
-            return value  # rebuilding a URL may change how it is written
+            return shown  # rebuilding a URL may change how it is written
         return MARK.sub(lambda found: kept[int(found[1])], hidden)
 
     def _mark_code(self, value, mark):

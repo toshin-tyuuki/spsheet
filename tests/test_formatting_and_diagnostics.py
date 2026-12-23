@@ -195,6 +195,16 @@ class FormattingAndRulesTest(unittest.TestCase):
         )
         self.assertEqual(batch.requests[1]["deleteConditionalFormatRule"], {"sheetId": 0, "index": 3})
 
+        # A rule open to the end of the tab covers the same cells as the range that ends there, and stays open.
+        rows = meta["sheets"][0]["properties"]["gridProperties"]["rowCount"]
+        whole = {"sheetId": 0, "startRowIndex": 1, "startColumnIndex": 2, "endColumnIndex": 3}
+        opened = metadata() | {"sheets": [metadata()["sheets"][0] | {"conditionalFormats": [{"ranges": [whole]}]}]}
+        change = dict(index=0, formula="=C2>5", style={"bold": True})
+        batch = compile_changes(plan(_cond(range=f"C2:C{rows}", action="update", **change)), opened)
+        self.assertEqual(batch.requests[0]["updateConditionalFormatRule"]["rule"]["ranges"], [whole])
+        with self.assertRaises(ReviewError):
+            compile_changes(plan(_cond(range=f"C2:C{rows - 1}", action="update", **change)), opened)
+
         # Out-of-range index against live metadata fails with target_changed.
         with self.assertRaises(ReviewError) as exc:
             compile_changes(plan(_cond(range="A1", action="delete", index=4)), meta)

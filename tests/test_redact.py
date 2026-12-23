@@ -238,7 +238,7 @@ class RedactStructureTest(unittest.TestCase):
                                 {
                                     "cell": "A1",
                                     "unparsed": False,
-                                    "warnings": ["private detail"],
+                                    "warnings": ["private detail", "IMPORTRANGE"],
                                     "resolution": "Ambiguous",
                                     "classification": "parsed",
                                 }
@@ -251,7 +251,8 @@ class RedactStructureTest(unittest.TestCase):
         result = limited(document)
         issue = result["spreadsheets"][0]["sheets"][0]["formula_analysis_issues"][0]
         self.assertEqual(
-            (issue["resolution"], issue["classification"], issue["warnings"]), ("Ambiguous", "parsed", ["解析情報"])
+            (issue["resolution"], issue["classification"], issue["warnings"]),
+            ("Ambiguous", "parsed", ["解析情報", "IMPORTRANGE"]),
         )
         self.assertNotIn("private detail", str(result))
 

@@ -349,13 +349,20 @@ class UndoReclaimTest(UndoFlowBase):
         self.assertEqual((allowed, reason), (False, "vetoed"))
         self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
 
-    def test_unlinked_legacy_applied_attempt_blocks_reclaim(self):
-        legacy = self.store.create_attempt(
-            BOOK, "sheets_write", request_ref="R-" + "3" * 32, proposal_ref=self.digest, state="APPLIED"
-        )
-        self.store.db.execute("UPDATE attempts SET effect='applied' WHERE attempt_id=?", (legacy,))
-        self.store.db.commit()
-        self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
+    def test_ordinary_attempt_with_the_same_content_blocks_only_while_unresolved(self):
+        for state, effect in (("UNKNOWN", "unknown"), ("DISPATCHING", ""), ("HISTORY_PENDING", "applied")):
+            with self.subTest(state=state):
+                ordinary = self.store.create_attempt(
+                    BOOK, "sheets_write", request_ref="R-" + "3" * 32, proposal_ref=self.digest, state=state
+                )
+                self.store.db.execute("UPDATE attempts SET effect=? WHERE attempt_id=?", (effect, ordinary))
+                self.store.db.commit()
+                self.assertIsNone(self.store.claim_undo_review(self.undo_plan, self.prior_id))
+                self.store.db.execute(
+                    "UPDATE attempts SET state='APPLIED',effect='applied' WHERE attempt_id=?", (ordinary,)
+                )
+                self.store.db.commit()
+                self.assertTrue(self.store._undo_history_detail(self.digest, self.prior_id, self.undo_plan, BOOK)[0])
 
     def test_unlinked_legacy_declined_attempt_allows_reclaim(self):
         legacy = self.store.create_attempt(
@@ -890,6 +897,78 @@ class IntegratedUndoProcessTest(unittest.TestCase):
         self.assertEqual(self.store.undo_prior_for(again.attempt_id), other_id)
         self.assertIsNone(self.snapshot_row(other_id))
         self.assertEqual(self.http.state[(0, 0, 1)], {"userEnteredValue": {"stringValue": OLD}})
+
+    def test_values_written_before_can_be_restored_and_written_again(self):
+        # A1: blank -> 1 -> 2, undo to 1, then 2, 1 and 2 once more.
+        # Every repeat opens the review screen.
+        def write(value, **kwargs):
+            proposal = plan(change("write", range_text="A1", values=[[value]]))
+            return engine.process(self.store, proposal, self.connect, **kwargs)
+
+        self.http.state = {}
+        with patch.object(write_cli, "review", side_effect=self.confirm) as review:
+            self.assertEqual(write(1).status, "applied")
+            second = write(2)
+            self.assertEqual(second.status, "applied")
+            undone = undo_flow.process_undo(
+                self.store, self.connect, request_ref=self.store.attempt(second.attempt_id)[1]
+            )
+            self.assertEqual(undone.status, "applied", undone.message)
+            self.assertEqual(self.http.state[(0, 0, 0)], {"userEnteredValue": {"numberValue": 1}})
+            for value in (2, 1, 2):
+                seen = review.call_count
+                again = write(value)
+                self.assertEqual(again.status, "applied", again.message)
+                self.assertEqual(review.call_count, seen + 1)
+                self.assertEqual(self.http.state[(0, 0, 0)], {"userEnteredValue": {"numberValue": value}})
+            sent = self.http.send_count
+            self.assertEqual(write(2).status, "no_change")
+            self.assertEqual(self.http.send_count, sent)
+
+            self.http.fail_send = True
+            self.assertEqual(write(1).status, "unknown")
+            for retry in (False, True):
+                shut = write(1, retry=retry)
+                self.assertEqual((shut.status, shut.reason), ("duplicate", "already_submitted"))
+            self.assertEqual(self.http.send_count, sent + 1)
+
+    def test_content_that_was_never_applied_is_reopened_only_by_a_person(self):
+        proposal = plan(change("write", range_text="A1", values=[[1]]))
+        self.assertEqual(engine.process(self.store, proposal, Mock(side_effect=OSError("offline"))).status, "rejected")
+        with patch.object(write_cli, "review") as review:
+            again = engine.process(self.store, proposal, self.connect)
+        self.assertEqual((again.status, again.reason), ("duplicate", "retry_available"))
+        review.assert_not_called()
+
+    def test_partly_applied_content_does_not_shut_a_later_undo_or_selection(self):
+        def two(first, second):
+            return plan(
+                change("write", range_text="A1", values=[[first]], group="one"),
+                change("write", range_text="C3", values=[[second]], group="two"),
+            )
+
+        def first_only(proposal, http, *, session, project=None):
+            chosen = selected_plan(proposal, approval_groups(proposal), [True, False])
+            return self._send_on_screen(chosen, http, session)
+
+        self.http.state = {}
+        with patch.object(write_cli, "review", first_only):
+            self.assertEqual(engine.process(self.store, two(1, 2), self.connect).status, "applied_subset")
+        with patch.object(write_cli, "review", self.confirm):
+            other = engine.process(
+                self.store, plan(change("write", range_text="A1", values=[[5]], group="one")), self.connect
+            )
+            undone = undo_flow.process_undo(
+                self.store, self.connect, request_ref=self.store.attempt(other.attempt_id)[1]
+            )
+        self.assertEqual(undone.status, "applied", undone.message)
+        self.http.state = {}
+        with patch.object(write_cli, "review", first_only):
+            # The same proposal, and another one whose chosen part was sent before.
+            for proposal in (two(1, 2), two(1, 3)):
+                again = engine.process(self.store, proposal, self.connect)
+                self.assertEqual((again.status, again.applied_ops), ("applied_subset", [1]), again.message)
+                self.http.state = {}
 
 
 class CliUndoTest(OfflineProject):

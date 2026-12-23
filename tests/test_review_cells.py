@@ -1337,10 +1337,27 @@ class StaleRevalidationTest(unittest.TestCase):
         self.assertEqual(set(kept), {("S", 1, 1), ("S", 2, 1), ("S", 9, 1)})
         self.assertEqual(excluded, 2)
 
+    def test_a_row_read_before_the_search_is_read_again_instead_of_judging_the_match(self):
+        store = SelectionStore()
+        store.reset(SID, ["S"])
+        rows, cols = TILE_ROWS * 2, TILE_COLS * 2
+        whole = CellRange("S", 1, 1, rows, cols)
+        store.update(whole, [string("S", "A1", "古い値")])
+        store.mark_loaded(whole)
+        matches = {("S", 1, 1): string("S", "A1", "対象")}
+        self.assertEqual(rcl.still_matching_search_keys(list(matches), matches, "対象", "部分一致", store), ([], 1))
+        store.forget_row("S", 1)
+        self.assertEqual(
+            rcl.still_matching_search_keys(list(matches), matches, "対象", "部分一致", store), (list(matches), 0)
+        )
+        self.assertEqual(store.missing_tile_count(whole, rows, cols), 2)  # the whole row, and only its blocks
+        self.assertEqual(store.plan(whole, rows, cols).first_row, 1)
+
     def test_still_matching_search_keys_rechecks_regex_changes(self):
         store = SelectionStore()
         store.reset(SID, ["S"])
         store.update(CellRange("S", 1, 1, 2, 1), [string("S", "A1", "N7654321"), string("S", "A2", "別物")])
+        store.mark_loaded(CellRange("S", 1, 1, 2, 1))
         matches = {("S", 1, 1): string("S", "A1", "N1234567"), ("S", 2, 1): string("S", "A2", "N1234567")}
         kept, excluded = rcl.still_matching_search_keys(list(matches), matches, r"^N[0-9]{7}$", "正規表現", store)
         self.assertEqual(set(kept), {("S", 1, 1)})

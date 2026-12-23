@@ -22,6 +22,7 @@ from .plan import (
     Pivot,
     ReviewError,
     check,
+    formula_text,
     integer,
     label,
 )
@@ -62,6 +63,7 @@ def canonical(value):
 
 
 def area(gid, text, size):
+    check(isinstance(text, str), "範囲は A1 または A1:C5 の形式で指定してください．")
     parts = text.split(":")
     first = parse_cell(parts[0], any_case=False, absolute=False, row_digits=8) if len(parts) in (1, 2) else None
     last = parse_cell(parts[-1], any_case=False, absolute=False, row_digits=8) if first else None
@@ -90,7 +92,7 @@ def entered(value):
         return {"stringValue": value}
     check(isinstance(value, dict) and set(value) == {"formula"})
     text = value["formula"]
-    check(label(text, 50000) and text.startswith("=") and len(text) > 1)
+    check(formula_text(text))
     return {"formulaValue": text}
 
 
@@ -1416,6 +1418,10 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
         return formatting.compile_format(grid, item["style"])
     if op == "conditional":
         request, has_formula = formatting.compile_conditional(gid, grid, item, state.cond_state)
+        if item.get("action") == "update" and index in batch.rules:
+            # The same cells, but a range open to the end of the tab stays open.
+            ranges = batch.rules[index][item["index"]]["ranges"]
+            request["updateConditionalFormatRule"]["rule"]["ranges"] = ranges
         batch.formulas |= has_formula
         return request
     if op == "validation":
@@ -1496,7 +1502,7 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             span_rows = grid["endRowIndex"] - grid["startRowIndex"]
             span_cols = grid["endColumnIndex"] - grid["startColumnIndex"]
             check(
-                (mode == "MERGE_ALL" and span_rows >= 2 and span_cols >= 2)
+                (mode == "MERGE_ALL" and span_rows * span_cols >= 2)
                 or (mode == "MERGE_COLUMNS" and span_rows >= 2)
                 or (mode == "MERGE_ROWS" and span_cols >= 2),
                 "結合する範囲が mode に対して小さすぎます．",
@@ -1789,10 +1795,15 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             return {"updateCells": {"start": start, "rows": [{"values": [{}]}], "fields": "pivotTable"}}
         source = item["source"]
         check(
-            source in tabs and source != name and source not in state.structural,
+            source in tabs and source not in state.structural,
             "ピボットの元データには既存のタブを指定してください．",
         )
         pivot = _source_pivot(state, item)
+        left, top, right, bottom = pivot.bounds
+        check(
+            source != name or not (top <= y + 1 <= (bottom or y + 1) and left <= x < right),
+            "ピボットテーブルの位置は，元データの範囲の外にしてください．",
+        )
         request = pivot.request(gid)
         request["updateCells"]["start"] = start
         if meta:
@@ -2014,7 +2025,8 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                         check(
                             isinstance(expected, list)
                             and len(expected) == 1
-                            and all(expected[0].get(k, 0) == v for k, v in grid.items()),
+                            and expected[0].get("sheetId", 0) == gid
+                            and _bounds(expected[0], sizes[name]) == _bounds(grid, sizes[name]),
                             "対象の条件付き書式の範囲が一致しません．",
                             "target_changed",
                         )
@@ -2057,7 +2069,7 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
             if options:
                 line += "　" + describe_options(options)
             batch.lines.append(line)
-            if op != "write" and destructive(item):
+            if op != "write" and destructive(item, tabs):
                 if op == "delete" and meta:
                     line += f"　{sizes[name][0]} 行 × {sizes[name][1]} 列"
                     batch.lines[-1] = line
@@ -3480,6 +3492,20 @@ def _store_cell(previous, key, kept):
     previous[key] = merged
 
 
+def keep_seen_results(previous, seen):
+    """Show an unchanged formula with the result the person saw, so only `observed_digest` judges recalculation."""
+    kept = dict(previous)
+    for key, data in previous.items():
+        old, raw = seen.get(key, {}), data.get("userEnteredValue") or {}
+        if "formulaValue" in raw and old.get("userEnteredValue") == raw:
+            kept[key] = {k: v for k, v in data.items() if k != "effectiveValue"}
+            if "effectiveValue" in old:
+                kept[key]["effectiveValue"] = old["effectiveValue"]
+    return kept
+
+
+# Ranges whose calculated results matter: check-only, sorting, and the values a merge discards.
+_RESULT_KINDS = {None, "sort", "merge"}
 RANGE_CELLS = 50_000
 REQUEST_CELLS = 200_000
 SHOWN_REMOVED = 200
@@ -3803,7 +3829,11 @@ def snapshot(http, plan, *, allocations=None):
                             "ピボットテーブルやデータソース表を含む範囲は並べ替えできません．",
                             "manual_review_required",
                         )
-                        digest.update(canonical([y, x, value]) + b"\n")
+                        pinned = value
+                        if "formulaValue" in (value.get("userEnteredValue") or {}) and not cell_kinds & _RESULT_KINDS:
+                            # Recalculation alone (NOW, IMPORTRANGE, another cell) is not a change to this cell.
+                            pinned = {k: v for k, v in value.items() if k != "effectiveValue"}
+                        digest.update(canonical([y, x, pinned]) + b"\n")
                         if number is not None and "dataSourceTable" in value:
                             raise ReviewError("データソース表の影響を確認できません．", reason="manual_review_required")
                         if number is not None and "pivotTable" in value:
