@@ -44,7 +44,7 @@
 |1|not_sent / connection_unconfirmed|受信プロセスへの接続設定の不備または送信データの上限（4,000,000バイト）超過で未送信／受信側の状態を確認できず未送信（受信側が別の依頼を処理中のこともある）|
 |1|declined / rejected|人の見送り／禁止・検査・照合による停止|
 |1|mixed|一部の変更を人が却下し，残りは適用・候補出力せずに閉じた（`denied_ops` が却下分）|
-|1|duplicate|同じ変更案の受付済み記録があり停止|
+|1|duplicate|同じ変更案の受付済み記録があり停止．却下が理由なら `reason` は `vetoed`|
 |1|unsupported|受信側の版の不一致．依頼は送られていない|
 |2|invalid|引数または変更案の形式が不正，GASの共有元を特定できない|
 |3|unknown / publication_unknown|反映・可視化の有無が不明|
@@ -115,7 +115,7 @@
 |policy_changed|確認中に許可やAIに渡す範囲の設定が変わったか期限切れ．人が許可を確認する|
 |gas_patch_mismatch|GASの変更前の文字列が共有版にない・一意でない，または対象ファイルが合わない|
 |retry_available|同じ案に適用・候補出力のない履歴がある．以前の停止位置や，今回が再送されたことは意味しない|
-|already_submitted|同じ変更案を受付済み．以前の依頼を人が照合する|
+|already_submitted|同じ変更案を受付済み．以前の依頼を人が照合する．適用済みで，重ねると二重に反映される操作を含む場合もある|
 |cells_release_mismatch|共有セル・行範囲の値の照合失敗．再共有せず人に記録の確認を依頼する|
 |gas_release_missing / gas_release_acl / gas_receipt_missing / gas_history_unconfirmed / gas_release_mismatch|GAS照合の失敗．共有した版なし／アクセス制限を確認できない／共有記録なし／履歴未確定／内容不一致・共有元を特定できない|
 |protection / interrupted / local_io|保護状態を確認できず受付停止／中断／ローカル入出力の失敗|

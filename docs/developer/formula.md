@@ -44,4 +44,4 @@ uv run --locked --no-sync python benchmarks/formula_pipeline_benchmark.py --prof
 
 ## 関数一覧の更新
 
-開示可能な組込み関数名は [functions.txt](../../packages/spsheet-read/src/spsheet_get/functions.txt) で管理する．更新時はGoogle公式の[関数一覧](https://support.google.com/docs/table/25273?hl=en)を確認し，[数式構文テスト](../../tests/test_sheets_syntax.py)を実行する．一覧にない名前は独自関数等と区別できないため，登録しない．組込み名の開示判定と静的参照を決められるかどうかは別に扱う．
+開示可能な組込み関数名は [functions.txt](../../packages/spsheet-read/src/spsheet_get/functions.txt) で管理する．更新時はGoogle公式の[関数一覧](https://support.google.com/docs/table/25273?hl=en)を確認し，[数式構文テスト](../../tests/test_sheets_syntax.py)を実行する．一覧にない名前は，Google公式の説明ページで組込み関数と確かめられた場合に限り，そのURLをコメントに書いて登録する．確かめられない名前は独自関数等と区別できないため，登録しない．組込み名の開示判定と静的参照を決められるかどうかは別に扱う．
