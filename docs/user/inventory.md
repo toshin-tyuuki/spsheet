@@ -111,7 +111,7 @@ uv run --locked --no-sync spsheet-auto inventory
 AIに「〇〇という案件を作って」と頼んでから，次を実行する．
 
 ```text
-uv run --locked --no-sync spsheet-auto inventory-share --project <案件名>
+uv run --locked --no-sync spsheet-auto inventory-share --project '<案件名>'
 ```
 
 最新のフォルダの結果を使う．別の結果を使う場合は，末尾に結果ファイルのパスを付ける．

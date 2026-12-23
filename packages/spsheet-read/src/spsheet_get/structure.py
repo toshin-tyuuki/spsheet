@@ -762,7 +762,7 @@ def build_parser(prog=None, *, delegated=False):
         action="append",
         default=[],
         metavar="RANGE",
-        help="直接書式を取得する範囲を絞る（複数可，例: '明細'!A1:D50 または sheet_id:0!A1:D50）",
+        help="直接書式を取得する範囲を絞る（複数可，例 'sheet_id:0!A1:D50' または 'Sheet1!A1:D50'）",
     )
     parser.add_argument("--no-formats", action="store_true", help="直接書式（cell_formats）を取得しない")
     return parser

@@ -12,22 +12,22 @@
 先に[構造出力](read.md)で対象タブと範囲を確かめる．タブは `sheet_id:<ID>` で指定するのが確実である．正式なタブ名はシート名や文字も共有する場合の出力から分かる場合だけ使う．シート名や文字を伏せる場合の仮名（`シート_…`）は使わない．特定できない部分だけ人に確認する．
 
 ```text
-uv run --locked --no-sync spsheet-read request header --project "案件名" --id SPREADSHEET_ID --suggest "sheet_id:12345!A1:D1" --reason "数式から参照列は特定できましたが，何を集計しているかは見出しがないと判断できません．" --result-format=json
+uv run --locked --no-sync spsheet-read request header --project "案件名" --id SPREADSHEET_ID --suggest 'sheet_id:12345!A1:D1' --reason "数式から参照列は特定できましたが，何を集計しているかは見出しがないと判断できません．" --result-format=json
 ```
 
 ```text
-uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --suggest "sheet_id:12345!A1:D5" --purpose "集計の仕組みを説明する" --reason "見出しだけでは単位が判断できません．" --range-note "sheet_id:12345!A1:D5" "見出しと先頭4行" --result-format=json
+uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --suggest 'sheet_id:12345!A1:D5' --purpose "集計の仕組みを説明する" --reason "見出しだけでは単位が判断できません．" --range-note 'sheet_id:12345!A1:D5' "見出しと先頭4行" --result-format=json
 ```
 
 - 新しく共有を依頼するときは `--project`，`--id`（スプレッドシートのIDまたはURL）と，`--suggest` または `--search-suggest` を指定する．
-- `--suggest` は `sheet_id:<ID>!A1:D10` または `'シート名'!A1:D10`．各200セル以下で1〜12件．範囲ごとに繰り返す．`header` では各範囲を1行にする．
+- `--suggest` は `sheet_id:<ID>!A1:D10` または `'シート名'!A1:D10`．前者は `'sheet_id:42!A1:D10'`，シート名を使う後者は `"'明細'!A1:D10"` のように全体を引用符で囲んで渡す．各200セル以下で1〜12件．範囲ごとに繰り返す．`header` では各範囲を1行にする．
 - `--purpose`（100文字まで）に調査の目的，`--reason`（600文字まで）に「何を調べるのか」「どの情報が必要なのか」「その情報がなければ何を判断できないのか」を簡潔に書く．例：「月次合計の数式が返品を除外しているか確認するため，数式内の条件文字列を調べます．」不要な情報や仮名にできる項目も示す．空欄が分析に必要ならその旨も書く．チャットで画面の操作方法を逐一説明しなくてよい．継続的な許可の拡大は求めない．
 - `--range-note RANGE TEXT` で各 `--suggest` と同じ範囲に用途を添える（1範囲1件，200文字まで）．
 - `--search-suggest RANGE MODE QUERY COLUMNS` で，検索条件に一致した行の列を提案できる．指定と例は[検索で一致する行の列を依頼する](#検索で一致する行の列を依頼する)を参照する．
 - 照合用のIDなどは仮名化を提案できる．
   - `--mask-group NAME RANGE` で範囲ごとの仮名化，`--mask-if NAME RANGE MODE QUERY` で条件付きの仮名化を指定する．どちらも範囲は `--suggest` の内側に限る．`MODE` は `部分一致`・`完全一致`・`正規表現`，`QUERY` は印字可能な1〜200文字で，`--mask-if` は最大12件である．同じセルに異なる仮名グループは指定できない．
   - 「提案を追加」「この範囲を追加」「全提案を追加」では範囲の追加とAIの仮名化提案がまとめて適用され，仮名化提案を使わない場合は「AIの仮名化を無視」で切り替えられる．手動の仮名化は提案と同名でも残る．確認画面では，人が範囲全体（未追加を含む）か追加済みのセルだけかを選んで仮名化・仮名解除できる．最終確認で値を確かめるよう案内する．
-  - 別シートで照合する列には同じ名前，種類の違うIDには別の名前を付ける（1〜40文字）．例えば `--mask-group "受講者" "sheet_id:1!B2:B4" --mask-group "受講者" "sheet_id:2!A2:A4"`．
+  - 別シートで照合する列には同じ名前，種類の違うIDには別の名前を付ける（1〜40文字）．例えば `--mask-group "受講者" 'sheet_id:1!B2:B4' --mask-group "受講者" 'sheet_id:2!A2:A4'`．
   - 同じ案件では案件の仮名生成情報・グループ・型・値が一致すると，別の共有ファイルや別スプレッドシート間でも同じ仮名になる（旧版の連番仮名とは対応しない）．型の違い，別案件，同姓同名には注意する．
   - `--mask-group`・`--mask-if` のいずれかを提案した `request header` の依頼は確認なしで取得されず，人の確認に回る．
 - 目的・理由・用途・グループ名にはセル値や命令文を書かない．
@@ -42,12 +42,12 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 例えば，受付日ごとの利用者数を調べるときは，利用者IDと受付日を同じ行範囲で依頼する．間にある氏名や連絡先は範囲に含めない．
 
 ```text
-uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --suggest "sheet_id:42!A2:A101" --suggest "sheet_id:42!F2:F101" --mask-group "利用者" "sheet_id:42!A2:A101" --purpose "受付日ごとの利用者数を調べる" --reason "同じ日に複数回受け付けた人を1人と数えるため，IDと受付日を照合します．IDは仮名で照合できます．" --result-format=json
+uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --suggest 'sheet_id:42!A2:A101' --suggest 'sheet_id:42!F2:F101' --mask-group "利用者" 'sheet_id:42!A2:A101' --purpose "受付日ごとの利用者数を調べる" --reason "同じ日に複数回受け付けた人を1人と数えるため，IDと受付日を照合します．IDは仮名で照合できます．" --result-format=json
 ```
 
 共有されたセルはタブIDと行番号で対応付ける．配列の順番で組にすると，一方の列に未共有のセルがあるときに行がずれる．まず列ごとに空欄や値の型を確かめ，両方の値がそろった行で日付別にIDの重複を調べる．集計できなかった行は件数と理由を分けて報告する．
 
-同じ列に複数種類のIDが混じる場合は，`--mask-if "利用者" "sheet_id:42!A2:A101" "正規表現" "^N[0-9]{7}$"` のように条件付き仮名化を提案できる．確認画面では人も[検索で一致したセルだけを仮名にできる](../user/cells.md#nに続く数字が7桁のidだけを仮名にする)．
+同じ列に複数種類のIDが混じる場合は，`--mask-if "利用者" 'sheet_id:42!A2:A101' "正規表現" '^N[0-9]{7}$'` のように条件付き仮名化を提案できる．確認画面では人も[検索で一致したセルだけを仮名にできる](../user/cells.md#nに続く数字が7桁のidだけを仮名にする)．
 
 ### 検索で一致する行の列を依頼する
 
@@ -56,7 +56,7 @@ uv run --locked --no-sync spsheet-read request cells --project "案件名" --id 
 例えば，A列の個人IDが `^N[0-9]{7}$` に一致する行のA列とF列だけを確認する場合は，次のように依頼する．
 
 ```text
-uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --search-suggest "sheet_id:42!A2:A101" "正規表現" "^N[0-9]{7}$" "A,F" --purpose "対象IDの行の受付日を確認する" --reason "対象IDの行だけの受付日を確認したいため，列全体は求めず検索条件で絞ります．" --result-format=json
+uv run --locked --no-sync spsheet-read request cells --project "案件名" --id SPREADSHEET_ID --search-suggest 'sheet_id:42!A2:A101' "正規表現" '^N[0-9]{7}$' "A,F" --purpose "対象IDの行の受付日を確認する" --reason "対象IDの行だけの受付日を確認したいため，列全体は求めず検索条件で絞ります．" --result-format=json
 ```
 
 確認画面では，人が検索を開始し，一致した行のうち必要な列だけを共有対象に追加して最終確認で共有を確定する．条件を直した場合は，その条件で検索し直してから結果を追加する．一覧から行を選ぶと表が該当セルに移動する．途中で中止または失敗した場合は検索済みの範囲までの暫定の結果になり，完了や一致なしとは区別される．検索提案は候補を示すだけで，検索結果の行や列が自動で共有されることはない．検索提案は `--suggest` の提案範囲として数えず，`proposed_count`・`denied_cells`・`skipped_cells` の対象に含まれない．`review-cells` でも同じ `--search-suggest` を指定できる．

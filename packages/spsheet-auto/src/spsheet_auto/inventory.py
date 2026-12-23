@@ -2021,7 +2021,7 @@ def run(args, *, credentials_loader=None, transport_factory=None, now=None, inpu
         )
     print(f"保存先　{output_path}")
     if args.folder:
-        print("AIに渡す場合は，spsheet-auto inventory-share --project 案件名 で内容を確認します．")
+        print("AIに渡す場合は，spsheet-auto inventory-share --project '案件名' で内容を確認します．")
     if summary.get("incomplete_search"):
         print("警告：Driveの検索が未完了（incompleteSearch）のため，一覧は部分的な可能性があります．", file=sys.stderr)
     execution_failed = bool(summary.get("execution_metric_failures") or summary.get("execution_process_failures"))

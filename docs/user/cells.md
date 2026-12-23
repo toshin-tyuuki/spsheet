@@ -120,7 +120,9 @@ AIが検索の提案を出すと，別の窓に「検索提案」が開く．表
 ## コマンドで画面を開く
 
 ```text
-uv run --locked --no-sync spsheet-read review-cells --id スプレッドシートID --suggest "'明細'!A1:D1" --reason "列の意味を確認するため"
+uv run --locked --no-sync spsheet-read review-cells --id スプレッドシートID --suggest 'sheet_id:42!A1:D1' --reason "列の意味を確認するため"
 ```
+
+`42` は対象タブのID（URLの `gid=` に続く数字）に置き換える．範囲指定を囲むシングルクォートは残す．
 
 対象，提案の範囲，理由，保存先の候補などを指定できる．指定の一覧は `--help` で表示される．AIが使う指定の詳細は[セル値の共有（AI向け）](../operator/cells.md)にある．

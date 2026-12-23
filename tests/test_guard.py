@@ -801,6 +801,17 @@ class AllowedWorkTest(HookCase):
             with patch.object(guard, "_check_shell", side_effect=["first", "second"]):
                 self.assertIn(guard.deny("syntax"), inspect_event(sh("echo ok")))
 
+    def test_command_lookup_does_not_launch_the_named_shell(self):
+        for shell in ("bash", "zsh"):
+            self.check(
+                [
+                    (codex(shell, "-c", "command -v zsh; command -v bash"), ALLOW, ALLOW),
+                    (codex(shell, "-c", "command -V fish"), ALLOW, ALLOW),
+                    (codex(shell, "-c", "command -v zsh; spsheet-auto manage"), "人だけ", "人だけ"),
+                    (codex(shell, "-c", "command zsh -c 'spsheet-auto manage'"), "人だけ", "人だけ"),
+                ]
+            )
+
     def test_shell_version_only(self):
         uncertain = "判定できなかった"
         for shell in ("fish", "zsh"):

@@ -8,7 +8,7 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 
 - 位置引数にスプレッドシートIDを指定する．URLや `--id` は使えない．IDはURL `https://docs.google.com/spreadsheets/d/<ID>/edit` の `<ID>` の部分である．
 - 結果は案件の `data/structure-日時.json` に新規保存され，`public_artifact_ref.locator` に示される．
-- 直接書式（`cell_formats`）が不要なら `--no-formats` を付ける．必要な範囲だけなら `--format-range` を繰り返す（`sheet_id:42!A1:D50`，`'シート名'!A1:D50`，`sheet_id:42` やシート名だけも可）．両者は併用できない．
+- 直接書式（`cell_formats`）が不要なら `--no-formats` を付ける．必要な範囲だけなら `--format-range` を繰り返す（`sheet_id:42!A1:D50`，`'シート名'!A1:D50`，`sheet_id:42` やシート名だけも可．[引用符の付け方](cells.md#依頼のしかた)はセル値の依頼と同じ）．両者は併用できない．
 - 通常の構造取得でも `--reason` に依頼理由（改行なしの600文字以内）を添えられる．理由には「何を調べるのか」「どの情報が必要なのか」「その情報がなければ何を判断できないのか」を簡潔に書く．例：「月次合計の数式が返品を除外しているか確認するため，数式内の条件文字列を調べます．」確認画面の対象の下に表示され，チャットで画面の操作方法を逐一説明しなくてよい．
 - AIに渡す範囲は管理画面の設定に従う．構造と数式の取得が「許可」なら，確認画面を開かずに「自動承認する内容」の範囲で取得する．この設定は構造と数式の取得だけに適用し，任意のセル値やGASの共有には適用されない．セル共有でタブ名を今回だけ実名にするかは確認画面で決まる．登録した行範囲の自動取得でタブ名を渡すかは，この自動承認する内容に従う（構造が実効で「許可」かつ「渡す」のときだけ本名）．
 - 構造と数式の取得が「確認」のときは確認画面が開き，「今回共有する内容」で今回だけの範囲を選ぶ（初期選択は「シート名や文字を伏せる（今回のみ）」）．「許可」でも `--request-detail` を付けた依頼では確認画面が開く（[次節](#one-time-detail)）．確認画面で選んだ今回の範囲だけでは保存済みの設定は変わらない．取得中に設定が変わると保存前の照合で止まる．
@@ -78,9 +78,9 @@ uv run --locked --no-sync spsheet-read request structure SPREADSHEET_ID --projec
 大きいJSONは先頭から通読しない．`show` で概要を見てから必要なシートだけを読む．
 
 ```text
-uv run --locked --no-sync spsheet-read show projects/案件名/data/structure-日時.json
-uv run --locked --no-sync spsheet-read show projects/案件名/data/structure-日時.json --sheet "シート名"
-uv run --locked --no-sync spsheet-read show projects/案件名/data/structure-日時.json --sheet "シート名" --section errors --limit 20
+uv run --locked --no-sync spsheet-read show 'projects/案件名/data/structure-日時.json'
+uv run --locked --no-sync spsheet-read show 'projects/案件名/data/structure-日時.json' --sheet 'シート名'
+uv run --locked --no-sync spsheet-read show 'projects/案件名/data/structure-日時.json' --sheet 'シート名' --section errors --limit 20
 ```
 
 - 概要には各シートの `sheet_id`，大きさ，数式とエラーの数，参照先，名前付き範囲の `namedRangeId` が出る．`--sheet` には概要に出る名前（シート名や文字を伏せる場合は仮名）を指定する．`sheet_id` は使えない．
@@ -112,7 +112,7 @@ uv run --locked --no-sync spsheet-read show projects/案件名/data/structure-�
 Python，GAS，構造JSONに散らばった参照を1つの依存関係の一覧にまとめる場合だけ使う．このコマンドはGoogleに接続せず，Pythonを実行せず，明示した資料だけを読む．いずれかの入力を1つ以上指定する．リンク先は指定できない．
 
 ```text
-uv run --locked --no-sync spsheet-read dependencies --python-repo 人が指定したローカルクローンのフォルダ --structure 共有済み構造JSON --gas-manifest 照合済みGASのmanifest.json --project "案件名"
+uv run --locked --no-sync spsheet-read dependencies --python-repo '人が指定したローカルクローンのフォルダ' --structure '共有済み構造JSON' --gas-manifest '照合済みGASのmanifest.json' --project "案件名"
 ```
 
 - `--python-repo`（繰り返せる）　人が指定したクローンで記録したHEADコミットに追跡されている `.py` だけを，作業ツリーではなくGitのblobから原文のまま読み，静的解析する．GAS共有のように値を伏せることはせず，指定したリポジトリへの追加の審査も課さない．Pythonは実行しない．未コミットの変更は反映されない．Gitには `--no-lazy-fetch` 付きで問い合わせるため，欠落したオブジェクトを暗黙に取得しない．`--no-lazy-fetch` に未対応のGitや欠落オブジェクトがある場合は，再試行せず依存関係の一覧を作らず終了コード2で終わる．指定できるのはリポジトリのルートだけで，サブフォルダとベアリポジトリは拒否する．リンク，通常ファイルでないもの，対象外のフォルダ，認証情報らしい明確な名前のファイル，大きすぎるファイル（1ファイル1,000,000バイトまで），UTF-8として読めないファイル，構文を解析できないファイル，構文の深さが上限を超えたファイルは除外し，解析できるファイルは1,000件までを対象として，超過分も含め除外理由を依存関係の一覧に記録する．コミットとファイル・行を根拠として残す．解決できるのは静的に見えるID・タブ・範囲だけで，短い文字列は実IDとして扱わず未解決に残す．環境変数の値は読まないが，`os.getenv`・`os.environ` から読む名前は `env_names` として根拠に残す．

@@ -14,7 +14,7 @@ description: spsheet で許可されたスプレッドシートの構造・指�
 | 目的 | コマンドと指定方法 |
 | --- | --- |
 | 全タブの数式・設定 | [`spsheet-read request structure`](../../../docs/operator/read.md) の直後にURLから抜き出したファイルIDを置く．`--id` は付けない |
-| 列の意味や指定した行の値を取得 | [`spsheet-read request header`](../../../docs/operator/cells.md) に `--id` と `--suggest "sheet_id:42!A1:D1"`．各範囲は1行．値が見出し行である必要はない |
+| 列の意味や指定した行の値を取得 | [`spsheet-read request header`](../../../docs/operator/cells.md) に `--id` と `--suggest 'sheet_id:42!A1:D1'`．各範囲は1行．値が見出し行である必要はない |
 | 入力値や計算結果を確認 | [`spsheet-read request cells`](../../../docs/operator/cells.md#依頼のしかた) に `--id` と，`--suggest`（1範囲200セル以内，最大12件）または `--search-suggest`（単一列の範囲と結果列，最大12件）を，どちらか一方または併用して指定する．目的と必要な理由を示す．検索提案の指定と例は[検索で一致する行の列を依頼する](../../../docs/operator/cells.md#検索で一致する行の列を依頼する)を参照する．人が選んだ値だけを使う |
 | GASの共有・照合 | [spsheet-gas](../spsheet-gas/SKILL.md) に従い `spsheet-read request gas` を使う |
 | 保存した構造を検査・閲覧 | [`spsheet-read check` と `show`](../../../docs/operator/read.md#出力を読む) |

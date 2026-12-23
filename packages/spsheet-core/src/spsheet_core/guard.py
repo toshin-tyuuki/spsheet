@@ -896,6 +896,9 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
         word = program(raw)
         i += 1
         args = words[i:]
+        # The shell builtin looks up names here. Plain "command name" still launches name.
+        if raw == "command" and command.ps_args is None and args[:1] in (["-v"], ["-V"]):
+            return
         if word in {"fish", "zsh"}:
             if args == ["--version"] or (word == "fish" and args == ["-v"]):
                 return

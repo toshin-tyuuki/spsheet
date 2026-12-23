@@ -25,7 +25,7 @@
 オプションを付けると，対話なしで実行する．
 
 ```text
-uv run --locked --no-sync spsheet-auto inventory --folder <フォルダのURL> --script-ids-file <一覧ファイル> --reuse
+uv run --locked --no-sync spsheet-auto inventory --folder '<フォルダのURL>' --script-ids-file '<一覧ファイル>' --reuse
 ```
 
 | オプション | 内容 |
@@ -45,10 +45,10 @@ spsheetを更新しても，前回の結果から引き継いだ見出しには�
 
 全件を判定し直すには，次の `<フォルダのURL>` を調べたいフォルダのURLに置き換える．**対話形式では自動で引き継ぐため，ここでは必ず `--folder` を指定し，`--reuse` は付けない．** スプレッドシートの構造やGASのソースも取得し直すため，時間がかかる．
 
-前回scriptIdの一覧を使った場合は，末尾に `--script-ids-file <一覧ファイル>` を付ける．実行状況を調べない場合は `--without-executions` も付ける．
+前回scriptIdの一覧を使った場合は，末尾に `--script-ids-file '<一覧ファイル>'` を付ける．実行状況を調べない場合は `--without-executions` も付ける．
 
 ```text
-uv run --locked --no-sync spsheet-auto inventory --folder "<フォルダのURL>"
+uv run --locked --no-sync spsheet-auto inventory --folder '<フォルダのURL>'
 ```
 
 [共有の手順](../inventory.md#3-確認してaiに渡す)で新しい結果の調査日時と見出しを確かめる．以前に共有したファイルは更新されない．
@@ -80,12 +80,12 @@ uv run --locked --no-sync spsheet-auto inventory --folder "<フォルダのURL>"
 ## 結果を見る
 
 ```text
-uv run --locked --no-sync spsheet-auto inventory-results              # 保存した結果の一覧
-uv run --locked --no-sync spsheet-auto inventory-results --latest     # 最新の結果の要約
-uv run --locked --no-sync spsheet-auto inventory-results --search <文字列>  # 名前やIDで検索
+uv run --locked --no-sync spsheet-auto inventory-results
+uv run --locked --no-sync spsheet-auto inventory-results --latest
+uv run --locked --no-sync spsheet-auto inventory-results --search '<文字列>'
 ```
 
-結果ファイルのパスを付けると，その結果を対象にする．検索は大文字と小文字を区別しない．
+1つ目は保存した結果の一覧，2つ目は最新の結果の要約，3つ目は名前やIDで検索した結果を表示する．結果ファイルのパスを付けると，その結果を対象にする．検索は大文字と小文字を区別しない．
 
 - 指定したscriptIdは，親IDがあれば「ファイルに結び付いたスクリプト」，なければ「独立型」と記録される．取得に失敗したものは不明として扱う．
 - 親IDが一覧のスプレッドシートと一致しないときは，ドキュメントなど別の親か，一覧の範囲外の可能性がある．
@@ -97,7 +97,7 @@ uv run --locked --no-sync spsheet-auto inventory-results --search <文字列>  #
 フォルダにまとまっていないファイルの関係を調べるときに使う．
 
 ```text
-uv run --locked --no-sync spsheet-auto inventory --form-id <フォームID> --sheet-id <スプレッドシートID> --gas-id <scriptId> --without-executions
+uv run --locked --no-sync spsheet-auto inventory --form-id '<フォームID>' --sheet-id '<スプレッドシートID>' --gas-id '<scriptId>' --without-executions
 uv run --locked --no-sync spsheet-auto inventory --all-sheets --all-gas --max-targets 50 --reuse
 ```
 
@@ -108,7 +108,7 @@ uv run --locked --no-sync spsheet-auto inventory --all-sheets --all-gas --max-ta
 | `--gas-id`，`--all-gas` | GASのソースに現れる参照．GASの実行や反映は行わない |
 | `--max-targets N` | 詳しく調べる件数の上限．`--reuse` で引き継いだ対象は数えない．`0` では内容を取得しない |
 | `--relations` | Drive上のフォームも一覧にし，指定したGASの親と照合する |
-| `--structure-json <構造JSON>` | 手元の構造ファイルから参照を抽出する．仮名から実IDは推測しない |
+| `--structure-json '<構造JSON>'` | 手元の構造ファイルから参照を抽出する．仮名から実IDは推測しない |
 | `--candidate-pages N` | 自分の実行履歴をNページまで調べ，GASの候補名と件数を示す．`--without-executions` とは併用できない |
 
 各IDは繰り返し指定できる．`--form-id`，`--sheet-id`，`--gas-id` は `--folder` と併用できない．全件の指定は取得量が大きくなるため，少数のIDから始める．フォルダを指定しない場合，本文は保存しない．
@@ -121,7 +121,7 @@ uv run --locked --no-sync spsheet-auto inventory --all-sheets --all-gas --max-ta
 ## 関係をたどる
 
 ```text
-uv run --locked --no-sync spsheet-auto inventory-results --trace <起点のIDまたは名前> --depth 2
+uv run --locked --no-sync spsheet-auto inventory-results --trace '<起点のIDまたは名前>' --depth 2
 ```
 
 起点から2段先までを表示する．`--depth` を省略すると，つながっている範囲全体をたどる．名前は一部だけでもよい．複数の対象に一致したときは候補が表示されるので，IDで指定し直す．
@@ -135,11 +135,11 @@ uv run --locked --no-sync spsheet-auto inventory-results --trace <起点のIDま
 ## 相関図を作る
 
 ```text
-uv run --locked --no-sync spsheet-auto inventory-results --diagram <保存先.md>  # 最新の結果の全体
-uv run --locked --no-sync spsheet-auto inventory-results --trace <起点のIDまたは名前> --depth 2 --diagram <保存先.md>  # 起点の周辺だけ
+uv run --locked --no-sync spsheet-auto inventory-results --diagram '<保存先.md>'
+uv run --locked --no-sync spsheet-auto inventory-results --trace '<起点のIDまたは名前>' --depth 2 --diagram '<保存先.md>'
 ```
 
-ファイルの関係を図（Mermaid）にし，記号とファイルを対応付ける表を付けて，新しいMarkdownファイルに保存する．Mermaidに対応したMarkdownのプレビューで開く．棚卸しをAIに共有した場合は，共有先に同じ形式の `diagram.md` ができている．
+1つ目は最新の結果の全体，2つ目は起点の周辺だけを図にする．ファイルの関係を図（Mermaid）にし，記号とファイルを対応付ける表を付けて，新しいMarkdownファイルに保存する．Mermaidに対応したMarkdownのプレビューで開く．棚卸しをAIに共有した場合は，共有先に同じ形式の `diagram.md` ができている．
 
 **図の見方**
 
@@ -168,7 +168,7 @@ uv run --locked --no-sync spsheet-auto inventory-results --trace <起点のIDま
 ## 名前やIDを見せずにAIに相談する
 
 ```text
-uv run --locked --no-sync spsheet-auto inventory-results --trace <起点ID> --depth 2 --ai-brief
+uv run --locked --no-sync spsheet-auto inventory-results --trace '<起点ID>' --depth 2 --ai-brief
 ```
 
 `--ai-brief` は，実IDや名前を除いた接続関係を画面に表示する．AIには自動で送らない．接続関係だけでも業務内容が推測されることがあるため，表示を確かめ，必要な部分だけをコピーしてAIに渡す．例えば「回答から集計までの経路と，向きが未確認の接続を分けて」と頼む．

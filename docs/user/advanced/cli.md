@@ -8,7 +8,7 @@
 
 ## 接続せずに案だけを見る
 
-`uv run --locked --no-sync spsheet-write review ファイル名` で，提案ファイルの内容だけを確認できる．この画面では適用もメッセージの入力もできない．
+`uv run --locked --no-sync spsheet-write review 'ファイル名'` で，提案ファイルの内容だけを確認できる．この画面では適用もメッセージの入力もできない．
 
 ## 人が確認する手順
 
@@ -31,7 +31,7 @@ uv run --locked --no-sync spsheet-write apply
 [再確認できる条件](../write.md#見送り後に再確認する)を確かめてから，同じ提案ファイルを指定する．コマンドで再確認する場合も，`retry` を実行できるのは人だけである．受信プロセスを使う場合は，`SPSHEET_RECEIVER` を設定していない受信側の端末で，受信プロセスを起動したフォルダに移動して実行する．
 
 ```text
-uv run --locked --no-sync spsheet-write retry projects/案件名/changes/提案.json
+uv run --locked --no-sync spsheet-write retry 'projects/案件名/changes/提案.json'
 ```
 
 適用済みの案には `retry` を使えない．値や書式などを再び適用する場合は，`apply` で同じ提案ファイルを選ぶ．追加・挿入・移動・削除を含む案は再適用できない．

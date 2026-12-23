@@ -37,7 +37,7 @@ def build_parser(prog=None, *, kind=None) -> argparse.ArgumentParser:
         default=[],
         metavar="RANGE",
         required=False,
-        help=f'確認を提案する範囲　例 "\'Sheet1\'!A1:D1" または "sheet_id:0!A1:D1"（各200セル以下，最大{MAX_SUGGESTIONS}件）',
+        help=f"確認を提案する範囲　例 'sheet_id:0!A1:D1' または 'Sheet1!A1:D1'（各200セル以下，最大{MAX_SUGGESTIONS}件）",
     )
     if kind != "header":
         parser.add_argument(

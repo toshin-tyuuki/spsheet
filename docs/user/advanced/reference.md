@@ -91,7 +91,7 @@ uv run --locked --no-sync spsheet-read review-output output/structure.json --all
 
 ```text
 uv run --locked --no-sync spsheet-read show output/structure.json
-uv run --locked --no-sync spsheet-read show output/structure.json --sheet "シート名"
+uv run --locked --no-sync spsheet-read show output/structure.json --sheet 'シート名'
 ```
 
 1つ目は全体の概要，2つ目は指定したタブの数式・参照先・エラーなどを表示する．`--section` で節を選び，`--search` で絞り込み，`--limit` で件数を区切れる．
@@ -152,7 +152,7 @@ uv run --locked --no-sync spsheet-read structure スプレッドシートID --pr
 指定した資料（Pythonのリポジトリ，構造のファイル，共有したGAS）から参照を読み取り，参照関係の一覧を作る．Googleには接続せず，Pythonも実行しない．
 
 ```text
-uv run --locked --no-sync spsheet-read dependencies --python-repo ローカルのクローン --structure output/structure.json -o output/dependencies.json
+uv run --locked --no-sync spsheet-read dependencies --python-repo 'ローカルのクローン' --structure output/structure.json -o output/dependencies.json
 ```
 
 一覧には資料の中のIDやタブ名がそのまま入ることがあるので，共有する前に中身を確かめる．一覧は開示の根拠にはならない．「解決済み」と表示されても，実行時の値は保証されない．実際に取得するときは，対象と範囲を人が決めて通常の依頼で行う．指定の詳細は[タブ，数式，設定の調査（AI向け）](../../operator/read.md)にある．

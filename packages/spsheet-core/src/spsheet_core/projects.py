@@ -87,7 +87,7 @@ def project(name, *, create=False):
         _create(parent, root, name)
     if not direct(root / "PROJECT.md").is_file() or not all(direct(root / folder).is_dir() for folder in FOLDERS):
         raise ValueError(
-            "案件名とフォルダ構成を確認してください．新規作成には spsheet-read project init 案件名 を使います．"
+            "案件名とフォルダ構成を確認してください．新規作成には spsheet-read project init '案件名' を使います．"
         )
     return root
 
