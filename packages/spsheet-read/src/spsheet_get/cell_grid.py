@@ -111,14 +111,15 @@ class GridView(ttk.Frame):
         self.body.bind("<ButtonRelease-1>", self._release)
         self.body.bind("<Motion>", self._hover)
         self.body.bind("<Leave>", self._leave)
-        self.body.bind("<Button-3>", self._right_click)
+        self.body.bind("<<ContextMenu>>", self._right_click)
+        if ui.aqua(self):
+            self.body.bind("<Control-Button-1>", self._right_click)
         for name, step in (("Left", (0, -1)), ("Right", (0, 1)), ("Up", (-1, 0)), ("Down", (1, 0))):
             self.body.bind(f"<{name}>", lambda _e, s=step: self._move(*s))
             self.body.bind(f"<Shift-{name}>", lambda _e, s=step: self._shift_move(*s))
         self.body.bind("<space>", lambda _e: self._move(0, 0))
         ui.bind_shortcut(self.body, "select_all", self._corner_click)
-        ui.bind_wheel(self.body, lambda e: self._wheel(e, False))
-        ui.bind_wheel(self.body, lambda e: self._wheel(e, True), shift=True)
+        ui.bind_wheel(self.body, lambda e: self._wheel(e, False), lambda e: self._wheel(e, True))
         self.body.bind("<Next>", lambda _e: self._page(1, 0))
         self.body.bind("<Prior>", lambda _e: self._page(-1, 0))
         self.body.bind("<Shift-Next>", lambda _e: self._page(0, 1))

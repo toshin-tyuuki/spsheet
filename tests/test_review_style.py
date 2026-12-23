@@ -7,7 +7,7 @@ column normalisation) is asserted, never layout or widget appearance.
 
 import tkinter as tk
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from spsheet_core import review_style as ui
 
@@ -122,9 +122,17 @@ class ShortcutTest(unittest.TestCase):
         for modifier in ("Control", "Command") if ui.aqua(root) else ("Control",):
             calls.clear()
             redo = "Shift-Z" if modifier == "Command" else "y"
-            for key in ("z", redo, "f", "Return", "a", "Shift-A", "Button-1"):
+            for key in ("z", redo, "f", "Return", "a", "Shift-A"):
                 canvas.event_generate(f"<{modifier}-{key}>")
-            self.assertEqual(calls, ["undo", "redo", "find", "confirm", "select_all", "approve", "toggle"])
+            self.assertEqual(calls, ["undo", "redo", "find", "confirm", "select_all", "approve"])
+            calls.clear()
+            # Tk swaps the case for Lock itself, so these arrive as F, a and A.
+            for key in (f"{modifier}-Lock-f", f"{modifier}-Shift-Lock-A", "Alt-Lock-a"):
+                canvas.event_generate(f"<{key}>")
+            self.assertEqual(calls, ["find", "approve", "approve"])
+            calls.clear()
+            canvas.event_generate(f"<{modifier}-Button-1>")
+            self.assertEqual(calls, [] if ui.aqua(root) and modifier == "Control" else ["toggle"])
         calls.clear()
         for action in ("Undo", "Redo", "SelectAll"):
             canvas.event_generate(f"<<{action}>>")
@@ -134,6 +142,39 @@ class ShortcutTest(unittest.TestCase):
             canvas.event_generate("<Control-Shift-Z>")
             canvas.event_generate("<Control-Shift-F>")
             self.assertEqual(calls, ["redo"])
+
+    def test_touchpad_scrolls_both_axes_by_distance(self):
+        from tk_support import pump, tk_root, wait_until
+
+        root = tk_root()
+        self.addCleanup(root.destroy)
+        if tk.TkVersion < 9:
+            self.skipTest("TouchpadScroll needs Tk 9")
+        pump(root)
+        root.focus_force()
+        wait_until(root, lambda: root.focus_get() == root)
+        steps = []
+        ui.bind_wheel(
+            root, lambda e: steps.append(("y", ui.wheel_step(e))), lambda e: steps.append(("x", ui.wheel_step(e)))
+        )
+        half = ui.TOUCHPAD_STEP // 2
+        for dx, dy in ((0, -half), (0, -half), (half * 2, 0), (0, half * 4)):
+            root.event_generate("<TouchpadScroll>", delta=(dx << 16) | (dy & 0xFFFF))
+        self.assertEqual(steps, [("y", 1), ("x", -1), ("y", -1), ("y", -1)])
+
+    def test_mac_quit_uses_the_window_close_handler(self):
+        from tk_support import tk_root
+
+        root = tk_root()
+        self.addCleanup(root.destroy)
+        root.tk.eval("namespace eval ::tk::mac {}")
+        with patch.object(ui, "aqua", return_value=True):
+            ui.configure(root)
+        closed = []
+        root.protocol("WM_DELETE_WINDOW", lambda: closed.append(True))
+        root.tk.eval("::tk::mac::Quit")
+        self.assertEqual(closed, [True])
+        self.assertTrue(root.winfo_exists())
 
 
 class ActivateModalTest(unittest.TestCase):

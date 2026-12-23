@@ -79,6 +79,14 @@ def named_font(widget, name, *, size=10, weight="normal", family=None):
 
 
 def configure(root):
+    if aqua(root):
+        # Without this, Command-Q exits at once, even while a change is being applied.
+        # A Tcl proc, because a Python callback would keep the interpreter alive.
+        root.tk.eval(
+            "proc ::tk::mac::Quit {} {"
+            " set close [wm protocol . WM_DELETE_WINDOW];"
+            ' if {$close eq ""} {destroy .} else {uplevel #0 $close} }'
+        )
     style = ttk.Style(root)
     if "clam" in style.theme_names():
         style.theme_use("clam")
@@ -812,10 +820,16 @@ def _shortcuts(widget, action):
     chords = ["Control-" + key]
     if aqua(widget):
         chords.insert(0, "Command-" + ("Shift-Z" if action == "redo" else key))
+        if action == "toggle":
+            chords.pop()  # Control-click is the secondary click
     elif action == "redo" and widget.tk.call("tk", "windowingsystem") != "win32":
         chords.insert(0, "Control-Shift-Z")
     if action == "approve":
         chords.append("Alt-a")
+    for chord in chords.copy():
+        modifiers, _, key = chord.rpartition("-")
+        if key.isalpha() and len(key) == 1:  # Caps Lock swaps the case of the keysym
+            chords.append(f"{modifiers}-Lock-{key.swapcase()}")
     return chords
 
 
@@ -845,11 +859,32 @@ def shortcut_label(widget, text):
     return text.format(**{action: label(action) for action in _KEYS if "{" + action + "}" in text})
 
 
-def bind_wheel(widget, handler, *, shift=False):
-    prefix = "Shift-" if shift else ""
+TOUCHPAD_STEP = 80  # pixels of finger travel that count as one wheel step
+
+
+def bind_wheel(widget, vertical, horizontal=None):
     legacy = widget.tk.call("tk", "windowingsystem") == "x11" and tk.TkVersion < 9
     for event in ("Button-4", "Button-5") if legacy else ("MouseWheel",):
-        widget.bind(f"<{prefix}{event}>", handler, add="+")
+        widget.bind(f"<{event}>", vertical, add="+")
+        if horizontal:
+            widget.bind(f"<Shift-{event}>", horizontal, add="+")
+    if tk.TkVersion < 9:
+        return
+    travel = [0, 0]
+
+    def touchpad(event):
+        # Tk packs both signed 16-bit distances into one delta.
+        packed = event.delta
+        for axis, (handler, distance) in enumerate(((horizontal, packed >> 16), (vertical, packed))):
+            travel[axis] += ((distance & 0xFFFF) ^ 0x8000) - 0x8000
+            steps = int(travel[axis] / TOUCHPAD_STEP)
+            travel[axis] -= steps * TOUCHPAD_STEP
+            event.delta = steps
+            for _ in range(abs(steps) if handler else 0):
+                handler(event)
+        return "break"
+
+    widget.bind("<TouchpadScroll>", touchpad, add="+")
 
 
 def wheel_step(event):
