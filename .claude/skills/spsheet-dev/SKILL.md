@@ -1,6 +1,6 @@
 ---
 name: spsheet-dev
-description: spsheet本体のCLI，確認画面，実行前フック，文書，スキルを開発・検証する．GASの共有処理と候補出力の保守も含む．実案件の調査には spsheet を使う．
+description: spsheet本体の実装，テスト，レビュー，文書とスキルの保守に使う．実際のスプレッドシートの調査には spsheet を使う．
 ---
 
 # spsheet-dev
