@@ -776,13 +776,79 @@ class AllowedWorkTest(HookCase):
             ]
         )
 
+    def test_unix_shell_uses_both_grammars_only_when_unspecified(self):
+        with guard_platform("posix"):
+            error = "Bash・zshの構文エラー"
+            self.check(
+                [
+                    (sh("echo ${a^^}"), ALLOW, ALLOW),
+                    (sh("print -l **/*.py(.N)"), ALLOW, ALLOW),
+                    (sh("echo '"), error, error),
+                    (sh("repeat 2 spsheet-auto manage"), "人だけ", "人だけ"),
+                    (sh("echo ${a^^}; spsheet-auto manage"), "人だけ", "人だけ"),
+                    (sh("print -l **/*.py(.N); spsheet-auto manage"), "人だけ", "人だけ"),
+                    (sh("echo ${(@)SPSHEET_RECEIVER}"), "受信プロセス", "受信プロセス"),
+                    (
+                        claude("exec_command", shell="bash", cmd="echo ${(@)items}"),
+                        "Bashの構文エラー",
+                        "Bashの構文エラー",
+                    ),
+                    (claude("exec_command", shell="zsh", cmd="echo ${a^^}"), "zshの構文エラー", "zshの構文エラー"),
+                ]
+            )
+            with patch.dict("sys.modules", {"tree_sitter_zsh": None}):
+                self.assertIn("zsh構文解析器を読み込めません", inspect_event(sh("echo ok")))
+            with patch.object(guard, "_check_shell", side_effect=["first", "second"]):
+                self.assertIn(guard.deny("syntax"), inspect_event(sh("echo ok")))
+
+    def test_shell_version_only(self):
+        uncertain = "判定できなかった"
+        for shell in ("fish", "zsh"):
+            self.check(
+                [
+                    (codex(shell, "--version"), ALLOW, ALLOW),
+                    (sh(f"{shell} --version"), ALLOW, ALLOW),
+                    (sh(f"{shell} --version; spsheet-auto manage"), "人だけ", "人だけ"),
+                    (codex(shell, "--version", "-c", "echo x"), uncertain, uncertain),
+                ]
+            )
+        self.check([(codex("fish", "-v"), ALLOW, ALLOW), (codex("zsh", "-v"), uncertain, uncertain)])
+
+    def test_explicit_zsh_and_fish(self):
+        for shell in ("zsh", "fish"):
+
+            def event(cmd):
+                return claude("exec_command", shell="/bin/" + shell, cmd=cmd)
+
+            if shell == "fish":
+                uncertain = "判定できなかった"
+                self.check([(event(cmd), uncertain, uncertain) for cmd in ("echo $name", "echo (date)", "echo *.txt")])
+            self.check(
+                [
+                    (event("uv run --locked --no-sync spsheet-read request --help"), ALLOW, ALLOW),
+                    (event("echo 'a; b' | grep b && git status"), ALLOW, ALLOW),
+                    (event("echo x; spsheet-auto manage"), "人だけ", "人だけ"),
+                    (event("echo x > 'projects/a/shared/x.json'"), "shared", "shared"),
+                    (event("echo ok"), ALLOW, ALLOW),
+                    (codex(shell, "-lc", "spsheet-auto manage"), "人だけ", "人だけ"),
+                    (sh(f"{shell} -c 'spsheet-auto manage'"), "人だけ", "人だけ"),
+                ]
+            )
+        self.check(
+            [
+                (codex("fish", "-c", "echo ok", "-c", "spsheet-auto manage"), "人だけ", "人だけ"),
+                (codex("fish", "--command", "true; and spsheet-auto manage"), "人だけ", "人だけ"),
+                (codex("zsh", "-fc", "git status"), ALLOW, ALLOW),
+            ]
+        )
+
     def test_shell_selection_and_nested_arguments(self):
         self.check(
             [
                 (codex("bash", "-c", "echo ok", "dummy", "; spsheet-auto manage"), ALLOW, ALLOW),
                 (codex("bash", "-lc", "spsheet-auto manage"), "人だけ", "人だけ"),
                 (codex("cmd.exe", "/c", "echo x & dir"), "判定できなかった", "判定できなかった"),
-                (codex("zsh", "-c", "echo x"), "判定できなかった", "判定できなかった"),
+                (codex("zsh", "-c", "echo x"), ALLOW, ALLOW),
                 (
                     claude("exec_command", shell="/bin/bash", cmd="python - <<'PY'\nimport gspread\nPY"),
                     "モジュール",
@@ -1781,7 +1847,7 @@ class EventTest(HookCase):
             )
         for event, detail in (
             (codex("cmd.exe", "/c", "echo x & dir"), "cmdの複合構文"),
-            (codex("zsh", "-c", "echo x"), "未対応のシェル"),
+            (codex("sh", "-c", "echo x"), "未対応のシェル"),
             (claude("Read", file_path="d:docs") | {"cwd": "c:/work"}, "別ドライブの相対パス"),
             (ps("Get-Content -Path a -Path b"), "PowerShellパラメーターの重複"),
             (agy("edit_file", Target="a", Replacement="b"), "対象パスの欠落"),

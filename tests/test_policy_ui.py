@@ -8,6 +8,23 @@ from spsheet_core import access, access_scopes, permissions, review_style
 from tk_support import tk_root
 
 
+def send_escape(window):
+    from tk_support import pump, wait_until
+
+    if not window.winfo_viewable():
+        window.wait_visibility()
+
+    def focused():
+        if window.focus_get() == window:
+            return True
+        window.focus_force()
+        return False
+
+    wait_until(window, focused)
+    window.event_generate("<Escape>", when="tail")
+    pump(window, 2)
+
+
 class PolicyEditorTest(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -531,14 +548,6 @@ class PolicyEditorTest(unittest.TestCase):
         review_style.configure(root)
         root.update()
 
-        def send_escape(window):
-            if not window.winfo_viewable():
-                window.wait_visibility()
-            window.focus_force()
-            pump(window, 2)
-            window.event_generate("<Escape>", when="tail")
-            pump(window, 2)
-
         def wait_window_cancel(_parent, window):
             pump(window, 3)
             # Clean dialog closes without prompting.
@@ -598,14 +607,6 @@ class PolicyEditorTest(unittest.TestCase):
         self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
         review_style.configure(root)
         root.update()
-
-        def send_escape(window):
-            if not window.winfo_viewable():
-                window.wait_visibility()
-            window.focus_force()
-            pump(window, 2)
-            window.event_generate("<Escape>", when="tail")
-            pump(window, 2)
 
         def wait_window_escape(_parent, window):
             pump(window, 3)

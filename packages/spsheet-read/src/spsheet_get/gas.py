@@ -1638,7 +1638,10 @@ class GasReview:
         self.find_entry.pack(side="left", padx=(4, 6))
         ui.tooltip(
             self.find_entry,
-            "大文字・小文字を区別せず文字列を検索します（Ctrl+F）．Enter で次へ進み，Esc で検索語を消します．強調は先頭1,000件までです．",
+            ui.shortcut_label(
+                root,
+                "大文字・小文字を区別せず文字列を検索します（{find}）．Enter で次へ進み，Esc で検索語を消します．強調は先頭1,000件までです．",
+            ),
         )
         self.find_entry.bind("<Return>", lambda _e: (self.find(advance=True), "break")[1])
         # Escape in the search field clears the filter only; it must not reach
@@ -1691,8 +1694,8 @@ class GasReview:
         from spsheet_core.task_shell import modal_child_open
 
         root.bind("<Escape>", lambda _e: self._escape())
-        root.bind(
-            "<Control-f>", lambda _e: (self.find_entry.focus_set(), self.find_entry.select_range(0, "end"), "break")[2]
+        ui.bind_shortcut(
+            root, "find", lambda _e: (self.find_entry.focus_set(), self.find_entry.select_range(0, "end"), "break")[2]
         )
         root.bind("<F5>", lambda _e: None if modal_child_open(root) else self.reload())
         root.bind("<FocusIn>", self._check_folder_changes, add="+")

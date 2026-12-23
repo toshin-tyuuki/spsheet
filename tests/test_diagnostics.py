@@ -42,6 +42,20 @@ class DiagnosticsTest(unittest.TestCase):
             ],
         )
 
+    def test_gui_failure_hints(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(diagnostics.protection, "warning", return_value=None),
+        ):
+            for error, hint in [(ImportError("private"), "tkinter"), (RuntimeError("private font"), "fontconfig")]:
+                tk = Mock()
+                tk.Tk.side_effect = error
+                rows = diagnostics.checks(tk=tk, home=Path(folder), env={})
+                _, ok, detail = next(row for row in rows if row[0] == "確認画面")
+                self.assertFalse(ok)
+                self.assertIn(hint, detail)
+                self.assertNotIn("private", detail)
+
     def test_failed_checks_report_next_steps_without_exception_details(self):
         with (
             tempfile.TemporaryDirectory() as folder,

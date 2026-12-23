@@ -155,6 +155,15 @@ class ProjectTest(unittest.TestCase):
         self.assertIn(f"{self.name}\t不明", out)
         self.assertIn("other\t未調査", out)
 
+    def test_project_creation_respects_linux_filename_bytes(self):
+        with (
+            patch.object(projects.sys, "platform", "linux"),
+            patch.object(projects.os, "pathconf", create=True, return_value=12),
+        ):
+            projects.project("あ" * 4, create=True)
+            with self.assertRaisesRegex(ValueError, "12バイト"):
+                projects.project("あ" * 5, create=True)
+
     def test_name_limit_and_no_project_label_inside_draft(self):
         from spsheet_write.changes import parse_plan, show
 

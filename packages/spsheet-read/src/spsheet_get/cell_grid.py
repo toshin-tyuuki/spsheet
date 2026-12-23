@@ -99,13 +99,13 @@ class GridView(ttk.Frame):
         self.rowconfigure(1, weight=1)
 
         self.corner.bind("<Button-1>", self._corner_click)
-        self.cols.bind("<Button-1>", self._column_press)
+        for widget, press in ((self.cols, self._column_press), (self.rows, self._row_click), (self.body, self._press)):
+            widget.bind("<Button-1>", press)
+            ui.bind_shortcut(widget, "toggle", lambda event, press=press: press(event, toggle=True))
         self.cols.bind("<B1-Motion>", self._column_motion)
         self.cols.bind("<ButtonRelease-1>", self._column_release)
         self.cols.bind("<Motion>", self._column_hover)
         self.cols.bind("<Double-Button-1>", self._column_double_click)
-        self.rows.bind("<Button-1>", self._row_click)
-        self.body.bind("<Button-1>", self._press)
         self.body.bind("<Escape>", self._clear_target)
         self.body.bind("<B1-Motion>", self._motion)
         self.body.bind("<ButtonRelease-1>", self._release)
@@ -116,8 +116,7 @@ class GridView(ttk.Frame):
             self.body.bind(f"<{name}>", lambda _e, s=step: self._move(*s))
             self.body.bind(f"<Shift-{name}>", lambda _e, s=step: self._shift_move(*s))
         self.body.bind("<space>", lambda _e: self._move(0, 0))
-        self.body.bind("<Control-a>", lambda _e: self._corner_click() or "break")
-        self.body.bind("<Control-A>", lambda _e: self._corner_click() or "break")
+        ui.bind_shortcut(self.body, "select_all", self._corner_click)
         ui.bind_wheel(self.body, lambda e: self._wheel(e, False))
         ui.bind_wheel(self.body, lambda e: self._wheel(e, True), shift=True)
         self.body.bind("<Next>", lambda _e: self._page(1, 0))
@@ -419,14 +418,14 @@ class GridView(ttk.Frame):
             return "break"
         return None
 
-    def _column_press(self, event) -> str:
+    def _column_press(self, event, *, toggle=False) -> str:
         if not self.sheet:
             return "break"
         border_col = self._col_border_hit(event)
         if border_col is not None:
             self._resize = border_col, event.x, self._edges[border_col] - self._edges[border_col - 1]
             return "break"
-        return self._column_click(event)
+        return self._column_click(event, toggle=toggle)
 
     def _column_motion(self, event):
         if self._resize is not None:
@@ -438,25 +437,27 @@ class GridView(ttk.Frame):
     def _column_release(self, _event):
         self._resize = None
 
-    def _header_click(self, event, axis, index, limit, label):
+    def _header_click(self, event, axis, index, limit, label, toggle):
         if self.sheet and 1 <= index <= limit:
             self.body.focus_set()
             extend = getattr(event, "state", 0) & 1 and self._header_anchor and self._header_anchor[0] == axis
             if not extend:
                 self._header_anchor = axis, index
-                self._header_base = self.targets if getattr(event, "state", 0) & 4 else ()
+                self._header_base = self.targets if toggle else ()
             self._shift_anchor = None
             start, end = sorted((self._header_anchor[1], index))
             text = label(start) if start == end else f"{label(start)}:{label(end)}"
             self._combine(self._header_base, text)
         return "break"
 
-    def _column_click(self, event) -> str:
-        return self._header_click(event, "column", self._col_at(self.cols.canvasx(event.x)), self.n_cols, column_label)
+    def _column_click(self, event, *, toggle=False) -> str:
+        return self._header_click(
+            event, "column", self._col_at(self.cols.canvasx(event.x)), self.n_cols, column_label, toggle
+        )
 
-    def _row_click(self, event) -> str:
+    def _row_click(self, event, *, toggle=False) -> str:
         row = 1 + int(self.rows.canvasy(event.y) // self.cell_h)
-        return self._header_click(event, "row", row, self.n_rows, str)
+        return self._header_click(event, "row", row, self.n_rows, str, toggle)
 
     # --- mouse and keyboard ----------------------------------------------
     def _pos(self, event):
@@ -545,22 +546,21 @@ class GridView(ttk.Frame):
             base, cell(*first) if first == last else f"{cell(r1, c1)}:{cell(r2, c2)}", first if toggle else None
         )
 
-    def _press(self, event) -> None:
+    def _press(self, event, *, toggle=False) -> None:
         self.body.focus_set()
         pos = self._pos(event)
         if pos is None:
             return
-        ctrl = getattr(event, "state", 0) & 4
         if getattr(event, "state", 0) & 1 and self.focus_pos:
             if not self._shift_anchor:
                 self._drag_base = ()
             self.anchor = self._shift_anchor or self.focus_pos
         else:
             self.anchor = pos
-            self._drag_base = self.targets if ctrl else ()
+            self._drag_base = self.targets if toggle else ()
         self._shift_anchor = self.anchor
         self._set_focus(pos)
-        self._target(self.anchor, pos, self._drag_base, ctrl and self.anchor == pos)
+        self._target(self.anchor, pos, self._drag_base, toggle and self.anchor == pos)
 
     def _motion(self, event) -> None:
         pos = self._pos(event)

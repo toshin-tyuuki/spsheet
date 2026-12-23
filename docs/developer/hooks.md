@@ -60,7 +60,7 @@
 ## 判定の仕組み
 
 1. **イベントの解釈**　`read_event` が各製品の形式を `Operation`（種類，対象パス，コマンド行または書き込む内容）にする．既知の組込みツールは `TOOL_SCHEMAS` でパス，glob，本文を区別する．未知のツール，想定外の引数，MCPツールでは，パスらしいキーの値と1行の文字列を場所の候補として検査する．
-2. **構文の解析**　[guard_syntax.py](../../packages/spsheet-core/src/spsheet_core/guard_syntax.py) がBashをTree-sitter，PowerShellを `pwsh` の構文解析器，Pythonを `ast` で解析する．対象のコードは実行しない．
+2. **構文の解析**　[guard_syntax.py](../../packages/spsheet-core/src/spsheet_core/guard_syntax.py) がBashとzshをそれぞれのTree-sitter文法，fishをリテラルに限定した字句解析器，PowerShellを `pwsh` の構文解析器，Pythonを `ast` で解析する．対象のコードは実行しない．
 3. **コマンドの展開**　`commands` が入れ子のシェル，`eval`，`uv run`，パッケージ実行，`find -exec`，`sudo`・`timeout`・`wsl`・`Start-Process` などの起動用コマンドをほどき，実際に起動するコマンドを取り出す．起動用コマンドのオプションが値を取るかは調べない．オプションの数だけ後続の語もコマンドの候補として検査し，保護対象に当たる場合だけ拒否する．`cd` による移動は後続のコマンドに反映する．
 4. **引数の役割**　`operands` がコマンドごとに，入力，出力，通信先，データ（検索語，コミットメッセージなど）を区別する．`sed` と `awk` は，スクリプトが表示・削除・置換だけと分かる場合に限り，読み取りとして扱う（`only_prints`）．
 5. **方針**　`decide` が両モード共通の保護を先に，通常モードだけの制限を後に判定する．
@@ -101,7 +101,15 @@ OpenCodeのモードは，プラグインを動かすプロセスの環境変数
 
 未登録，未信頼，無効のフックは，どの製品でも呼ばれない．
 
-シェルの種類は，明示された `shell` を優先する．なければ，CodexとOpenCodeはWindowsでPowerShell 7，AntigravityはWindowsでWindows PowerShell 5.1，ほかのOSではいずれもBashとみなす．Claude CodeとMuse Codeではツール名に従う．既定が異なる環境では誤判定し得る．
+フックの入力に `shell` があればその指定に従う．`bash -c`，`zsh -c`，`fish -c` などで起動するコマンドも，指定されたシェルで解析する．fishはリテラルの引数，引用符，前置代入，パイプ，リダイレクト，コマンドの連結に対応し，展開や制御構文などは判定不能として拒否する．
+
+Codexの [`exec_command` の通知](https://github.com/openai/codex/blob/main/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs#L396-L406) は，呼び出し元が `shell` を指定しても `Bash` とコマンド文字列だけを渡す．Claude Codeの `Bash` 通知も実行シェルを区別しない．Linux・macOSでは，こうしたシェル未指定のコマンド文字列をBashとzshで独立に解析する．Windowsの既定はCodexとOpenCodeがPowerShell 7，AntigravityがWindows PowerShell 5.1である．
+
+- 一方だけが構文エラーなら，解析できた側の判定を使う．両方が構文エラーなら構文エラーを返す．
+- 両方が解析できたときは拒否を優先する．拒否理由が2つあり，内容が異なるときは構文エラーを返す．
+- 解析器の読み込み失敗は判定不能として拒否する．入れ子のコマンドで起きたエラーも無視しない．
+
+シェルは起動しない．変数やワイルドカードの実際の展開結果までは検証できない．
 
 MCPツールは，T3の `T3_TEXT` に登録した本文を除き，既知の引数の区別がない．本文が誤って拒否された場合も[拒否時の手順](../../AGENTS.md#実行前フックが操作を拒否したとき)に従う．
 

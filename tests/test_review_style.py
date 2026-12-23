@@ -7,6 +7,7 @@ column normalisation) is asserted, never layout or widget appearance.
 
 import tkinter as tk
 import unittest
+from unittest.mock import Mock
 
 from spsheet_core import review_style as ui
 
@@ -82,6 +83,57 @@ class FakeDialog:
 
     def winfo_exists(self):
         return True
+
+
+class ShortcutTest(unittest.TestCase):
+    def test_native_redo_and_compatibility_keys(self):
+        for system, native, label in (
+            ("x11", "<Control-Key-Z>", "Ctrl+Shift+Z"),
+            ("wayland", "<Control-Key-Z>", "Ctrl+Shift+Z"),
+            ("win32", "<Control-Key-y>", "Ctrl+Y"),
+            ("aqua", "<Shift-Command-Key-z>", "⌘+Shift+Z"),
+        ):
+            widget = Mock()
+            widget.tk.call.return_value = system
+            widget.event_info.return_value = (native,)
+            redo = ui.bind_shortcut(widget, "redo", lambda e: None)
+            self.assertIn("<<Redo>>", redo)
+            self.assertEqual("<Control-y>" in redo, system != "win32")
+            self.assertNotIn("<Control-Shift-Z>", redo)
+            self.assertTrue(ui.shortcut_pressed(widget, Mock(state=4)))
+            self.assertEqual(ui.shortcut_pressed(widget, Mock(state=8)), system == "aqua")
+            self.assertEqual(ui.shortcut_label(widget, "{redo}"), label)
+
+    def test_tk_dispatches_shortcuts(self):
+        from tk_support import pump, tk_root, wait_until
+
+        root = tk_root()
+        self.addCleanup(root.destroy)
+        canvas = tk.Canvas(root)
+        canvas.pack()
+        pump(root)
+        canvas.focus_force()
+        wait_until(root, lambda: root.focus_get() == canvas)
+        calls = []
+        for action in ("undo", "redo", "find", "confirm", "approve"):
+            ui.bind_shortcut(root, action, lambda e, action=action: calls.append(action))
+        for action in ("select_all", "approve", "toggle"):
+            ui.bind_shortcut(canvas, action, lambda e, action=action: calls.append(action) or "break")
+        for modifier in ("Control", "Command") if ui.aqua(root) else ("Control",):
+            calls.clear()
+            redo = "Shift-Z" if modifier == "Command" else "y"
+            for key in ("z", redo, "f", "Return", "a", "Shift-A", "Button-1"):
+                canvas.event_generate(f"<{modifier}-{key}>")
+            self.assertEqual(calls, ["undo", "redo", "find", "confirm", "select_all", "approve", "toggle"])
+        calls.clear()
+        for action in ("Undo", "Redo", "SelectAll"):
+            canvas.event_generate(f"<<{action}>>")
+        self.assertEqual(calls, ["undo", "redo", "select_all"])
+        if root.tk.call("tk", "windowingsystem") == "x11":
+            calls.clear()
+            canvas.event_generate("<Control-Shift-Z>")
+            canvas.event_generate("<Control-Shift-F>")
+            self.assertEqual(calls, ["redo"])
 
 
 class ActivateModalTest(unittest.TestCase):

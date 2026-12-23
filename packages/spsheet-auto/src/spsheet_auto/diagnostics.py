@@ -202,6 +202,7 @@ def checks(*, root=ROOT, python_version=None, find_spec=None, tk=None, gui_ok=No
         ("spsheet共通パッケージ", find_spec("spsheet_core") is not None, "uv sync --locked を実行してください．"),
         ("Google Sheets接続ライブラリ", find_spec("gspread") is not None, "uv sync --locked を実行してください．"),
     ]
+    gui_hint = "Tkが利用でき，ウィンドウを表示できる環境で再実行してください．"
     if gui_ok is None:
         try:
             if tk is None:
@@ -216,9 +217,14 @@ def checks(*, root=ROOT, python_version=None, find_spec=None, tk=None, gui_ok=No
                 except Exception:
                     pass
             gui_ok = True
-        except Exception:
+        except ImportError:
             gui_ok = False
-    rows.append(("確認画面", gui_ok, "Tkが利用でき，ウィンドウを表示できる環境で再実行してください．"))
+            gui_hint = "使用中のPythonでtkinterとTkを読み込めるか確認してください．"
+        except Exception as exc:
+            gui_ok = False
+            if "font" in str(exc).lower():
+                gui_hint = "Tkでフォントを読み込めません．フォントとfontconfigの設定を確認してください．"
+    rows.append(("確認画面", gui_ok, gui_hint))
 
     issue = protection.warning()
     modes = runtime_modes(env=env, hook_issue=issue)

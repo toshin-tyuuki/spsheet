@@ -546,6 +546,7 @@ class SheetsWriteAuditTest(unittest.TestCase):
     def test_details_key_action(self):
         self.assertEqual(cli.details_key_action("f", ctrl=True), "search")
         self.assertEqual(cli.details_key_action("F", ctrl=True), "search")
+        self.assertEqual(cli.details_key_action("F", ctrl=True, shift=True), "break")
         self.assertEqual(cli.details_key_action("Tab"), "next")
         self.assertEqual(cli.details_key_action("Tab", shift=True), "prev")
         self.assertEqual(cli.details_key_action("ISO_Left_Tab"), "prev")

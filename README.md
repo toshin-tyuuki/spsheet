@@ -50,7 +50,9 @@ AIの案内に沿って，実行前フックの動作を確かめ，Googleへの
 <details>
 <summary>使えるパソコンとAIエージェント</summary>
 
-Windows，macOS，Linuxのパソコンで，ローカルのファイルを操作できるCodex，Claude Code，Antigravity，Muse Code，OpenCode v2を使う．確認画面はそのパソコンに開く．ブラウザだけで使うAIには対応していない．
+Windows，macOS（Appleシリコン搭載機のみ），Linuxのパソコンで，ローカルのファイルを操作できるCodex，Claude Code，Antigravity，Muse Code，OpenCode v2を使う．確認画面はそのパソコンに開く．ブラウザだけで使うAIには対応していない．
+
+LinuxとmacOSへの対応は暫定的なものである．実機で確認したのはWindows，WSL上のArch Linux（WSLg使用），Arch Linux（CLIのテストのみ）に限る．
 
 </details>
 

@@ -678,7 +678,10 @@ class CellReview:
                 reject_effect="選んだ提案セルの位置を，AIが以後求め直さないよう記録します．",
             )["execute"]
             self.save_button.configure(state="disabled")
-            ui.tooltip(self.save_button, "確認画面で実際に渡る値を点検してから共有します（Ctrl+Enter）．")
+            ui.tooltip(
+                self.save_button,
+                ui.shortcut_label(self.root, "確認画面で実際に渡る値を点検してから共有します（{confirm}）．"),
+            )
         else:
             footer = ttk.Frame(outer)
             footer.pack(side="bottom", fill="x", pady=(6, 0))
@@ -687,14 +690,14 @@ class CellReview:
                 footer, text="保存内容を確認", style="Primary.TButton", command=self.save, state="disabled"
             )
             self.save_button.pack(side="right")
-            ui.tooltip(self.save_button, "確認画面へ進みます（Ctrl+Enter）．")
+            ui.tooltip(self.save_button, ui.shortcut_label(self.root, "確認画面へ進みます（{confirm}）．"))
         clear_all_btn = ttk.Button(footer, text="全件除外", command=self.clear_all)
         clear_all_btn.pack(side="right", padx=(0, 6))
         ui.tooltip(
             clear_all_btn,
-            "共有対象をすべて外します．提案セルは「見送り」（今回だけ渡さない）としてAIに伝わります．以後も求めさせない場合は「却下」ボタンを使います．Ctrl+Z で戻せます．"
+            "共有対象をすべて外します．提案セルは「見送り」（今回だけ渡さない）としてAIに伝わります．以後も求めさせない場合は「却下」ボタンを使います．「戻す」で戻せます．"
             if self.share
-            else "保存対象をすべて外します．Ctrl+Z で戻せます．",
+            else "保存対象をすべて外します．「戻す」で戻せます．",
         )
         shortcuts_btn = ttk.Button(footer, text="操作一覧", command=self.show_shortcuts)
         shortcuts_btn.pack(side="right", padx=(0, 6))
@@ -758,7 +761,7 @@ class CellReview:
             self.remove_button,
             "選択範囲のセルを共有対象から外します（Delete）．提案セルは「見送り」（今回だけ渡さない）としてAIに伝わります．以後も求めさせない場合は「却下」ボタンを使います．"
             if self.share
-            else "選択範囲のセルを保存対象から外します（Delete）．Ctrl+Z で戻せます．",
+            else "選択範囲のセルを保存対象から外します（Delete）．「戻す」で戻せます．",
         )
         remove_blanks_btn = ttk.Button(
             sel_bar, text="空欄を除外", command=lambda: self.select_range_input(select=False, blanks_only=True)
@@ -772,7 +775,7 @@ class CellReview:
         )
         search_btn = ttk.Button(sel_bar, text="検索", command=self.search_cells)
         search_btn.pack(side="left", padx=1)
-        ui.tooltip(search_btn, "追加済みのセルや選択範囲を元の値で検索します（Ctrl+F）．")
+        ui.tooltip(search_btn, ui.shortcut_label(self.root, "追加済みのセルや選択範囲を元の値で検索します（{find}）．"))
         # Compact windows hide the permanent cell-detail line; this button keeps
         # the focused cell's detail one click away without costing grid height.
         self.detail_button = ttk.Button(sel_bar, text="詳細", style="Compact.TButton", command=self._show_cell_detail)
@@ -830,10 +833,10 @@ class CellReview:
             mode, text="やり直し", style="Compact.TButton", command=self.redo, state="disabled"
         )
         self.redo_button.pack(side="right", padx=1)
-        ui.tooltip(self.redo_button, "取り消した操作をやり直します（Ctrl+Y）．")
+        ui.tooltip(self.redo_button, ui.shortcut_label(self.root, "取り消した操作をやり直します（{redo}）．"))
         self.undo_button = ttk.Button(mode, text="戻す", style="Compact.TButton", command=self.undo, state="disabled")
         self.undo_button.pack(side="right", padx=1)
-        ui.tooltip(self.undo_button, "直前の追加・除外・仮名化を取り消します（Ctrl+Z）．")
+        ui.tooltip(self.undo_button, ui.shortcut_label(self.root, "直前の追加・除外・仮名化を取り消します（{undo}）．"))
 
         # Main body: sheet list (left) + grid (right)
         body = ttk.PanedWindow(outer, orient="horizontal")
@@ -890,19 +893,15 @@ class CellReview:
         self.id_entry.bind("<Escape>", self.cancel_source)
         self.id_entry.bind("<Return>", lambda _e: self.on_id_submit())
         self.id_entry.bind("<<Paste>>", self._schedule_submit)
-        root.bind("<Control-z>", self._on_undo_key)
-        root.bind("<Control-Z>", self._on_undo_key)
-        root.bind("<Control-y>", self._on_redo_key)
-        root.bind("<Control-Y>", self._on_redo_key)
-        # The grid's Ctrl+A otherwise consumes Ctrl+Shift+A before the toplevel binding.
+        ui.bind_shortcut(root, "undo", self._on_undo_key)
+        ui.bind_shortcut(root, "redo", self._on_redo_key)
+        # The grid handles Select All before the toplevel sees the key.
         for widget in (self.grid.body, root):
-            widget.bind("<Control-Shift-A>", self._on_approve_shortcut)
-            widget.bind("<Control-Shift-a>", self._on_approve_shortcut)
-        root.bind("<Alt-a>", self._on_approve_shortcut)
-        root.bind("<Alt-A>", self._on_approve_shortcut)
-        root.bind("<Control-Return>", self._on_confirm_shortcut)
-        root.bind("<Control-f>", self.search_cells)
-        root.bind("<Control-F>", self.search_cells)
+            ui.bind_shortcut(widget, "approve", self._on_approve_shortcut)
+        # Override plain Return on each entry before it submits the ID or moves the grid.
+        for widget in (self.id_entry, self.range_entry, root):
+            ui.bind_shortcut(widget, "confirm", self._on_confirm_shortcut)
+        ui.bind_shortcut(root, "find", self.search_cells)
         root.bind("<F1>", lambda _e: self.show_shortcuts() or "break")
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.bind("<Escape>", lambda _e: self._on_escape())
@@ -1085,8 +1084,7 @@ class CellReview:
     def _on_confirm_shortcut(self, _event=None):
         if self.store.count:
             self.save()
-            return "break"
-        return None
+        return "break"
 
     def active_suggestion(self) -> Suggestion:
         if self.suggestion.spreadsheet_id in (None, self.store.spreadsheet_id):
@@ -1327,7 +1325,10 @@ class CellReview:
                     add_all_btn.pack(side="right")
                     ui.tooltip(
                         add_all_btn,
-                        "すべての提案範囲を追加します（Ctrl+Shift+A / Alt+A）．有効なら仮名化提案も適用します．",
+                        ui.shortcut_label(
+                            self.root,
+                            "すべての提案範囲を追加します（{approve}）．有効なら仮名化提案も適用します．",
+                        ),
                     )
                     self._add_ignore_masks_button(row, s)
                     add_one_btn = ttk.Button(row, text="この範囲を追加", style="Soft.TButton", command=select_one)
@@ -2161,7 +2162,9 @@ class CellReview:
                 self.store.apply_groups(cleared)
                 delta = self.store.end_change()
                 self.refresh_selection()
-                self.status.set(f"AIの仮名化提案を無視します（{len(cleared)} 件の仮名化を解除．Ctrl+Z で元に戻せます）")
+                self.status.set(
+                    f"AIの仮名化提案を無視します（{len(cleared)} 件の仮名化を解除．「戻す」で元に戻せます）"
+                )
             else:
                 self.status.set("AIの仮名化提案を無視します．提案を追加しても仮名化しません．")
         else:
@@ -2386,7 +2389,7 @@ class CellReview:
             )
             self.status.set(
                 f"{job['label']}：{self.target_label}に {job['added']} 件追加．範囲内の対象は計 {job['selected']} 件"
-                f"（仮名 {job['masked']} 件）．{excluded_note}Ctrl+Z で元に戻せます．"
+                f"（仮名 {job['masked']} 件）．{excluded_note}「戻す」で元に戻せます．"
             )
 
     def _open_sheet(
@@ -2684,7 +2687,7 @@ class CellReview:
         self._commit_undo()
         self.refresh_selection()
         target = "選択範囲の空欄を" if blanks_only else ""
-        self.status.set(f"{self.target_label}から{target} {removed} 件除外しました．Ctrl+Z で元に戻せます．")
+        self.status.set(f"{self.target_label}から{target} {removed} 件除外しました．「戻す」で元に戻せます．")
 
     def clear_current_sheet(self) -> None:
         self.cancel_batch_load(quiet=True)
@@ -2699,7 +2702,7 @@ class CellReview:
         self.store.deselect_sheet(sheet_title)
         self._commit_undo()
         self.refresh_selection()
-        self.status.set(f"シート「{sheet_title}」の {count} 件を除外しました．Ctrl+Z で戻せます．")
+        self.status.set(f"シート「{sheet_title}」の {count} 件を除外しました．「戻す」で戻せます．")
 
     def _load_ranges_then(
         self, areas: list[CellRange], on_complete, *, label: str, action=None, parent=None, on_abort=lambda: None
@@ -3000,7 +3003,10 @@ class CellReview:
         menu.add_separator()
         menu.add_command(label=f"{col_name} 列を選択範囲にする", command=lambda: self.range_text.set(col_name))
         menu.add_command(label=f"{row} 行を選択範囲にする", command=lambda: self.range_text.set(str(row)))
-        menu.add_command(label="このシート全体を選択範囲にする（Ctrl+A）", command=self.grid._corner_click)
+        menu.add_command(
+            label=ui.shortcut_label(self.root, "このシート全体を選択範囲にする（{select_all}）"),
+            command=self.grid._corner_click,
+        )
         menu.add_separator()
         if self._current_mask_scope() == "added":
             col_mask_label = f"{col_name} 列の追加済みだけを仮名化"
@@ -3037,27 +3043,27 @@ class CellReview:
             ("表の記号", "橙枠＝選択範囲，✓＝追加済み，〈〉＝仮名化済み（未追加は共有されません）"),
             ("クリック / ドラッグ", "橙枠の選択範囲を変更（共有対象は変わりません）"),
             ("Shift + クリック / 矢印", "選択範囲の矩形を伸縮"),
-            ("Ctrl + クリック", "セル，行，列を追加．橙枠内のセルは枠から外す"),
-            ("Ctrl + ドラッグ", "離れた範囲を橙枠に追加"),
-            ("Esc / Ctrl+F", "橙枠を解除 / 追加済みのセルを元の値で検索"),
+            ("{toggle} + クリック", "セル，行，列を追加．橙枠内のセルは枠から外す"),
+            ("{toggle} + ドラッグ", "離れた範囲を橙枠に追加"),
+            ("Esc / {find}", "橙枠を解除 / 追加済みのセルを元の値で検索"),
             ("検索提案", "確認して開始．一致表示だけでは共有対象に入らず，追加時に読み込みます"),
             ("Space", "フォーカス中のセルを選択範囲にする"),
             ("列 / 行見出しクリック", "列・行を選択範囲にする（Shiftで複数）"),
             ("列見出し境界ドラッグ", "その列の幅だけを変更（ダブルクリックで戻す）"),
-            ("左上「全範囲」／Ctrl+A", "現在のシート全体を選択範囲にする"),
+            ("左上「全範囲」／{select_all}", "現在のシート全体を選択範囲にする"),
             ("Insert / Delete", "選択範囲を追加／除外（共有時は提案セルを見送り＝今回だけ渡さないとして通知）"),
             ("仮名化", "既定は「追加済みだけ」．未追加も含める場合は切替ボタンで変更"),
-            ("Ctrl+Shift+A / Alt+A", "全提案を追加（有効なら仮名化提案も適用）"),
+            ("{approve}", "全提案を追加（有効なら仮名化提案も適用）"),
             ("範囲入力 + Enter", "先頭へ移動．Shift+Enter は追加"),
-            ("Ctrl+Z / Ctrl+Y", "選択・仮名化操作を元に戻す／やり直す"),
+            ("{undo} / {redo}", "選択・仮名化操作を元に戻す／やり直す"),
             ("右クリック", "列・行・シート選択や仮名化のメニューを表示"),
-            ("Ctrl+Enter", "確認画面へ進む"),
+            ("{confirm}", "確認画面へ進む"),
         )
         ttk.Button(box, text="閉じる", command=dialog.destroy).pack(side="bottom", anchor="e", pady=(12, 0))
         for key, desc in items:
             row = ttk.Frame(box)
             row.pack(fill="x", pady=2)
-            ttk.Label(row, text=key, style="Strong.TLabel", width=24).pack(side="left")
+            ttk.Label(row, text=ui.shortcut_label(self.root, key), style="Strong.TLabel", width=24).pack(side="left")
             ttk.Label(row, text=desc, style="Hint.TLabel").pack(side="left", fill="x", expand=True)
         dialog.update_idletasks()
         width, height = dialog.winfo_reqwidth(), dialog.winfo_reqheight()
@@ -3278,7 +3284,7 @@ class CellReview:
                 "一致したセルを共有対象から外します．提案セルは「見送り」（今回だけ渡さない）としてAIに伝わります．以後も求めさせない場合は「却下」ボタンを使います．",
             )
         else:
-            ui.tooltip(bulk_buttons["除外"], "一致したセルを保存対象から外します．Ctrl+Z で戻せます．")
+            ui.tooltip(bulk_buttons["除外"], "一致したセルを保存対象から外します．「戻す」で戻せます．")
         ui.tooltip(bulk_buttons["仮名化"], f"一致したセルを仮名化します．{self.target_label}は変わりません．")
         ui.tooltip(
             bulk_buttons["元の値に戻す"], f"一致したセルの仮名化を解除します．{self.target_label}は変わりません．"
@@ -3389,10 +3395,10 @@ class CellReview:
         if report is not None:
             self.status.set(review_cells_logic.mask_result_text(report, clear, scope))
         elif clear:
-            self.status.set(f"{len(changed)} 件の仮名化を解除しました（Ctrl+Z で元に戻せます）")
+            self.status.set(f"{len(changed)} 件の仮名化を解除しました（「戻す」で元に戻せます）")
         else:
             self.status.set(
-                f"{len(changed)} 件を仮名化しました．{self.target_label}は変わりません（Ctrl+Z で戻せます）"
+                f"{len(changed)} 件を仮名化しました．{self.target_label}は変わりません（「戻す」で戻せます）"
             )
 
     def read_state(self, key):
@@ -3506,7 +3512,7 @@ class CellReview:
         self.store.clear()
         self._commit_undo()
         self.refresh_selection()
-        self.status.set(f"{self.target_label}から全 {removed} 件を除外しました．Ctrl+Z で元に戻せます．")
+        self.status.set(f"{self.target_label}から全 {removed} 件を除外しました．「戻す」で元に戻せます．")
 
     # --- saving ----------------------------------------------------------
     def confirm_values(self, candidates) -> bool | str:

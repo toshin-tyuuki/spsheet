@@ -305,7 +305,7 @@ def details_key_action(keysym, *, ctrl=False, shift=False):
     "pass" (let Tk handle it: Escape still reaches the window binding and
     Ctrl+C still copies), or "break" (swallow the key).
     """
-    if ctrl and keysym in ("f", "F"):
+    if ctrl and not shift and keysym in ("f", "F"):
         return "search"
     if keysym == "Tab":
         return "prev" if shift else "next"
@@ -1062,7 +1062,9 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             picker.bind("<Configure>", clamp_picker_sash, add="+")
 
     def _details_key(event):
-        action = details_key_action(event.keysym, ctrl=bool(event.state & 0x4), shift=bool(event.state & 0x1))
+        action = details_key_action(
+            event.keysym, ctrl=ui.shortcut_pressed(details, event), shift=bool(event.state & 0x1)
+        )
         if action == "search":
             with suppress(tk.TclError):
                 search.focus_set()
@@ -1095,7 +1097,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     search = ttk.Entry(pager, textvariable=query, width=16)
     issues_only = tk.BooleanVar(root)
     search.pack(side="left", padx=(6, 10))
-    ui.tooltip(search, "差分を検索（Ctrl+Fで移動，Escで解除）．")
+    ui.tooltip(search, ui.shortcut_label(root, "差分を検索（{find}で移動，Escで解除）．"))
     page_label = ttk.Label(pager, style="Status.TLabel", wraplength=240)
     ui.tooltip(page_label, "検索・絞り込みは表示だけを変え，選択中の変更は適用対象のままです．")
     page_index = 0
@@ -1103,7 +1105,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     # Set when this screen ends: delayed callbacks check it and drop their
     # results instead of touching widgets the next screen already replaced.
     closed = False
-    poll_id = search_trace = find_id = None
+    poll_id = search_trace = None
+    find_bindings = {}
 
     def options():
         """Future-permission choices for the plan and observation now on screen, never an older one."""
@@ -1361,7 +1364,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             pass
         return "break"
 
-    find_id = root.bind("<Control-f>", focus_search)
+    find_bindings = ui.bind_shortcut(root, "find", focus_search)
     following = ttk.Button(pager, text="次へ", command=lambda: move_page(1))
     following.pack(side="right")
     previous = ttk.Button(pager, text="前へ", command=lambda: move_page(-1))
@@ -1602,9 +1605,9 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         ui.cancel_after(root, debounce)
         ui.cancel_after(root, poll_id)
         debounce = poll_id = reading = None
-        if find_id is not None:
+        for sequence, binding in find_bindings.items():
             with suppress(tk.TclError):
-                root.unbind("<Control-f>", find_id)
+                root.unbind(sequence, binding)
         if search_trace is not None:
             with suppress(tk.TclError):
                 query.trace_remove("write", search_trace)

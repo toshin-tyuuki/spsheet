@@ -785,6 +785,66 @@ def scroll_when_needed(widget, axis="y", *, padx=None):
     return scrollbar
 
 
+def aqua(widget):
+    return widget.tk.call("tk", "windowingsystem") == "aqua"
+
+
+def shortcut_pressed(widget, event):
+    # Tk Aqua uses Mod1 for Command. On X11 Mod1 is usually Alt.
+    return bool(getattr(event, "state", 0) & (0xC if aqua(widget) else 0x4))
+
+
+_VIRTUAL = {"undo": "<<Undo>>", "redo": "<<Redo>>", "select_all": "<<SelectAll>>", "toggle": "<<ToggleSelection>>"}
+_KEYS = {
+    "undo": "z",
+    "redo": "y",
+    "select_all": "a",
+    "toggle": "Button-1",
+    "find": "f",
+    "confirm": "Return",
+    "approve": "Shift-A",
+}
+
+
+def _shortcuts(widget, action):
+    """Preferred shortcut first, followed by compatibility bindings."""
+    key = _KEYS[action]
+    chords = ["Control-" + key]
+    if aqua(widget):
+        chords.insert(0, "Command-" + ("Shift-Z" if action == "redo" else key))
+    elif action == "redo" and widget.tk.call("tk", "windowingsystem") != "win32":
+        chords.insert(0, "Control-Shift-Z")
+    if action == "approve":
+        chords.append("Alt-a")
+    return chords
+
+
+def bind_shortcut(widget, action, callback):
+    bindings = {}
+    native = set()
+    if virtual := _VIRTUAL.get(action):
+        bindings[virtual] = widget.bind(virtual, callback)
+        native = {seq.replace("-Key-", "-") for seq in widget.event_info(virtual)}
+    for chord in _shortcuts(widget, action):
+        sequence = f"<{chord}>"
+        # X11 spells Shift+Z as an uppercase keysym in <<Redo>>.
+        if sequence in native or (chord == "Control-Shift-Z" and "<Control-Z>" in native):
+            continue
+        bindings[sequence] = widget.bind(sequence, callback)
+    return bindings
+
+
+def shortcut_label(widget, text):
+    def label(action):
+        chord = _shortcuts(widget, action)[0].removesuffix("-Button-1")
+        return "+".join(
+            {"Command": "⌘", "Return": "Enter", "Control": "Ctrl"}.get(key, key.upper() if len(key) == 1 else key)
+            for key in chord.split("-")
+        )
+
+    return text.format(**{action: label(action) for action in _KEYS if "{" + action + "}" in text})
+
+
 def bind_wheel(widget, handler, *, shift=False):
     prefix = "Shift-" if shift else ""
     legacy = widget.tk.call("tk", "windowingsystem") == "x11" and tk.TkVersion < 9

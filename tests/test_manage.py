@@ -1060,6 +1060,8 @@ class ManageTest(unittest.TestCase):
             start.assert_called_once_with()
 
     def test_dashboard_restores_only_the_selected_veto(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(access, "home", return_value=Path(folder)))
         root = tk_root()
         self.addCleanup(root.destroy)
         book = "synthetic-book"

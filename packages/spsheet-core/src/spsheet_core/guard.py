@@ -71,6 +71,7 @@ def human_reason(command):
 
 
 UNDETERMINED = {
+    "unsupported shell syntax": "静的に判定できないシェル構文",
     "unsupported shell": "未対応のシェル",
     "unsupported cmd syntax": "cmdの複合構文",
     "unsupported env syntax": "未対応のenv構文",
@@ -92,7 +93,7 @@ UNDETERMINED = {
 
 # --- 1. Agent events -------------------------------------------------------------------------
 
-SHELL = {"bash", "powershell", "run_command", "exec_command", "shell", "local_shell"}
+SHELL = {"bash", "fish", "zsh", "powershell", "run_command", "exec_command", "shell", "local_shell"}
 WRITE_HINTS = (
     "write",
     "edit",
@@ -473,11 +474,14 @@ def read_event(event):
         if native:
             default_shell = ("powershell" if name == "run_command" else "pwsh") if os.name == "nt" else "bash"
             shell = program(args["shell"]) if args.get("shell") else default_shell
-        if shell not in {"bash", "pwsh", "powershell"}:
+        if shell not in {"bash", "zsh", "fish", "pwsh", "powershell"}:
             raise ValueError("unsupported shell")
         # A tool named PowerShell does not identify the executable version.
         if not native and shell == "powershell":
             shell = "pwsh"
+        # Codex and Claude can label both Unix shells as Bash.
+        if os.name != "nt" and shell == "bash" and not args.get("shell"):
+            shell = "bash-or-zsh"
         return Operation("shell", (cwd,), command, shell)
     if name in {"apply_patch", "patch"}:
         patch = next(
@@ -892,7 +896,36 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
         word = program(raw)
         i += 1
         args = words[i:]
-        if word in {"bash", "pwsh", "powershell", "cmd", "sh", "zsh"}:
+        if word in {"fish", "zsh"}:
+            if args == ["--version"] or (word == "fish" and args == ["-v"]):
+                return
+            # Only accept command-string invocations with known flag shapes.
+            # Fish permits repeated -c and --init-command, so inspect every payload.
+            found = False
+            flags = r"-[ilf]*c" if word == "zsh" else r"-[ilN]*[cC]"
+            it = iter(args)
+            for option in it:
+                if option == "--" or not option.startswith("-"):
+                    break
+                if option in {"-l", "-i", "--login", "--interactive"}:
+                    continue
+                if option in ({"-f"} if word == "zsh" else {"-N", "--no-config"}):
+                    continue
+                if not re.fullmatch(flags, option) and not (
+                    word == "fish" and option in {"--command", "--init-command"}
+                ):
+                    raise ValueError("unsupported shell syntax")
+                payload = next(it, None)
+                if payload is None:
+                    raise ValueError("no command")
+                yield from nested(syntax.shell_commands(word, payload))
+                found = True
+                if word == "zsh":
+                    break
+            if not found:
+                raise ValueError("unsupported shell syntax")
+            return
+        if word in {"bash", "pwsh", "powershell", "cmd", "sh"}:
             for j, value in enumerate(args):
                 flag = value.casefold()
                 if value == "--":
@@ -921,7 +954,7 @@ def commands(command, depth=0, *, windows_ps=False, cwd=""):
                     if j + 1 >= len(args):
                         raise ValueError("no command")
                     children = syntax.powershell(" ".join(args[j + 1 :]))
-                elif word in {"sh", "zsh"} and SHELL_C_FLAG.fullmatch(value):
+                elif word == "sh" and SHELL_C_FLAG.fullmatch(value):
                     raise ValueError("unsupported shell")
                 else:
                     continue
@@ -1997,21 +2030,44 @@ def check_line(command, cwd, developing, *, body, windows_ps=False):
     return None, persistent_cwd
 
 
+def _check_shell(op, parsed, developing):
+    cwd = op.paths[0]
+    source = op.text or " ".join(op.argv)
+    for command in parsed:
+        if command.words in {("echo", "spsheet-harness-probe"), ("spsheet-harness-probe",)}:
+            return probe()
+        reason, cwd = check_line(command, cwd, developing, body=source, windows_ps=op.shell == "powershell")
+        if reason:
+            return reason
+    return None
+
+
+def _unix_shell(op, developing):
+    # Only a syntax error in the outer grammar discards an interpretation.
+    # Parser failures and errors in nested commands must still stop execution.
+    decisions = []
+    for parser in (syntax.bash, syntax.zsh):
+        try:
+            parsed = parser(op.text)
+        except syntax.ParseError:
+            continue
+        decisions.append(_check_shell(op, parsed, developing))
+    denials = {reason for reason in decisions if reason is not None}
+    if not decisions:
+        raise syntax.ParseError("Bash・zsh")
+    if len(denials) > 1:
+        return deny("syntax", "Bashとzshで拒否理由が異なります．" + REASONS["syntax"])
+    return next(iter(denials), None)
+
+
 def decide(op, developing):
     if op.kind == "shell":
         if reason := check_paths(op.paths, False, developing):
             return reason
-        parser = syntax.powershell if op.shell in {"pwsh", "powershell"} else syntax.bash
-        parsed = [syntax.Command(op.argv)] if op.argv else parser(op.text)
-        cwd = op.paths[0]
-        source = op.text or " ".join(op.argv)
-        for command in parsed:
-            if command.words in {("echo", "spsheet-harness-probe"), ("spsheet-harness-probe",)}:
-                return probe()
-            reason, cwd = check_line(command, cwd, developing, body=source, windows_ps=op.shell == "powershell")
-            if reason:
-                return reason
-        return None
+        if op.shell == "bash-or-zsh":
+            return _unix_shell(op, developing)
+        parsed = [syntax.Command(op.argv)] if op.argv else syntax.shell_commands(op.shell, op.text)
+        return _check_shell(op, parsed, developing)
 
     for path, body in op.additions:
         if reason := check_body(path, body):

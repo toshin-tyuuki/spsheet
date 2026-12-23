@@ -457,10 +457,10 @@ def mask_result_text(report: MaskReport, clear: bool, scope: str) -> str:
                 parts.append(f"仮名なし{report.unchanged}件")
             if excluded_text:
                 parts.append(f"対象外 {excluded_text}")
-            return "．".join(parts) + "（Ctrl+Z で戻せます）"
+            return "．".join(parts) + "（「戻す」で戻せます）"
         return (
             f"追加済み{report.added_changed}件と未追加{report.unadded_changed}件の仮名化を解除しました"
-            "（Ctrl+Z で戻せます）"
+            "（「戻す」で戻せます）"
         )
     if scope == "added":
         parts = [f"追加済み{report.added_changed}件を仮名化"]
@@ -470,13 +470,13 @@ def mask_result_text(report: MaskReport, clear: bool, scope: str) -> str:
             parts.append(f"変更不要{report.unchanged}件")
         if excluded_text:
             parts.append(f"対象外 {excluded_text}")
-        return "．".join(parts) + "（Ctrl+Z で戻せます）"
+        return "．".join(parts) + "（「戻す」で戻せます）"
     parts = [f"追加済み{report.added_changed}件と未追加{report.unadded_changed}件に設定", "後から追加するセルにも適用"]
     if report.unchanged:
         parts.append(f"変更不要{report.unchanged}件")
     if excluded_text:
         parts.append(f"対象外 {excluded_text}")
-    return "．".join(parts) + "（Ctrl+Z で戻せます）"
+    return "．".join(parts) + "（「戻す」で戻せます）"
 
 
 def existing_mask_conflicts(store, areas, mask_proposal: Suggestion) -> set[tuple[str, int, int]]:

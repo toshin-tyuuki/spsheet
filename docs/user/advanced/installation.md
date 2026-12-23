@@ -4,10 +4,13 @@
 
 ## 用意するもの
 
-- Windows，macOS，Linuxのいずれか
+- Windows，macOS（Appleシリコン搭載機のみ），Linuxのいずれか
+- Linuxでは，Tkのウィンドウを表示できる環境と，fontconfig，日本語フォント
 - Git
 - uv
 - WindowsではPowerShell 7（`pwsh`）
+
+LinuxとmacOSへの対応は暫定的なものである．確認画面まで実機で試したのはWindowsとWSLgを使ったWSL上のArch Linuxで，WSLを使わないArch LinuxではCLIのテストのみ実施した．macOSは実機未確認である．
 
 [Git](https://git-scm.com/downloads) と [uv](https://docs.astral.sh/uv/getting-started/installation/) は公式配布元から導入する．
 

@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 from contextlib import suppress
 from datetime import date, datetime
 from pathlib import Path
@@ -44,6 +45,10 @@ def direct(path):
 def _create(parent, root, name):
     """Build the project under a hidden name, so an interrupted creation never occupies the real one."""
     parent.mkdir(mode=0o700, exist_ok=True)
+    if sys.platform == "linux":
+        limit = os.pathconf(parent, "PC_NAME_MAX")
+        if limit > 0 and len(os.fsencode(name)) > limit:
+            raise ValueError(f"案件名が保存先の上限（{limit}バイト）を超えています．短くしてください．")
     if os.path.lexists(root):
         raise FileExistsError(f"同名の案件があります: {name}")
     staged = parent / f".spsheet-new-{secrets.token_hex(16)}"

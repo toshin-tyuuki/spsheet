@@ -95,18 +95,33 @@ def powershell(source):
 
 
 def bash(source):
+    return _shell_tree(source, "Bash")
+
+
+def zsh(source):
+    return _shell_tree(source, "zsh")
+
+
+def _shell_tree(source, name):
     try:
-        import tree_sitter_bash
         from tree_sitter import Language, Parser
 
-        parser = Parser(Language(tree_sitter_bash.language()))
+        if name == "Bash":
+            import tree_sitter_bash as grammar
+        else:
+            import tree_sitter_zsh as grammar
+        parser = Parser(Language(grammar.language()))
     except ImportError, OSError, ValueError, TypeError:
         raise ParserUnavailable(
-            "Bash構文解析器を読み込めません．仮想環境の依存関係と読み取り権限を確認してください"
+            f"{name}構文解析器を読み込めません．仮想環境の依存関係と読み取り権限を確認してください"
         ) from None
     root = parser.parse(source.encode()).root_node
     if root.has_error:
-        raise ParseError("Bash")
+        raise ParseError(name)
+    return _tree_commands(root)
+
+
+def _tree_commands(root):
 
     def literal(node):
         if node.type == "concatenation":
@@ -157,10 +172,85 @@ def bash(source):
                 )
         elif node.type == "variable_assignment":
             yield Command((":assignment", assignment_text(node)))
-        elif node.type == "variable_name":
+        elif node.type in {"variable_name", "simple_variable_name"}:
             yield Command((":variable", literal(node)))
         elif node.type in {"declaration_command", "unset_command"}:
             yield Command(tuple(literal(child) for child in node.children))
+
+
+# Fish has different quoting and expansion rules. Accept literal words only.
+_LITERAL = re.compile(r"""[\w./:@%,+=-]+|'[^'\\]*'|"[^"$!\\\x60]*" """, re.X)
+_OPERATOR = re.compile(r"&&|\|\||\||;|\n|[012]?(?:>>?|<)")
+_UNSUPPORTED = frozenset(
+    "if then else elif fi while until for do done case esac repeat select function "
+    "begin end switch eval source . alias builtin emulate setopt unsetopt set coproc "
+    "foreach nocorrect noglob always try catch".split()
+)
+
+
+def fish(source):
+    """Unsupported constructs are not syntax errors."""
+    words, env, redirects = [], [], []
+    pending = None
+    pos = 0
+    while pos < len(source):
+        if source[pos] in " \t":
+            pos += 1
+            continue
+        if op := _OPERATOR.match(source, pos):
+            if pending:
+                raise ValueError("unsupported shell syntax")
+            pos = op.end()
+            token = op[0]
+            if token.endswith((">", "<")):
+                pending = ":output" if token.endswith(">") else ":input"
+                continue
+            if token not in {";", "\n"} and not words:
+                raise ParseError("fish")
+            if words or env or redirects:
+                yield from _fish_command(words, env, redirects)
+                words, env, redirects = [], [], []
+            continue
+        parts = []
+        while part := _LITERAL.match(source, pos):
+            value = part[0]
+            parts.append(value[1:-1] if value[0] in {"'", '"'} else value)
+            pos = part.end()
+        if not parts or (pos < len(source) and source[pos] not in " \t\n;|&<>"):
+            raise ValueError("unsupported shell syntax")
+        word = "".join(parts)
+        if pending:
+            redirects.append(Command((pending, word)))
+            pending = None
+        elif not words and re.match(r"[a-zA-Z_]\w*=", word):
+            env.append(word)
+        else:
+            words.append(word)
+    if pending:
+        raise ParseError("fish")
+    if words or env or redirects:
+        yield from _fish_command(words, env, redirects)
+
+
+def _fish_command(words, env, redirects):
+    while words and words[0] in {"and", "or", "not"}:
+        words.pop(0)
+    if not words or not words[0] or words[0] in _UNSUPPORTED or words[0].startswith(("=", "-", ":")):
+        raise ValueError("unsupported shell syntax")
+    yield from redirects
+    yield Command(tuple(words), env=tuple(env))
+
+
+def shell_commands(shell, source):
+    if shell in {"pwsh", "powershell"}:
+        return powershell(source)
+    if shell == "fish":
+        return fish(source)
+    if shell == "zsh":
+        return zsh(source)
+    if shell == "bash":
+        return bash(source)
+    raise ValueError("unsupported shell")
 
 
 def inserted(value):

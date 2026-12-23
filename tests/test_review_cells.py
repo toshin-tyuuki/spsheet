@@ -2203,6 +2203,39 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(len(self.requested()) - before, 1)
         self.assertNotIn("A1:", self.requested()[-1])  # the top of the sheet is not read again
 
+    def test_undo_redo_follow_focus(self):
+        self.load()
+        app = self.app
+        with mock.patch.object(app, "undo") as undo, mock.patch.object(app, "redo") as redo:
+            for widget in (app.range_entry, app.grid.body):
+                widget.focus_force()
+                wait_until(self.root, lambda: self.root.focus_get() == widget)
+                widget.event_generate("<<Undo>>")
+                widget.event_generate("<<Redo>>")
+                if widget is app.range_entry:
+                    undo.assert_not_called()
+                    redo.assert_not_called()
+            undo.assert_called_once_with()
+            redo.assert_called_once_with()
+
+    def test_confirm_shortcut_does_not_also_submit_the_focused_entry(self):
+        self.load()
+        self.add_cell(2, 2)
+        app = self.app
+        modifiers = ("Control", "Command") if review_cells.ui.aqua(self.root) else ("Control",)
+        for entry, action in ((app.id_entry, "on_id_submit"), (app.range_entry, "goto_range_input")):
+            entry.focus_force()
+            wait_until(self.root, lambda: self.root.focus_get() == entry)
+            with mock.patch.object(app, action) as submit, mock.patch.object(app, "save") as save:
+                for modifier in modifiers:
+                    entry.event_generate(f"<{modifier}-Return>")
+                    save.assert_called_once_with()
+                    save.reset_mock()
+                    submit.assert_not_called()
+                entry.event_generate("<Return>")
+                submit.assert_called_once_with()
+                save.assert_not_called()
+
     def test_wheel_and_keys_move_the_view_and_the_focus(self):
         self.load()
         grid = self.app.grid
@@ -2497,20 +2530,18 @@ class ScreenTest(unittest.TestCase):
         grid = self.app.grid
         grid._press(self.at(1, 1))
         event = self.at(2, 2)
-        event.state = 4
-        grid._press(event)
+        grid.body.event_generate("<Control-Button-1>", x=event.x, y=event.y)
         grid._motion(self.at(4, 4))
         grid._release(event)
         self.assertEqual(self.app.range_text.get(), "A1, B2:D4")
         middle = self.at(3, 3)
-        middle.state = 4
-        grid._press(middle)
+        grid.body.event_generate("<Control-Button-1>", x=middle.x, y=middle.y)
         grid._release(middle)
         keys = proposal_keys(grid.targets)
         self.assertEqual(len(keys), 9)
         self.assertNotIn(("名簿", 3, 3), keys)
-        grid._column_click(event)
-        grid._row_click(middle)
+        grid.cols.event_generate("<Control-Button-1>", x=(grid._edges[1] + grid._edges[2]) // 2, y=5)
+        grid.rows.event_generate("<Control-Button-1>", x=middle.x, y=middle.y)
         self.assertTrue(any(a.contains(("名簿", 90, 2)) for a in grid.targets))
         self.assertTrue(any(a.contains(("名簿", 3, 20)) for a in grid.targets))
         self.app.range_text.set("E5")
