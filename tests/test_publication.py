@@ -56,9 +56,12 @@ class PublicationTest(OfflineProject):
     def test_visibility_precedes_later_management_commit(self):
         import os
 
+        # On POSIX, creating the project ID also calls os.link.
+        projects.project_id(self.project, create=True)
         link = os.link
 
         def expose(src, dest):
+            self.assertEqual(dest, self.path)
             self.assertEqual(self.other.publication_receipt(self.attempt)[-1], "PENDING")
             with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
                 self.revoke()

@@ -210,6 +210,8 @@ else:
         self.assertEqual(store.db.execute("SELECT state FROM attempts").fetchone(), ("VISIBLE_UNCONFIRMED",))
 
     def test_json_publication_attempt_with_unclear_link_result_stays_pending(self):
+        # Only fail the artifact link, not creation of the project ID on POSIX.
+        projects.project_id(self.project, create=True)
         store = self.history()
         store.update(SID, {"structure": ("許可", 0)})
         with (

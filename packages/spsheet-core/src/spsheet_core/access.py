@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import sys
 import time
 from contextlib import closing, contextmanager, nullcontext
@@ -134,7 +135,13 @@ def home():
 
 def _private_file(path):
     path = projects.direct(Path(path))
-    if path.exists() and path.stat().st_nlink != 1:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return path
+    if stat.S_ISDIR(info.st_mode):
+        raise IsADirectoryError(path)
+    if info.st_nlink != 1:
         raise ValueError("保存先にハードリンクは使えません．")
     return path
 
@@ -1334,7 +1341,7 @@ def run(callback, *, store_class=Store, manage=False, report=print):
     except Exception as error:
         exc = error
         reason = outcome.reason_for(error)
-        if not callback_started and isinstance(error, PermissionError):
+        if not callback_started and isinstance(error, (PermissionError, IsADirectoryError)):
             reason = "history_access"
 
     # An exception variable bound by 'except ... as exc' is cleared afterwards.

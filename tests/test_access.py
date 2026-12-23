@@ -592,7 +592,7 @@ class AccessTest(unittest.TestCase):
 
         with patch.object(access, "exclusive", side_effect=PermissionError("synthetic")):
             self.assertEqual(stopped(), "history_access")
-        self.path.mkdir()  # SQLite cannot open a folder.
+        self.path.mkdir()  # A directory can have multiple links on POSIX.
         self.assertEqual(stopped(), "history_access")
         self.path.rmdir()
         self.store().db.close()

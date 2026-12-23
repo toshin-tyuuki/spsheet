@@ -685,9 +685,8 @@ class ReleasesMigrationTest(unittest.TestCase):
         self.assertNotIn(migration.MIGRATED_MARKER, _settings(self.path))
 
     def _second_spelling(self):
-        # The resolved path without normcase: a different stored string that
-        # still names the same folder (the drive-letter case differs).
-        return str(self.project.resolve())
+        # Keep a second absolute spelling that reaches the same folder on all OSes.
+        return os.path.join(str(self.project.parent), ".", self.project.name)
 
     def test_multiple_legacy_keys_merge_into_one_identity(self):
         legacy2 = self._second_spelling()

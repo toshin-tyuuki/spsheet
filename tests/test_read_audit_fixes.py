@@ -372,42 +372,12 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         review.assert_not_called()
         self.assertEqual([p.name for p in (self.project / "shared").iterdir()], ["prov.json"])
 
-    def test_limited_disclosure_sheet_id_header_and_cells_never_leak_real_sheet_name(self):
-        secret_title = "極秘シート_人事給与"
+    def _share_limited_header(self, secret_title):
         self.store.update(SID, {"header": ("許可", 0)}, headers=[(42, 1, 1, 2)])
-        props = {
-            "title": secret_title,
-            "sheetType": "GRID",
-            "sheetId": 42,
-            "gridProperties": {"rowCount": 5, "columnCount": 3},
-        }
-        metadata = {"spreadsheetId": SID, "properties": {"title": "極秘ブック"}, "sheets": [{"properties": props}]}
-        values = {
-            "spreadsheetId": SID,
-            "sheets": [
-                {
-                    "properties": props,
-                    "data": [
-                        {
-                            "startRow": 0,
-                            "startColumn": 0,
-                            "rowData": [
-                                {
-                                    "values": [
-                                        {"userEnteredValue": {"stringValue": "項目A"}},
-                                        {"userEnteredValue": {"stringValue": "項目B"}},
-                                    ]
-                                }
-                            ],
-                        }
-                    ],
-                }
-            ],
-        }
+        metadata, values = self._limited_header_mocks(secret_title)
         fetch = self.reader.return_value.http_client.fetch_sheet_metadata
         fetch.side_effect = [metadata, values]
 
-        # 1) request header with sheet_id:42!A1:B1 only (no real tab name in request).
         code = cli.main(
             [
                 "request",
@@ -435,7 +405,11 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         self.assertEqual(header_doc["cells"][0]["sheet_id"], 42)
         self.assertTrue(header_doc["cells"][0]["sheet"].startswith("シート_"))
 
-        # 2) Independent verify on the header file succeeds without Google call.
+        return header_file, header_doc
+
+    def test_limited_header_verifies_without_fetching_again(self):
+        header_file, _ = self._share_limited_header("極秘シート_人事給与")
+        fetch = self.reader.return_value.http_client.fetch_sheet_metadata
         self.out.seek(0)
         self.out.truncate(0)
         fetch.reset_mock()
@@ -457,8 +431,12 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         vres = json.loads(self.out.getvalue().strip().splitlines()[-1])
         self.assertEqual(vres["status"], "verified")
 
-        # 3) Real Tk CellReview with sheet_id:42!A1:B1 under limited disclosure.
-        fetch.side_effect = [metadata, values]
+    def test_limited_disclosure_sheet_id_header_and_cells_never_leak_real_sheet_name(self):
+        probe = tk_root()
+        probe.destroy()
+        secret_title = "極秘シート_人事給与"
+        _, header_doc = self._share_limited_header(secret_title)
+        self.reader.return_value.http_client.fetch_sheet_metadata.side_effect = self._limited_header_mocks(secret_title)
         original = review_cells.CellReview
         errors = []
 
