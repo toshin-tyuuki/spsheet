@@ -174,7 +174,19 @@ def gas_project_id(project, *, create=True):
     return projects.project_id(project, create=True)
 
 
+def _same_folder(path, folder):
+    try:
+        return os.path.samefile(path, folder)
+    except OSError:
+        return False
+
+
+def _source_mismatch():
+    return RecordRefused("GASの配置フォルダと原本の登録先が一致しません．", "gas_source_mismatch")
+
+
 def gas_source_id(project, sid, folder, *, register=True):
+    """The registered ID of a drop folder. Another spelling of the registered path is the same folder."""
     project_id = gas_project_id(project, create=register)
     path = os.path.normcase(str(projects.direct(folder).resolve(strict=True)))
     # Each named standalone folder is its own source; the unnamed one keeps the original empty key.
@@ -183,12 +195,14 @@ def gas_source_id(project, sid, folder, *, register=True):
     if not register:
         row = _readonly_row(
             "gas_sources",
-            "SELECT id FROM gas_sources WHERE project=? AND book=? AND path=?",
-            (project_id, sid or "", path),
+            "SELECT id, path FROM gas_sources WHERE project=? AND book=?",
+            (project_id, sid or ""),
             missing="GAS原本の登録がありません．",
         )
         if not row:
-            raise ValueError("GAS原本の登録先と一致しません．")
+            raise ValueError("GAS原本の登録がありません．")
+        if row[1] != path and not _same_folder(row[1], path):
+            raise _source_mismatch()
         return row[0]
     with _registry() as db, db:
         db.execute("""CREATE TABLE IF NOT EXISTS gas_sources (
@@ -206,8 +220,8 @@ def gas_source_id(project, sid, folder, *, register=True):
             old = db.execute(
                 "SELECT id, path FROM gas_sources WHERE project=? AND book=?", (project_id, sid or "")
             ).fetchone()
-            if not old or os.path.lexists(old[1]):
-                raise ValueError("GAS原本の登録先と一致しません．")
+            if not old or (os.path.lexists(old[1]) and not _same_folder(old[1], path)):
+                raise _source_mismatch()
             db.execute("UPDATE gas_sources SET path=? WHERE id=?", (path, old[0]))
             row = old
         return row[0]

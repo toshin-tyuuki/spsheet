@@ -83,6 +83,7 @@ REASONS = {
     "approval_mismatch": "表示内容，注意事項，参照先の条件を承認時の内容と照合できません．変更案を再確認してください",
     "gas_plan_stale": "変更案の作成後にGASが再共有されました．共有した版を確認し，変更案を作り直してください",
     "gas_source_changed": "共有時から原本が変更されたか，照合できません",
+    "gas_source_mismatch": "GASの配置フォルダが，登録したものと異なります．人が配置フォルダを開き，同じスプレッドシートのフォルダが複数あれば使わない方を配置領域の外へ移してください．移動・改名しただけなら，GASを再共有すると登録が更新されます．登録と履歴は変更していません",
     "gas_redaction_changed": "共有時の伏せ方を再現できません．原本が変わったか，構造を再取得して仮名が変わった場合や，共有記録・参照先の設定が共有時と一致しない場合があります．最新の共有を確認し，変更案を作り直してください",
     "gas_candidate_acl": "非公開候補のアクセス制限を確認できません",
     "gas_publish_volume": "作業領域と共有先のボリュームが異なります",
@@ -307,7 +308,8 @@ class Outcome:
             and self.proposed_count
             and not self.selected_count
         )
-        reconcile = (
+        # Refused at admission: no attempt was recorded, so there is no history to reconcile.
+        reconcile = not (self.status == "invalid" and self.stage == "admission") and (
             self.code == 3
             or (self.status == "duplicate" and not retry_review and self.reason != "vetoed")
             or self.stage == "reconcile"

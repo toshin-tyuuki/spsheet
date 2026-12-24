@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from spsheet_core import access, google, outcome, projects
 from spsheet_core.google import metadata_sheets
 
-from spsheet_get import cell_args, cell_exports, gas, gas_redact, structure
+from spsheet_get import cell_args, cell_exports, gas, gas_records, gas_redact, structure
 
 from .cell_fetch import SHEET_FIELDS, fetch_candidates
 from .cell_selection import approved_payload
@@ -237,9 +237,15 @@ def fetch_structure(args, *, connect, check=None, on_title=None, before_publish=
     try:
         # The person's drop folder for this spreadsheet's Apps Script, named after its title.
         gas.ensure_folder(args.project, args.spreadsheet_id, title)
+        folder_problem = ""
     except (OSError, ValueError) as exc:
         access.record_error(exc)
-    status = f"構造を保存しました　{path.parent.name}/{path.name}"
+        folder_problem = (
+            "　" + outcome.REASONS[exc.reason]
+            if isinstance(exc, gas_records.RecordRefused)
+            else "　GASの配置フォルダは準備できませんでした"
+        )
+    status = f"構造を保存しました　{path.parent.name}/{path.name}{folder_problem}"
     if failed:
         status += f"　参照先 {failed} 件は取得できませんでした"
     return {"ok": True, "status": status}
@@ -586,6 +592,8 @@ def _perform(store, kind, args, mode, before_publish, policy):
             )
         except gas.ReviewFailed:
             raise Rejected("GASの確認画面で処理を継続できませんでした．", "review_ui", "review") from None
+        except gas_records.RecordRefused as exc:
+            raise Rejected(str(exc), exc.reason, "prepare") from None
         if bundle is None:
             return {"ok": False, "declined": True, "status": "見送り"}
         if bundle == gas.REJECTED:  # Offered only for a spreadsheet's script (sid is set).

@@ -1011,7 +1011,8 @@ class GasPlacementMigrationTest(unittest.TestCase):
         self.assertNotIn("gas_projects", state["tables"])
         ((project, book, path, source_id),) = state["gas_sources"]
         self.assertEqual((project, book, source_id), (self.identity, BOOK, self.source_id))
-        self.assertEqual(Path(path), self.new_root / "bound-folder")
+        # Same spelling as gas_source_id looks up, not only the same Path.
+        self.assertEqual(path, os.path.normcase(str((self.new_root / "bound-folder").resolve())))
         ((project, label, release_id, path, _digest, _state_name),) = state["gas_release_generations"]
         self.assertEqual((project, label, release_id), (self.identity, self.label, self.release_id))
         self.assertEqual(path, f"sources/{self.label}/releases/{self.release_id}")

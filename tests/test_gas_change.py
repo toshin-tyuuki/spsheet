@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -11,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from offline import OfflineProject, text_request
-from spsheet_core import access
+from spsheet_core import access, outcome
 from spsheet_get import cell_exports, gas_records, gas_redact
 from spsheet_get import cli as read
 from spsheet_get import gas as share
@@ -286,6 +287,48 @@ class GasChangeTest(OfflineProject):
         self.assertNotEqual(write.load_plan(self.plan(edits)).manifest, saved.manifest)
         self.assertEqual(self.candidates(), [])
         self.assert_no_leak()
+
+    def source_rows(self):
+        with cell_exports._registry() as db:
+            return db.execute("SELECT * FROM gas_sources WHERE book=?", (BOUND,)).fetchall()
+
+    def test_another_spelling_of_the_registered_folder_is_the_same_source(self):
+        # An older migration stored the drop folder in a spelling the lookup never produces.
+        [(project, book, path, source_id)] = self.source_rows()
+        with cell_exports._registry() as db, db:
+            db.execute("UPDATE gas_sources SET path=?", (str(self.drop / "gas" / ".."),))
+        before = self.source_rows()
+        self.assertNotEqual(before[0][2], path)
+        code, _ = self.apply(self.util_plan())
+        self.assertEqual(code, 0, self.out.getvalue() + self.err.getvalue())
+        self.assertEqual(len(self.candidates()), 1)
+        self.assertEqual(self.source_rows(), before)  # A candidate reads the registration, never writes it.
+        self.share()
+        self.assertEqual(self.source_rows(), [(project, book, path, source_id)])
+
+    def test_second_folder_for_the_same_book_stops_with_a_recovery_reason(self):
+        path = self.util_plan()
+        rows, shared = self.source_rows(), self.shared
+        copy = shutil.copytree(self.drop, self.drop.with_name("0-copy"))
+        self.assertEqual(share.find(share.private_root(self.project), BOUND), copy)
+        payload = gas.process(self.history(engine.Store), write.load_plan(path), self.project.name).project(
+            "write", "R-" + "5" * 32
+        )
+        self.assertEqual(
+            [payload[k] for k in ("status", "reason", "stage", "history", "safe_next")],
+            ["invalid", "gas_source_mismatch", "admission", "not_asserted", "ask_human_review"],
+        )
+        with self.assertRaises(AssertionError):
+            self.share()
+        self.assertIn(outcome.REASONS["gas_source_mismatch"], self.out.getvalue() + self.err.getvalue())
+        self.assertEqual(self.source_rows(), rows)
+        self.assertEqual(share.verify(self.project, BOUND, self.names), shared)
+        # Recovery: take the unused copy out of the drop area; nothing was registered over or lost.
+        copy.rename(self.folder / "kept-copy")
+        code, _ = self.apply(path)
+        self.assertEqual(code, 0, self.out.getvalue() + self.err.getvalue())
+        self.share()
+        self.assertEqual(self.source_rows(), rows)
 
     def test_unregistered_standalone_proposal_creates_no_folder_or_source_row(self):
         label = share.standalone_label("未登録ミント")

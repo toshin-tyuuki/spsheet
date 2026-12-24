@@ -666,9 +666,10 @@ def _plan_gas(db, present, plan, identity_for, sources_dir):
         new_base = os.path.normcase(str(new_root.absolute()))
         folded = os.path.normcase(str(path))
         if folded == old_base or folded.startswith(old_base + os.sep):
-            new_path = str(new_root.absolute()) + str(path)[len(old_base) :]
+            # gas_records.gas_source_id looks the folder up by its normcased path.
+            new_path = new_base + folded[len(old_base) :]
         elif folded == new_base or folded.startswith(new_base + os.sep):
-            new_path = str(path)
+            new_path = folded
         else:
             raise ValueError("GAS原本の登録が配置フォルダの外を指しています．移行を止めます．")
         existing_root = new_root if os.path.lexists(new_root) else old_root

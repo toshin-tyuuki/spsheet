@@ -118,6 +118,7 @@
 |already_submitted|同じ変更案を受付済み．以前の依頼を人が照合する．適用済みで，重ねると二重に反映される操作を含む場合もある|
 |cells_release_mismatch|共有セル・行範囲の値の照合失敗．再共有せず人に記録の確認を依頼する|
 |gas_release_missing / gas_release_acl / gas_receipt_missing / gas_history_unconfirmed / gas_release_mismatch|GAS照合の失敗．共有した版なし／アクセス制限を確認できない／共有記録なし／履歴未確定／内容不一致・共有元を特定できない|
+|gas_source_mismatch|GASの配置フォルダが，登録したものと異なる．[人が配置フォルダを直す](gas.md#配置フォルダと登録が一致しないとき)．登録と履歴は変わっていない|
 |protection / interrupted / local_io|保護状態を確認できず受付停止／中断／ローカル入出力の失敗|
 |selection_changed / observation_changed / payload_mismatch / approval_mismatch|選択／観測前提／送信内容／承認表示・注意事項の不一致．人の再確認が必要|
 |gas_plan_stale / gas_source_changed / gas_redaction_changed / gas_candidate_acl / gas_publish_volume|以前に共有した版に対する案／原本の変化・照合不能／伏せ方の不一致／候補のアクセス制限／配置先が別ボリューム|

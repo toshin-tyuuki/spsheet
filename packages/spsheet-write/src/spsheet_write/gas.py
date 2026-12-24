@@ -1314,11 +1314,11 @@ def process(store, plan, project, *, retry=False):
         # refused here without creating a folder or a registration row.
         source_folder = share.existing_folder(root, sid, standalone=plan.gas if not sid else STANDALONE)
         source_id = gas_records.gas_source_id(root, sid, source_folder, register=False)
-    except OSError, ValueError:
+    except (OSError, ValueError) as exc:
         return outcome.Outcome(
             "invalid",
             "共有元を特定できません．",
-            reason="gas_release_mismatch",
+            reason=getattr(exc, "reason", "gas_release_mismatch"),
             stage="admission",
             proposed_count=total,
         )
