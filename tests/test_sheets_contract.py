@@ -79,6 +79,9 @@ def ack(request):
     if "addBanding" in request:
         # bandedRangeId is an integer; 0 is a valid ID.
         return {"addBanding": {"bandedRange": dict(request["addBanding"]["bandedRange"], bandedRangeId=0)}}
+    if "addProtectedRange" in request:
+        added = dict(request["addProtectedRange"]["protectedRange"], protectedRangeId=5)
+        return {"addProtectedRange": {"protectedRange": added}}
     if "addDimensionGroup" in request:
         return {
             "addDimensionGroup": {"dimensionGroups": [{"range": request["addDimensionGroup"]["range"], "depth": 1}]}
@@ -210,6 +213,7 @@ class SheetsContract(unittest.TestCase):
             "addConditionalFormatRule",
             "addDimensionGroup",
             "addNamedRange",
+            "addProtectedRange",
             "addSheet",
             "appendCells",
             "appendDimension",
@@ -220,6 +224,7 @@ class SheetsContract(unittest.TestCase):
             "deleteDimensionGroup",
             "deleteEmbeddedObject",
             "deleteNamedRange",
+            "deleteProtectedRange",
             "deleteSheet",
             "duplicateSheet",
             "insertDimension",
@@ -316,6 +321,9 @@ class SheetsContract(unittest.TestCase):
                 op("bandingUpdate", id=42, range="A1:B3", firstBandColor="#ffffff", secondBandColor="#eeeeee")
             ),
             "deleteBanding": plan(op("bandingDelete", id=42)),
+            "addProtectedRange": plan(op("protect", range="A1:B3", warningOnly=False, editors=["a@example.com"])),
+            "addProtectedRange#tab": plan(op("protect", warningOnly=True)),
+            "deleteProtectedRange": plan(op("unprotect", id=5)),
             "addDimensionGroup": plan(op("groupAdd", axis="ROWS", start=2, count=2)),
             "updateDimensionGroup": plan(op("groupUpdate", axis="ROWS", start=2, count=2, collapsed=True)),
             "deleteDimensionGroup": plan(op("groupDelete", axis="ROWS", start=2, count=2)),
@@ -436,6 +444,8 @@ class SheetsContract(unittest.TestCase):
                             },
                         }
                     ]
+                if kinds == "deleteProtectedRange":
+                    meta["sheets"][0]["protectedRanges"] = [{"protectedRangeId": 5, "range": {"sheetId": 0}}]
                 if kinds == "unmergeCells":
                     meta["sheets"][0]["merges"] = [
                         {"sheetId": 0, "startRowIndex": 0, "endRowIndex": 2, "startColumnIndex": 0, "endColumnIndex": 2}

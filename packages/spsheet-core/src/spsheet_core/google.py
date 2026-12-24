@@ -40,6 +40,7 @@ NO_RESPONSE = frozenset(
         "updateBanding",
         "deleteBanding",
         "updateDimensionGroup",
+        "deleteProtectedRange",
     }
 )
 
@@ -214,18 +215,19 @@ def _matches_batch_reply(request, reply):
         response = reply.get("addChart")
         chart = response.get("chart") if isinstance(response, dict) else None
         return set(reply) == {"addChart"} and isinstance(chart, dict) and type(chart.get("chartId")) is int
-    if request_type == "addBanding":
-        # bandedRangeId is an integer in the response BandedRange (a bool is
+    if request_type in ("addBanding", "addProtectedRange"):
+        # The ID is an integer in the response BandedRange (a bool is
         # not an integer here, and 0 is a valid ID). updateBanding and
         # deleteBanding reply with an empty object (see NO_RESPONSE).
         response = reply.get(request_type)
-        banded = response.get("bandedRange") if isinstance(response, dict) else None
+        key = {"addBanding": "bandedRange", "addProtectedRange": "protectedRange"}[request_type]
+        added = response.get(key) if isinstance(response, dict) else None
         return (
-            set(reply) == {"addBanding"}
+            set(reply) == {request_type}
             and isinstance(response, dict)
-            and set(response) == {"bandedRange"}
-            and isinstance(banded, dict)
-            and type(banded.get("bandedRangeId")) is int
+            and set(response) == {key}
+            and isinstance(added, dict)
+            and type(added.get(key + "Id")) is int
         )
     if request_type in ("addDimensionGroup", "deleteDimensionGroup"):
         response = reply.get(request_type)

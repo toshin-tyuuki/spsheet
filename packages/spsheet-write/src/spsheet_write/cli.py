@@ -75,7 +75,8 @@ def group_caption(plan, current, group, index, danger, rejected_groups):
         heading = f"変更 {numbers[0]}〜{numbers[-1]}（一緒に適用）"
     else:
         heading = "変更 " + "・".join(map(str, numbers)) + "（一緒に適用）"
-    return f"{prefix}{heading}．{caption}"
+    kinds = {"既存" if plan.changes[i]["sheet"] in plan.tabs else "新規" for i in group}
+    return f"{prefix}{heading}．{caption}（{'・'.join(sorted(kinds, reverse=True))}タブ）"
 
 
 def group_reason(plan, current, group, analyses=None):

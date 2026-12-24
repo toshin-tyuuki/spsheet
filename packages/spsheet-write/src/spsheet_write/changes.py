@@ -159,6 +159,8 @@ class Batch:
     before_lines: dict = field(default_factory=dict)  # change index -> one before/after line from snapshot
 
 
+_EMAIL = re.compile(r"[^\s@,]+@[^\s@,]+\.[^\s@,]+")
+
 ID_OPERATIONS = {
     "write",
     "format",
@@ -181,6 +183,8 @@ ID_OPERATIONS = {
     "groupUpdate",
     "textFormatRuns",
     "spreadsheetProperties",
+    "protect",
+    "unprotect",
 }
 
 OPERATIONS = {
@@ -222,6 +226,8 @@ OPERATIONS = {
     "groupAdd": ("行・列をグループ化", "axis start count"),
     "groupDelete": ("行・列のグループ化を解除", "axis start count"),
     "groupUpdate": ("行・列グループの折りたたみを変更", "axis start count collapsed"),
+    "protect": ("保護を追加", "range warningOnly editors"),
+    "unprotect": ("保護を解除", "id"),
 }
 
 # Operations whose current objects must be read into the snapshot metadata so
@@ -237,6 +243,7 @@ OBJECT_OPERATIONS = frozenset(
         "groupAdd",
         "groupDelete",
         "groupUpdate",
+        "unprotect",
     )
 )
 
@@ -1228,6 +1235,16 @@ def _find_banding(meta, gid, banding_id):
     )
 
 
+def _protection_text(entry):
+    """One existing protection, for the review line of its removal."""
+    grid = entry.get("range") or {}
+    text = _range_a1(grid) if set(grid) - {"sheetId"} else "タブ全体"
+    text += "（警告のみ）" if entry.get("warningOnly") else "（編集できる人を制限）"
+    if entry.get("unprotectedRanges"):
+        text += "　保護しない範囲 " + "，".join(map(_range_a1, entry["unprotectedRanges"]))
+    return text + (f"　説明 {show(entry['description'])}" if entry.get("description") else "")
+
+
 def _find_groups(meta, gid, axis, start, count):
     sheet = _meta_sheet(meta, gid)
     key = "rowGroups" if axis == "ROWS" else "columnGroups"
@@ -1856,6 +1873,40 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
                 "fields": "range,rowProperties.firstBandColorStyle,rowProperties.secondBandColorStyle",
             }
         }
+    if op == "protect":
+        warning = item["warningOnly"]
+        check(type(warning) is bool, "warningOnly は true または false で指定してください．")
+        editors = item.get("editors", [])
+        check(
+            isinstance(editors, list)
+            and len(editors) <= 100
+            and all(isinstance(e, str) and len(e) <= 254 and _EMAIL.fullmatch(e) for e in editors)
+            and len({e.casefold() for e in editors}) == len(editors),
+            "editors は重複のないメールアドレスの一覧（100件以内）で指定してください．",
+        )
+        check(not (warning and editors), "警告だけの保護では editors を指定できません．")
+        protected = {"range": grid or {"sheetId": gid}, "warningOnly": warning}
+        batch.lines[-1] += "" if grid else "　タブ全体"
+        if warning:
+            batch.lines[-1] += "　編集時に警告を表示（編集は可能）"
+        else:
+            # The API does not document who may edit when editors is omitted, so it is always sent.
+            protected["editors"] = {"users": editors, "domainUsersCanEdit": False}
+            batch.lines[-1] += "\n    編集できる人　ファイルのオーナーとspsheetの接続アカウント" + "".join(
+                f"，{e}" for e in editors
+            )
+        return {"addProtectedRange": {"protectedRange": protected}}
+    if op == "unprotect":
+        check(name in tabs, "既存の保護だけを解除できます．")
+        protected_id = item["id"]
+        check(integer(protected_id, 0, 2**31 - 1), "保護のIDを確認してください．")
+        state.claim("protection", protected_id, None, "同じ保護の解除を重ねて指定できません．")
+        if meta:
+            entries = (_meta_sheet(meta, gid) or {}).get("protectedRanges", [])
+            found = next((e for e in entries if e.get("protectedRangeId") == protected_id), None)
+            check(found is not None, "対象の保護がありません．", "target_changed")
+            batch.lines[-1] += "\n    解除する保護　" + _protection_text(found)
+        return {"deleteProtectedRange": {"protectedRangeId": protected_id}}
     if op in ("groupAdd", "groupDelete", "groupUpdate"):
         axis, start, count = item["axis"], item["start"], item["count"]
         _, end = state.check_dimension(name, axis, start, count, op)
@@ -1983,7 +2034,8 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                 }[item.get("action", "add")]
             if op == "validation" and item.get("clear"):
                 desc = "入力規則を解除"
-            line = f"変更 {number}．{desc}　{show(name)}"
+            place = "" if op in ("add", "duplicate") else "【既存タブ】" if name in tabs else "【新規タブ】"
+            line = f"変更 {number}．{desc}　{place}{show(name)}"
             if op in ("add", "duplicate"):
                 line += f"　配置：{placement}"
             if op == "duplicate":
@@ -2056,6 +2108,8 @@ def compile_changes(plan, meta=None, *, allocations=None, titles=None):
                     line += f"　{unit} {span} を{'非表示にする' if hidden else '再表示する'}"
                 else:
                     line += f"　{unit} {span} を自動調整"
+            if op == "protect":
+                options.clear()
             if op == "note":
                 text = options.pop("text")
                 line += "　メモを消去" if not text else f"　メモ {_note_display(text)}"
@@ -3378,6 +3432,11 @@ def review_rows(plan, batch, previous=None, removed=()):
         yield ReviewRow(
             "スプレッドシート全体の地域・時刻の設定が変わります．ブック全体の日付・数値の解釈に影響します．", "warn"
         )
+    if any(item["op"] == "protect" and not item["warningOnly"] for item in plan.changes):
+        yield ReviewRow(
+            "編集できる人を制限する保護を含みます．一覧にない編集者は，その範囲を編集できなくなります（自分が含まれるか確認してください）．",
+            "warn",
+        )
     counts = {number: count for number, count, _ in removed}
     if batch.removals:
         yield ReviewRow(
@@ -3555,7 +3614,7 @@ def observe(
             if rules:
                 sections.append("conditionalFormats")
             if objects:
-                sections.append("charts,bandedRanges,rowGroups,columnGroups")
+                sections.append("charts,bandedRanges,rowGroups,columnGroups,protectedRanges")
             catalog = (
                 "spreadsheetId,properties(title,locale,timeZone),namedRanges(namedRangeId,name,range),"
                 if book
@@ -4356,7 +4415,8 @@ def _text_runs_all_empty(item):
 
 def destructive(item, existing_tabs=None):
     return (
-        item["op"] in ("delete", "remove", "unname", "chartDelete", "pivotDelete", "bandingDelete", "groupDelete")
+        item["op"]
+        in ("delete", "remove", "unname", "chartDelete", "pivotDelete", "bandingDelete", "groupDelete", "unprotect")
         or item.get("action") == "delete"
         or item.get("clear") is True
         or (

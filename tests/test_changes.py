@@ -7,7 +7,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from spsheet_write import cli, sheet_review
+from spsheet_write import changes, cli, sheet_review
 from spsheet_write.changes import ChangePlan, ReviewError, compile_changes, describe, load_plan, selected_plan
 from test_write import SID, metadata
 
@@ -2559,6 +2559,65 @@ class Stage2ObjectsTest(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(ReviewError):
                 compile_changes(plan(bad), meta_arg)
+
+    def test_protection_add_and_remove(self):
+        import copy
+
+        from spsheet_write import engine
+
+        meta = metadata()
+        meta["sheets"][0]["protectedRanges"] = [
+            {"protectedRangeId": 5, "range": {"sheetId": 0}, "description": "合成の説明"}
+        ]
+        warn = plan(op("protect", range="A1:F1", warningOnly=True))
+        batch = compile_changes(warn, metadata())
+        added = batch.requests[0]["addProtectedRange"]["protectedRange"]
+        self.assertEqual((added["range"]["endColumnIndex"], added["warningOnly"]), (6, True))
+        self.assertNotIn("editors", added)
+        # Editing rights are named in the review, and nobody is added silently.
+        lock = plan(op("protect", warningOnly=False, editors=["person@example.com"]))
+        batch = compile_changes(lock, metadata())
+        self.assertEqual(
+            batch.requests[0]["addProtectedRange"]["protectedRange"],
+            {
+                "range": {"sheetId": 0},
+                "warningOnly": False,
+                "editors": {"users": ["person@example.com"], "domainUsersCanEdit": False},
+            },
+        )
+        text = "\n".join(row.text for row in changes.review_rows(lock, batch))
+        for expected in ("タブ全体", "オーナーとspsheetの接続アカウント，person@example.com", "編集できなくなります"):
+            self.assertIn(expected, text)
+        for proposal in (warn, lock):
+            self.assertEqual(engine.classify(proposal, {(0, "明細")}), ({"managed"}, True))  # always asks a person
+
+        remove = plan(op("unprotect", id=5))
+        batch = compile_changes(remove, meta)
+        self.assertEqual(batch.requests[0], {"deleteProtectedRange": {"protectedRangeId": 5}})
+        self.assertIn("解除する保護　タブ全体（編集できる人を制限）", batch.lines[0])
+        self.assertEqual(engine.classify(remove, set()), ({"delete"}, True))
+        self.assertEqual(cli.default_choices(remove, cli.approval_groups(remove)), [False])
+
+        for bad in (
+            op("protect", range="A1"),
+            op("protect", warningOnly="yes"),
+            op("protect", warningOnly=True, editors=["person@example.com"]),
+            op("protect", warningOnly=False, editors=["person"]),
+            op("unprotect", id=6),
+            op("unprotect", id="5"),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                compile_changes(plan(bad), meta)
+
+        http = Mock()
+        http.fetch_sheet_metadata.side_effect = [copy.deepcopy(meta)]
+        reviewed = cli.target(http, remove)
+        meta["sheets"][0]["protectedRanges"][0]["warningOnly"] = True
+        http.fetch_sheet_metadata.side_effect = [meta]
+        with self.assertRaises(ReviewError) as stopped:
+            cli.apply_once(http, remove, reviewed)
+        self.assertEqual(stopped.exception.reason, "observation_changed")
+        http.batch_update.assert_not_called()
 
     def test_banding_change_stops_before_send(self):
         import copy

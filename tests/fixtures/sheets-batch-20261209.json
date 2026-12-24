@@ -36,6 +36,31 @@
     "AddNamedRangeResponse": {
       "namedRange": "NamedRange"
     },
+    "AddProtectedRangeRequest": {
+      "protectedRange": "ProtectedRange"
+    },
+    "AddProtectedRangeResponse": {
+      "protectedRange": "ProtectedRange"
+    },
+    "DeleteProtectedRangeRequest": {
+      "protectedRangeId": "integer"
+    },
+    "ProtectedRange": {
+      "description": "string",
+      "editors": "Editors",
+      "namedRangeId": "string",
+      "protectedRangeId": "integer",
+      "range": "GridRange",
+      "requestingUserCanEdit": "boolean",
+      "tableId": "string",
+      "unprotectedRanges": "GridRange[]",
+      "warningOnly": "boolean"
+    },
+    "Editors": {
+      "domainUsersCanEdit": "boolean",
+      "groups": "string[]",
+      "users": "string[]"
+    },
     "AddSheetRequest": {
       "properties": "SheetProperties"
     },
@@ -592,6 +617,7 @@
       "addConditionalFormatRule": "AddConditionalFormatRuleRequest",
       "addDimensionGroup": "AddDimensionGroupRequest",
       "addNamedRange": "AddNamedRangeRequest",
+      "addProtectedRange": "AddProtectedRangeRequest",
       "addSheet": "AddSheetRequest",
       "appendCells": "AppendCellsRequest",
       "appendDimension": "AppendDimensionRequest",
@@ -602,6 +628,7 @@
       "deleteDimensionGroup": "DeleteDimensionGroupRequest",
       "deleteEmbeddedObject": "DeleteEmbeddedObjectRequest",
       "deleteNamedRange": "DeleteNamedRangeRequest",
+      "deleteProtectedRange": "DeleteProtectedRangeRequest",
       "deleteSheet": "DeleteSheetRequest",
       "duplicateSheet": "DuplicateSheetRequest",
       "insertDimension": "InsertDimensionRequest",
@@ -628,6 +655,7 @@
       "addChart": "AddChartResponse",
       "addDimensionGroup": "AddDimensionGroupResponse",
       "addNamedRange": "AddNamedRangeResponse",
+      "addProtectedRange": "AddProtectedRangeResponse",
       "addSheet": "AddSheetResponse",
       "deleteConditionalFormatRule": "DeleteConditionalFormatRuleResponse",
       "deleteDimensionGroup": "DeleteDimensionGroupResponse",

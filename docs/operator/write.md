@@ -77,7 +77,7 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 
 ## 照合専用範囲
 
-人別の書き戻しでは，書き込み先が空でも行の並びが変わり得る．キー，列見出し，判断に使う値を `checks` に指定する．固定座標だけで意味が決まる場合は省略できる．`sheet` には `tabs` のキー（`sheet_id:42` など）を使う．spsheetが実名を解決して人の確認画面に示す．タブIDだけで指定できるのは，既存タブの write，format，validation，conditional，sort，visibility，tabColor，freeze，chartUpdate，chartDelete，chartPosition，pivotUpdate，pivotDelete，bandingAdd，bandingUpdate，bandingDelete，groupAdd，groupDelete，groupUpdate，textFormatRuns，spreadsheetProperties と，duplicate の `source`，pivot の参照元，照合範囲である．
+人別の書き戻しでは，書き込み先が空でも行の並びが変わり得る．キー，列見出し，判断に使う値を `checks` に指定する．固定座標だけで意味が決まる場合は省略できる．`sheet` には `tabs` のキー（`sheet_id:42` など）を使う．spsheetが実名を解決して人の確認画面に示す．タブIDだけで指定できるのは，既存タブの write，format，validation，conditional，sort，visibility，tabColor，freeze，chartUpdate，chartDelete，chartPosition，pivotUpdate，pivotDelete，bandingAdd，bandingUpdate，bandingDelete，groupAdd，groupDelete，groupUpdate，textFormatRuns，spreadsheetProperties，protect，unprotect と，duplicate の `source`，pivot の参照元，照合範囲である．
 
 ```json
 {
@@ -124,6 +124,7 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 | note | `range` の各セルのメモを `text` にする．`null` か空文字列で消去する（削除として扱う）．メモは構造JSONに含まれないため，今のメモは人の確認画面だけで示される |
 | bandingAdd / bandingUpdate / bandingDelete | 交互の背景色．追加は `range`，`firstBandColor`，`secondBandColor`（`"#FFFFFF"` などの色）．更新と削除は構造JSONの `banded_ranges` の `banded_range_id` を整数のまま `id` に指定する．更新には `range`，`firstBandColor`，`secondBandColor` も必要である．同じ背景色への更新や削除は，1つの案で重ねて指定できない |
 | groupAdd / groupDelete / groupUpdate | 行・列のグループ化．`axis`，`start`，`count` で範囲を指定する．解除と更新は既存のグループと範囲が完全に一致する必要がある．更新は `collapsed`（true で折りたたむ）だけを変える．同じ案で追加したグループの解除・更新は別の案に分ける |
+| protect / unprotect | 保護の追加と解除．追加は `warningOnly` が必須で，`true` は編集時に警告を出すだけ，`false` は編集できる人を制限する．`range` を省くとタブ全体を保護する．`false` のとき，編集を許す人のメールアドレスを `editors` に指定できる．省くと，ファイルのオーナーとspsheetの接続アカウントだけが編集できる想定になる．`editors` には利用者が指定したアドレスだけを書き，AIが探したり推測したりしない．誰が編集できるようにするかを利用者に確かめてから提案する．解除は構造JSONの `protected_ranges` の `protectedRangeId` を整数のまま `id` に指定し，削除として扱う．既存の保護の内容は変更できないため，解除してから追加する |
 | name / redefine / unname | 名前付き範囲の `name`．追加・変更は `range`，変更・削除は構造JSONの `namedRangeId` を `id` に指定．既にある名前は追加できないため，範囲を変えるときは redefine を使う |
 
 グラフの種類が確認できない場合は更新できない．同じグラフの仕様変更は1回にまとめる．仕様と位置は一緒に変更できるが，削除とは併用できない．位置と寸法，ファイル全体の地域とタイムゾーンは，同じ項目を重ねて指定しない．
@@ -160,7 +161,7 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 
 行・列・タブの削除でコメント位置や構成物を確認できなければ，取得項目を減らしたりセルの消去で代用したりしない．[確認できる範囲](../user/write.md#確認できる範囲)と，対象，未送信か結果不明かを人に伝える．
 
-既存のタブ，グラフ，ピボットへの変更は，許可設定にかかわらず毎回人が確認する．例外は，spsheetが作成したタブへの値だけの入力と，グラフ・ピボットの追加で，人が「この仕組みで作成したタブの更新」を許可していれば確認なしで適用される．フィルタ，保護範囲，範囲のコピー・貼り付け，検索と置換などは変更案では扱えない（[未対応の操作](../spec/write.md#5-未対応の操作)）．置換が必要なら人に依頼する．
+既存のタブ，グラフ，ピボットへの変更は，許可設定にかかわらず毎回人が確認する．例外は，spsheetが作成したタブへの値だけの入力と，グラフ・ピボットの追加で，人が「この仕組みで作成したタブの更新」を許可していれば確認なしで適用される．フィルタ，既存の保護の変更，範囲のコピー・貼り付け，検索と置換などは変更案では扱えない（[未対応の操作](../spec/write.md#5-未対応の操作)）．置換が必要なら人に依頼する．
 
 ## 既存の書式に合わせる
 

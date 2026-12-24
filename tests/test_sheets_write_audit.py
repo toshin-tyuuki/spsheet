@@ -609,12 +609,15 @@ class SheetsWriteAuditTest(unittest.TestCase):
     def test_group_captions_kinds(self):
         from types import SimpleNamespace
 
-        plan = SimpleNamespace(changes=[{"sheet": "明細", "group": "入力"}, {"sheet": "別表", "group": "集計"}])
+        changes = [{"sheet": "明細", "group": "入力"}, {"sheet": "別表", "group": "集計"}]
+        plan = SimpleNamespace(tabs={"明細": 0}, changes=changes)
         current = SimpleNamespace(op_ids=[0, 1], tab_title=lambda name: name)
         captions = cli.group_captions(plan, current, [[0], [1]], [False, True], {0})
         self.assertEqual([kind for _text, kind in captions], ["rejected", "danger"])
         self.assertTrue(captions[0][0].startswith("【却下済み】変更 1．入力・明細"))
         self.assertTrue(captions[1][0].startswith("【削除・消去】変更 2．集計・別表"))
+        self.assertTrue(captions[0][0].endswith("（既存タブ）"))
+        self.assertTrue(captions[1][0].endswith("（新規タブ）"))
 
     def test_duplicate_append_gate_defaults_off_and_texts(self):
         import time as _time

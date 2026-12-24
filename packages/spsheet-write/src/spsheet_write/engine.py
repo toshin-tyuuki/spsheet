@@ -237,7 +237,16 @@ def classify(plan, managed):
             required.add("create")
         elif op == "append":
             required.add("append")
-        elif op not in ("remove", "delete", "unname", "chartDelete", "pivotDelete", "bandingDelete", "groupDelete"):
+        elif op not in (
+            "remove",
+            "delete",
+            "unname",
+            "chartDelete",
+            "pivotDelete",
+            "bandingDelete",
+            "groupDelete",
+            "unprotect",
+        ):
             required.add("managed" if (plan.tabs[name], name) in managed else "edit")
         if name in plan.tabs and op in ("format", "validation", "conditional", "sort"):
             manual = True

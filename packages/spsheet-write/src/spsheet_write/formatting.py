@@ -484,6 +484,12 @@ def check_item_keys(op, item, keys):
             "必須項目の欠落または未知の項目があります．locale・timeZone のいずれかを指定してください．",
         )
         return [k for k in ("locale", "timeZone") if k in item]
+    if op == "protect":
+        check(
+            {"warningOnly"} <= provided <= {"range", "warningOnly", "editors"},
+            "必須項目の欠落または未知の項目があります．warningOnly を指定してください．",
+        )
+        return [k for k in ("range", "warningOnly", "editors") if k in item]
     if op == "textFormatRuns":
         check(provided == {"range", "runs"}, "必須項目の欠落または未知の項目があります．")
         return ["range", "runs"]

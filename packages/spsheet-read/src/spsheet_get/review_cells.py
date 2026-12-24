@@ -245,7 +245,11 @@ class ConfirmDialog(tk.Toplevel):
         mode_bar.pack(fill="x", pady=(0, 6))
         mode_label = ttk.Label(mode_bar, text="表示", style="Hint.TLabel")
         mode_label.pack(side="left", padx=(0, 6))
-        self.filter_mode = tk.StringVar(self, value="すべて")
+        # The strings left in the clear are what a person has to check before sharing.
+        strings = share and any(
+            c.value_type == "string" and not self.groups.get(SelectionStore.key(c)) for c in self.candidates
+        )
+        self.filter_mode = tk.StringVar(self, value="元の文字列（重複なし）" if strings else "すべて")
         self.filter_mode_group, self.filter_mode_buttons = ui.segmented_choice(
             mode_bar,
             self.filter_mode,
@@ -695,9 +699,12 @@ class CellReview:
         clear_all_btn.pack(side="right", padx=(0, 6))
         ui.tooltip(
             clear_all_btn,
-            "共有対象をすべて外します．提案セルは「見送り」（今回だけ渡さない）としてAIに伝わります．以後も求めさせない場合は「却下」ボタンを使います．「戻す」で戻せます．"
-            if self.share
-            else "保存対象をすべて外します．「戻す」で戻せます．",
+            ui.shortcut_label(
+                self.root,
+                "共有対象をすべて外します．提案セルは「見送り」（今回だけ渡さない）としてAIに伝わります．以後も求めさせない場合は「却下」ボタンを使います．「戻す」（{undo}）で戻せます．"
+                if self.share
+                else "保存対象をすべて外します．「戻す」（{undo}）で戻せます．",
+            ),
         )
         shortcuts_btn = ttk.Button(footer, text="操作一覧", command=self.show_shortcuts)
         shortcuts_btn.pack(side="right", padx=(0, 6))
@@ -3505,14 +3512,23 @@ class CellReview:
 
     def clear_all(self) -> None:
         self.cancel_batch_load(quiet=True)
-        if not self.store.count:
+        removed = self.store.count
+        if not removed:
+            return
+        undo_hint = ui.shortcut_label(self.root, "「戻す」（{undo}）で元に戻せます．")
+        if not messagebox.askokcancel(
+            "全件除外の確認",
+            f"{self.target_label}から全 {removed} 件を除外しますか？\n除外した後も{undo_hint}",
+            parent=self.root,
+            default="cancel",
+        ):
             return
         self._begin_undo()
-        removed = self.store.count
         self.store.clear()
         self._commit_undo()
         self.refresh_selection()
-        self.status.set(f"{self.target_label}から全 {removed} 件を除外しました．「戻す」で元に戻せます．")
+        self.grid.body.focus_set()  # The undo key belongs to an entry while one has the focus.
+        self.status.set(f"{self.target_label}から全 {removed} 件を除外しました．{undo_hint}")
 
     # --- saving ----------------------------------------------------------
     def confirm_values(self, candidates) -> bool | str:

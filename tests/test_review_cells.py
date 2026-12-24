@@ -1719,7 +1719,8 @@ class CellInteractionTest(unittest.TestCase):
                 elif action == "sheet":
                     app.clear_current_sheet()
                 elif action == "all":
-                    app.clear_all()
+                    with mock.patch.object(messagebox, "askokcancel", return_value=True):
+                        app.clear_all()
                 elif action == "cancel":
                     app.cancel_batch_load()
                 app._box_loaded(SID, later, [number("S", "A21", 2)], None, epoch="epoch")
@@ -2489,10 +2490,14 @@ class ScreenTest(unittest.TestCase):
         dialog = ConfirmDialog(self.root, candidates, 1, originals=originals, groups=groups, share=True)
         self.settle()
         self.assertEqual(dialog.table.cget("columns"), ("sheet", "cell", "value"))
-        self.assertEqual(len(dialog.table.get_children()), 3)
+        # Opens on the strings left in the clear; the count above the table stays complete.
+        self.assertEqual(len(dialog.table.get_children()), 1)
 
         def show(mode):
             dialog.filter_mode_buttons[mode].invoke()
+
+        show("すべて")
+        self.assertEqual(len(dialog.table.get_children()), 3)
 
         show("仮名化のみ")
         self.assertEqual(len(dialog.table.get_children()), 1)
@@ -2652,7 +2657,16 @@ class ScreenTest(unittest.TestCase):
         app.range_text.set("A95")
         app.select_range_input()
         self.assertEqual([c.value for c in app.store.selected_candidates()], ["〈仮名1〉"])
-        app.clear_all()
+        with mock.patch.object(messagebox, "askokcancel", side_effect=[False, True]) as prompt:
+            app.clear_all()
+            self.assertEqual(app.store.count, 1)
+            app.range_entry.focus_force()
+            app.clear_all()
+        self.assertIn("戻す", prompt.call_args.args[1])
+        self.assertEqual(app.store.count, 0)
+        app._on_undo_key()  # works at once, though an entry had the focus
+        self.assertEqual(app.store.count, 1)
+        app.redo()
         self.assertTrue(app.store.is_masked(key))
         self.assertEqual(app.store.aliases(), {})
         app.select_range_input()
