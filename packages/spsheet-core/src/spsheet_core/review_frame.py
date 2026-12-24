@@ -44,20 +44,21 @@ def build(parent, title, rows=(), *, scroll=False):
     card = ttk.Frame(header, style="Card.TFrame", padding=(12, 10))
     card.pack(fill="x", pady=(10, 12))
     for text, style in rows:
-        label = ttk.Label(card, text=text, style=style or "Card.TLabel", wraplength=540)
+        label = ttk.Label(card, text=text, style=style or "Card.TLabel", wraplength=ui.px(card, 540))
         label.pack(anchor="w", pady=(2, 0))
         ui.wrap_to(label, card, 28)
     # The body is packed before the auxiliary strip with a minimum height, so
     # it keeps its share first; the strip (packed last) takes what remains.
     scroller = None
-    body_fitted = {"height": 170}
+    base_height = ui.px(parent, 170)
+    body_fitted = {"height": base_height}
     if scroll:
-        scroller = ui.ScrollableFrame(parent, height=170)
+        scroller = ui.ScrollableFrame(parent, height=base_height)
         scroller.pack_propagate(False)
         scroller.pack(side="top", fill="both", expand=True)
         body = scroller.inner
     else:
-        body = ttk.Frame(parent, height=170)
+        body = ttk.Frame(parent, height=base_height)
         body.pack_propagate(False)
         body.pack(side="top", fill="both", expand=True)
     # Toggle buttons live in their own bar above the footer, outside the
@@ -99,7 +100,8 @@ def build(parent, title, rows=(), *, scroll=False):
             except tk.TclError:
                 return
         height = top_win.winfo_height()
-        base_cap = min(190, max(104, int(height * 0.34) - 60)) if height > 1 else 190
+        most, least = ui.px(parent, 190), ui.px(parent, 112)
+        base_cap = min(most, max(ui.px(parent, 104), int(height * 0.34) - ui.px(parent, 60))) if height > 1 else most
         cap = base_cap
         if scroller is not None:
             try:
@@ -118,11 +120,11 @@ def build(parent, title, rows=(), *, scroll=False):
                 # (or a fair share when tight), then let the auxiliary strip
                 # grow into any leftover height instead of scrolling.
                 if content > 1:
-                    max_opt = min(190, max(base_cap, available - 112))
-                    min_body = min(body_content, max(112, available - max_opt))
+                    max_opt = min(most, max(base_cap, available - least))
+                    min_body = min(body_content, max(least, available - max_opt))
                     body_reserve = min(body_content, max(min_body, available - content))
                 else:
-                    body_reserve = min(body_content, 170)
+                    body_reserve = min(body_content, base_height)
                 if body_reserve != body_fitted["height"]:
                     body_fitted["height"] = body_reserve
                     scroller.configure(height=body_reserve)

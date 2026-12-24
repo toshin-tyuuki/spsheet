@@ -96,7 +96,7 @@ def dashboard(store, *, auto_fetch=True):
         names_tab,
         text="書き出した仮名生成ファイル（JSON）を渡した相手は，同じ仮名を作れます．"
         "元の値から仮名を照合できるため，信頼できる相手とだけ共有してください．",
-        wraplength=800,
+        wraplength=ui.px(names_tab, 800),
         style="Hint.TLabel",
         justify="left",
     )
@@ -114,7 +114,7 @@ def dashboard(store, *, auto_fetch=True):
         name="pseudonym_status",
         textvariable=pseudonym_status_var,
         style="Hint.TLabel",
-        wraplength=800,
+        wraplength=ui.px(names_tab, 800),
         justify="left",
     )
     pseudonym_status.pack(anchor="w", pady=(8, 0))
@@ -268,7 +268,7 @@ def dashboard(store, *, auto_fetch=True):
     meta_bar = ttk.Frame(right)
     meta_bar.pack(fill="x", pady=(0, 4))
     meta_status = tk.StringVar(root, value="左の一覧から対象ファイルを選ぶか，上でURL・IDを追加してください．")
-    meta_label = ttk.Label(meta_bar, textvariable=meta_status, style="Hint.TLabel", wraplength=520)
+    meta_label = ttk.Label(meta_bar, textvariable=meta_status, style="Hint.TLabel", wraplength=ui.px(meta_bar, 520))
     meta_label.pack(fill="x")
     meta_actions = ttk.Frame(meta_bar)
     meta_actions.pack(fill="x", pady=(4, 0))
@@ -312,7 +312,7 @@ def dashboard(store, *, auto_fetch=True):
 
     def fit_management_panes(event):
         nonlocal compact_panes
-        compact = event.width < 960
+        compact = event.width < ui.px(paned, 960)
         if compact == compact_panes:
             return
         compact_panes = compact
@@ -329,8 +329,8 @@ def dashboard(store, *, auto_fetch=True):
             meta_actions.pack(fill="x", pady=(4, 0))
         paned.columnconfigure(0, weight=1 if compact else 2, uniform="" if compact else "cols")
         paned.columnconfigure(1, weight=0 if compact else 3, uniform="" if compact else "cols")
-        paned.rowconfigure(0, weight=1, minsize=124 if compact else 0, uniform="")
-        paned.rowconfigure(1, weight=2 if compact else 0, minsize=200 if compact else 0, uniform="")
+        paned.rowconfigure(0, weight=1, minsize=ui.px(paned, 124) if compact else 0, uniform="")
+        paned.rowconfigure(1, weight=2 if compact else 0, minsize=ui.px(paned, 200) if compact else 0, uniform="")
         left.grid(row=0, column=0, sticky="nsew")
         right.grid(row=int(compact), column=int(not compact), sticky="nsew")
         sync_meta_wrap()
@@ -586,7 +586,7 @@ def dashboard(store, *, auto_fetch=True):
                 editor_host,
                 text="登録済みのスプレッドシートはありません．\n上の欄にURLかIDを入力して「追加して開く」を押してください．",
                 style="Hint.TLabel",
-                wraplength=480,
+                wraplength=ui.px(editor_host, 480),
                 justify="left",
             ).pack(anchor="nw", pady=16)
 
@@ -711,7 +711,7 @@ def dashboard(store, *, auto_fetch=True):
             text=f"対象　{book_label}\n解除すると，同じ内容の取得や変更案を次回から再確認できます．\n項目を選び，対象を確かめてください．",
             style="Hint.TLabel",
             justify="left",
-            wraplength=520,
+            wraplength=ui.px(body, 520),
         )
         hint_label.pack(anchor="w", fill="x", pady=(0, 8))
         ui.wrap_to(hint_label, body, 32)

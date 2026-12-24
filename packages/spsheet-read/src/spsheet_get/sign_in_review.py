@@ -38,7 +38,7 @@ def approve_sign_in(project, spreadsheet_id, *, kind, title="", reason=None, pur
         text="サービスアカウントでは，このファイルを読み取れませんでした．"
         "承認すると，今回の依頼に限り，自分のGoogleアカウントの権限で読み取ります．"
         "AIに渡す内容は，次の確認画面か，設定済みの許可に従います．",
-        wraplength=560,
+        wraplength=ui.px(layout.body, 560),
     )
     note.pack(anchor="w", pady=(0, 8))
     ui.wrap_to(note, layout.body, 16)

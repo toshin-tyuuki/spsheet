@@ -78,6 +78,55 @@ def named_font(widget, name, *, size=10, weight="normal", family=None):
     return name
 
 
+def layout_scale(widget):
+    """How much larger than at 96 dpi the interface font is drawn (never below 1).
+
+    Xwayland and X11 enlarge fonts through Xft.dpi but leave pixel sizes alone, and ``tk scaling``
+    does not report it. Only the width of a drawn character shows the real size.
+    """
+    root = _interpreter_root(widget)
+    scale = root.__dict__.get("_spsheet_scale")
+    if scale is None:
+        # 72pt is 96px at 96 dpi, and a kanji is one em wide.
+        ratio = tkfont.Font(root=root, family=font_family(root), size=72).measure("漢") / 96
+        scale = root._spsheet_scale = round(ratio, 2) if ratio >= 1.05 else 1
+    return scale
+
+
+def px(widget, size):
+    """Convert a length designed at 96 dpi to pixels that match the drawn font."""
+    return round(size * layout_scale(widget))
+
+
+def _check_images(root):
+    """Boxes for unchecked, checked and disabled checkbuttons, sized to the font.
+
+    Neither built-in theme fits: clam marks a checked box with a cross, which reads as "excluded",
+    and alt draws the right and bottom edges in a fixed white, which vanish on a white background.
+    """
+    size, gap = px(root, 15), px(root, 5)
+    pen = max(2, size // 7)
+
+    def box(border, fill, tick=None):
+        image = tk.PhotoImage(master=root, width=size + gap, height=size)  # the gap stays transparent
+        image.put(border, to=(0, 0, size, size))
+        image.put(fill, to=(1, 1, size - 1, size - 1))
+        if tick:
+            for x1, y1, x2, y2 in ((0.2, 0.48, 0.4, 0.68), (0.4, 0.68, 0.74, 0.26)):
+                for step in range(size + 1):
+                    x = round((x1 + (x2 - x1) * step / size) * size)
+                    y = round((y1 + (y2 - y1) * step / size) * size)
+                    image.put(tick, to=(x, y, x + pen, y + pen))
+        return image
+
+    return (
+        box(BORDER, PAPER),
+        box(BLUE, BLUE, PAPER),
+        box(LINE, SUBTLE),
+        box(LINE, LINE, PAPER),
+    )
+
+
 def configure(root):
     if aqua(root):
         # Without this, Command-Q exits at once, even while a change is being applied.
@@ -151,37 +200,40 @@ def configure(root):
     style.configure("ExpiryWarn.TLabel", foreground=WARN_FG, font=hint_bold_font)
 
     style.configure("TRadiobutton", background=PAPER, foreground=INK, padding=(2, 2))
-    style.configure(
-        "TCheckbutton", background=PAPER, foreground=INK, padding=(2, 2), indicatorcolor=PAPER, indicatorforeground=BLUE
-    )
-    if "alt" in style.theme_names():
-        # clam marks a checked box with a cross, which reads as "excluded". alt draws a check mark.
-        try:
-            style.element_create("Check.indicator", "from", "alt", "Checkbutton.indicator")
-        except tk.TclError:
-            pass  # already created for this interpreter
-        style.layout(
-            "TCheckbutton",
-            [
-                (
-                    "Checkbutton.padding",
-                    {
-                        "sticky": "nswe",
-                        "children": [
-                            ("Check.indicator", {"side": "left", "sticky": ""}),
-                            (
-                                "Checkbutton.focus",
-                                {
-                                    "side": "left",
-                                    "sticky": "w",
-                                    "children": [("Checkbutton.label", {"sticky": "nswe"})],
-                                },
-                            ),
-                        ],
-                    },
-                )
-            ],
+    style.configure("TCheckbutton", background=PAPER, foreground=INK, padding=(2, 2))
+    if "_spsheet_check_images" not in root.__dict__:
+        # Tk forgets an image without a Python reference, and an element is created once per interpreter.
+        off, on, disabled, disabled_on = root._spsheet_check_images = _check_images(root)
+        style.element_create(
+            "Check.indicator",
+            "image",
+            off,
+            ("disabled", "selected", disabled_on),
+            ("disabled", disabled),
+            ("selected", on),
         )
+    style.layout(
+        "TCheckbutton",
+        [
+            (
+                "Checkbutton.padding",
+                {
+                    "sticky": "nswe",
+                    "children": [
+                        ("Check.indicator", {"side": "left", "sticky": ""}),
+                        (
+                            "Checkbutton.focus",
+                            {
+                                "side": "left",
+                                "sticky": "w",
+                                "children": [("Checkbutton.label", {"sticky": "nswe"})],
+                            },
+                        ),
+                    ],
+                },
+            )
+        ],
+    )
     style.configure("Card.TRadiobutton", background=SUBTLE, foreground=INK, padding=(2, 2))
     style.configure("Card.TCheckbutton", background=SUBTLE, foreground=INK, padding=(2, 2))
     style.configure("Danger.TCheckbutton", background=DANGER_BG, foreground=DANGER_FG, font=bold_font, padding=(2, 2))
@@ -254,7 +306,7 @@ def configure(root):
             padding=(8, 4),
             borderwidth=1,
             relief="flat",
-            arrowsize=13,
+            arrowsize=px(root, 13),
             fieldbackground=PAPER,
             bordercolor=BORDER,
             arrowcolor=MUTED,
@@ -286,8 +338,8 @@ def configure(root):
             gripcount=0,
             relief="flat",
             borderwidth=0,
-            arrowsize=12,
-            width=10,
+            arrowsize=px(root, 12),
+            width=px(root, 10),
             lightcolor="#a2b3ac",
             darkcolor="#a2b3ac",
             bordercolor=SUBTLE,
@@ -444,8 +496,15 @@ def segmented_choice(parent, variable, options, *, command=None, danger=(), name
     return group, buttons
 
 
-def fit_window(window, width, height, *, min_width=None, min_height=None):
-    """Clamp initial geometry and minsize to the visible screen so footers stay reachable."""
+def fit_window(window, width, height, *, min_width=None, min_height=None, measured=False):
+    """Clamp initial geometry and minsize to the visible screen so footers stay reachable.
+
+    Sizes are designed at 96 dpi and grow with the font. Pass *measured* for sizes in real pixels.
+    """
+    if not measured:
+        width, height, min_width, min_height = (
+            size and px(window, size) for size in (width, height, min_width, min_height)
+        )
     screen_w = max(1, window.winfo_screenwidth() - 24)
     screen_h = max(1, window.winfo_screenheight() - 80)
     w = min(width, screen_w)
@@ -628,6 +687,7 @@ def treeview(
     """Build a headings Treeview and pack it ``fill="both", expand=True``.
 
     Each column is ``(key, heading, width[, stretch[, minwidth[, anchor]]])``;
+    widths are designed at 96 dpi and grow with the font, and
     an anchor of None leaves Tk's heading default. *scroll* may contain "y"
     and/or "x". With *wrap*, the tree sits in a frame packed into *parent*.
     """
@@ -649,9 +709,9 @@ def treeview(
         col_minwidth = spec[4] if len(spec) > 4 else minwidth
         anchor = spec[5] if len(spec) > 5 else "w"
         tree.heading(key, text=heading, **({} if anchor is None else {"anchor": anchor}))
-        column_kwargs = {"width": width, "stretch": stretch}
+        column_kwargs = {"width": px(tree, width), "stretch": stretch}
         if col_minwidth is not None:
-            column_kwargs["minwidth"] = col_minwidth
+            column_kwargs["minwidth"] = px(tree, col_minwidth)
         tree.column(key, **column_kwargs)
     if "y" in scroll:
         scroll_when_needed(tree)
@@ -728,7 +788,7 @@ def tooltip(widget, text, *, delay_ms=500):
             relief="solid",
             borderwidth=1,
             font=tip_font,
-            wraplength=420,
+            wraplength=px(tip, 420),
             padx=8,
             pady=6,
         ).pack()

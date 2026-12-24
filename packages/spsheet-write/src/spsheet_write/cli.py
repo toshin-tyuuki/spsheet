@@ -41,7 +41,9 @@ def target_label(frame, plan, project, title=None, connected=True):
 
     from spsheet_core import review_style as ui
 
-    widget = ttk.Label(frame, text=target_text(plan, project, title, connected), style="Strong.TLabel", wraplength=600)
+    widget = ttk.Label(
+        frame, text=target_text(plan, project, title, connected), style="Strong.TLabel", wraplength=ui.px(frame, 600)
+    )
     widget.pack(anchor="w", pady=(6, 0))
     ui.wrap_to(widget, frame)
     return widget
@@ -607,7 +609,7 @@ def confirm_impacts(root, ticket, spreadsheet_id, title=""):
     warning = ttk.Label(
         warn_box,
         text=f"削除により次の構成物や参照範囲が変わるか，失われる可能性があります（{len(ticket.impacts)} 件）．",
-        wraplength=680,
+        wraplength=ui.px(warn_box, 680),
         style="DangerStrong.TLabel",
     )
     warning.pack(anchor="w")
@@ -795,7 +797,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         perm_toggle.pack(side="left")
         ui.tooltip(perm_toggle, "適用成功後に保存します．選択を変えると「今回のみ」に戻ります．")
 
-    status = ttk.Label(frame, wraplength=820, style="Status.TLabel")
+    status = ttk.Label(frame, wraplength=ui.px(frame, 820), style="Status.TLabel")
     status.pack(side="bottom", anchor="w", pady=(1, 2))
     ui.wrap_to(status, frame)
 
@@ -809,7 +811,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     layout.card.pack_configure(pady=(4, 6))
     layout.card.configure(padding=(12, 4))
     warn_banner = ttk.Frame(frame, padding=(10, 4), style="Warn.TFrame")
-    warning_label = ttk.Label(warn_banner, wraplength=760, style="WarnStrong.TLabel")
+    warning_label = ttk.Label(warn_banner, wraplength=ui.px(warn_banner, 760), style="WarnStrong.TLabel")
     warning_label.pack(anchor="w")
     ui.wrap_to(warning_label, warn_banner, 24)
     warn_anchor = ttk.Frame(frame)
@@ -844,7 +846,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             if not choosable:
                 permit_info = ttk.Label(
                     warn_anchor,
-                    wraplength=760,
+                    wraplength=ui.px(warn_anchor, 760),
                     style="WarnStrong.TLabel",
                     text=duplicate_append_text(duplicate_state, duplicate_created),
                 )
@@ -873,7 +875,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
                 access.record_error(exc)
             permit_note = ttk.Label(
                 warn_anchor,
-                wraplength=760,
+                wraplength=ui.px(warn_anchor, 760),
                 style="WarnStrong.TLabel",
                 text=duplicate_append_text(duplicate_state) + "．先に結果を確かめてください．",
             )
@@ -882,7 +884,11 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             ui.tooltip(permit_note, duplicate_append_tooltip(duplicate_state, duplicate_created, latest_id))
     if session is not None and getattr(session, "undo_prior", None):
         undo_notice = ttk.Label(
-            warn_anchor, text=undo_flow.UNDO_NOTICE, wraplength=760, style="WarnStrong.TLabel", justify="left"
+            warn_anchor,
+            text=undo_flow.UNDO_NOTICE,
+            wraplength=ui.px(warn_anchor, 760),
+            style="WarnStrong.TLabel",
+            justify="left",
         )
         undo_notice.pack(anchor="w")
         ui.wrap_to(undo_notice, warn_anchor, 24)
@@ -902,7 +908,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
                 ui.tooltip(button, "削除・消去を含む変更もすべて選びます（却下済みは除きます）．")
             controls.append(button)
         cards = ui.ScrollableFrame(picker)
-        cards.canvas.configure(width=340, height=60)
+        cards.canvas.configure(width=ui.px(root, 340), height=ui.px(root, 60))
         cards.pack(fill="both", expand=True)
         for index, (group, var, danger) in enumerate(zip(groups, picks, dangers)):
             box, heading, deny = picker_row(
@@ -1099,7 +1105,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
     issues_only = tk.BooleanVar(root)
     search.pack(side="left", padx=(6, 10))
     ui.tooltip(search, ui.shortcut_label(root, "差分を検索（{find}で移動，Escで解除）．"))
-    page_label = ttk.Label(pager, style="Status.TLabel", wraplength=240)
+    page_label = ttk.Label(pager, style="Status.TLabel", wraplength=ui.px(pager, 240))
     ui.tooltip(page_label, "検索・絞り込みは表示だけを変え，選択中の変更は適用対象のままです．")
     page_index = 0
     debounce = reading = pending = focus_group = None

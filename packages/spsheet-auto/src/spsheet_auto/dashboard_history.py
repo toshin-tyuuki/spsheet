@@ -664,7 +664,7 @@ def build_history_tab(root, hist_tab, store, *, footer_status, manage_vetoes, op
             name="detail_conclusion_text",
             text=conclusion_text,
             justify="left",
-            wraplength=540,
+            wraplength=ui.px(body, 540),
         )
         conclusion_label.pack(anchor="w", fill="x")
         ui.wrap_to(conclusion_label, body, 36)
@@ -698,7 +698,7 @@ def build_history_tab(root, hist_tab, store, *, footer_status, manage_vetoes, op
             name="detail_summary_text",
             text=rest_summary,
             justify="left",
-            wraplength=540,
+            wraplength=ui.px(body, 540),
         )
         if rest_summary:
             summary_label.pack(anchor="w", fill="x", pady=(8, 0))
@@ -733,16 +733,26 @@ def build_history_tab(root, hist_tab, store, *, footer_status, manage_vetoes, op
         def toggle_developer():
             expanded["open"] = not expanded["open"]
             if expanded["open"]:
-                expanded["collapsed_height"] = max(dialog.winfo_height(), 360)
+                expanded["collapsed_height"] = max(dialog.winfo_height(), ui.px(dialog, 360))
                 toggle_button.configure(text="開発者向けの詳細を隠す")
                 copy_dev_button.pack(side="right")
                 dev_frame.pack(fill="both", expand=True, pady=(4, 0))
-                ui.fit_window(dialog, max(dialog.winfo_width(), 580), max(dialog.winfo_height(), 480))
+                ui.fit_window(
+                    dialog,
+                    max(dialog.winfo_width(), ui.px(dialog, 580)),
+                    max(dialog.winfo_height(), ui.px(dialog, 480)),
+                    measured=True,
+                )
             else:
                 toggle_button.configure(text="開発者向けの詳細を表示")
                 copy_dev_button.pack_forget()
                 dev_frame.pack_forget()
-                ui.fit_window(dialog, max(dialog.winfo_width(), 580), expanded["collapsed_height"])
+                ui.fit_window(
+                    dialog,
+                    max(dialog.winfo_width(), ui.px(dialog, 580)),
+                    expanded["collapsed_height"],
+                    measured=True,
+                )
 
         toggle_button = ttk.Button(
             toggle_row,

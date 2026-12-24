@@ -64,7 +64,7 @@ def _choose_structure_disclosure(
             return
         if height <= 1:
             return
-        short = height < 520
+        short = height < ui.px(root, 520)
         if short == compact_state["short"]:
             return
         compact_state["short"] = short
@@ -90,13 +90,18 @@ def _choose_structure_disclosure(
         if title
         else ("ファイル名　読み込み中…" if auto_fetch_title else "ファイル名　（未取得）"),
     )
-    ttk.Label(card, textvariable=title_var, style="Card.TLabel", wraplength=540).pack(anchor="w", pady=(3, 0))
-    ttk.Label(card, text=f"対象ID　{spreadsheet_id}", style="CardHint.TLabel", wraplength=540).pack(
+    ttk.Label(card, textvariable=title_var, style="Card.TLabel", wraplength=ui.px(card, 540)).pack(
+        anchor="w", pady=(3, 0)
+    )
+    ttk.Label(card, text=f"対象ID　{spreadsheet_id}", style="CardHint.TLabel", wraplength=ui.px(card, 540)).pack(
         anchor="w", pady=(2, 0)
     )
     if reviewed_cells:
         ttk.Label(
-            card, text=f"結合する共有済みセル　{reviewed_cells.name}", style="CardHint.TLabel", wraplength=540
+            card,
+            text=f"結合する共有済みセル　{reviewed_cells.name}",
+            style="CardHint.TLabel",
+            wraplength=ui.px(card, 540),
         ).pack(anchor="w", pady=(2, 0))
     for label in card.winfo_children():
         if isinstance(label, ttk.Label):
@@ -142,14 +147,14 @@ def _choose_structure_disclosure(
         if value == preferred:
             badge_style = "WarnStrong.TLabel" if detail_requested else "Proposal.TLabel"
             ttk.Label(row, text="AIの希望", style=badge_style, padding=(6, 0)).pack(side="left", padx=(6, 0))
-        desc_label = ttk.Label(level_box, text=example, style="Hint.TLabel", wraplength=440)
+        desc_label = ttk.Label(level_box, text=example, style="Hint.TLabel", wraplength=ui.px(level_box, 440))
         desc_label.pack(anchor="w", padx=(22, 0))
         ui.wrap_to(desc_label, level_box, 48)
 
     banner = ttk.Frame(level_box, style="Card.TFrame", padding=(8, 4))
     banner.pack(fill="x", pady=(6, 0))
     banner_text = tk.StringVar(root)
-    banner_label = ttk.Label(banner, textvariable=banner_text, style="CardHint.TLabel", wraplength=520)
+    banner_label = ttk.Label(banner, textvariable=banner_text, style="CardHint.TLabel", wraplength=ui.px(banner, 520))
     banner_label.pack(anchor="w")
     ui.wrap_to(banner_label, banner, 24)
     banner_tip = lambda: (
@@ -167,7 +172,9 @@ def _choose_structure_disclosure(
     toggle_row = ttk.Frame(toggles)
     toggle_row.pack(fill="x", pady=(6, 0))
     policy_summary_var = tk.StringVar(root, value="")
-    policy_summary_label = ttk.Label(toggles, textvariable=policy_summary_var, style="Hint.TLabel", wraplength=480)
+    policy_summary_label = ttk.Label(
+        toggles, textvariable=policy_summary_var, style="Hint.TLabel", wraplength=ui.px(toggles, 480)
+    )
     ui.wrap_to(policy_summary_label, toggles, 8)
     policy_box = None
     if allow_manage:

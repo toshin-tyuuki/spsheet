@@ -414,14 +414,13 @@ class CommandDialog(tk.Toplevel):
         super().__init__(parent)
         self.title("保存しました")
         ui.prepare_modal(self)
-        self.geometry(f"{min(720, self.winfo_screenwidth() - 40)}x345")
-        self.minsize(560, 320)
+        ui.fit_window(self, 720, 345, min_width=560, min_height=320)
         frame = ttk.Frame(self, padding=(22, 16))
         frame.pack(fill="both", expand=True)
         ui.steps(frame, 3)
         ttk.Label(frame, text=f"{count} 件のセルを保存しました", style="Title.TLabel").pack(anchor="w", pady=(12, 5))
         message = "手動保存しました．AIへの共有は依頼画面から行います．"
-        ttk.Label(frame, text=message, wraplength=490).pack(anchor="w")
+        ttk.Label(frame, text=message, wraplength=ui.px(frame, 490)).pack(anchor="w")
         path = ttk.Entry(frame)
         path.insert(0, str(saved))
         path.configure(state="readonly")
@@ -429,7 +428,7 @@ class CommandDialog(tk.Toplevel):
         actions = ttk.Frame(frame)
         actions.pack(fill="x")
         ttk.Button(actions, text="保存先をコピー", command=lambda: self._copy(str(saved))).pack(side="left")
-        self.feedback = ttk.Label(actions, style="Status.TLabel", wraplength=260)
+        self.feedback = ttk.Label(actions, style="Status.TLabel", wraplength=ui.px(actions, 260))
         self.feedback.pack(side="left", padx=10)
         ui.divider(frame, pady=(18, 8))
         buttons = ttk.Frame(frame)
@@ -441,7 +440,7 @@ class CommandDialog(tk.Toplevel):
         ttk.Label(
             self.commands,
             text="プロジェクトのフォルダで 1 を実行し，成功したら 2 で共有内容を確認します．",
-            wraplength=480,
+            wraplength=ui.px(self.commands, 480),
             style="Hint.TLabel",
         ).pack(anchor="w", pady=(4, 6))
         review = f"uv run --locked --no-sync spsheet-read review-output {review_cells_logic.quoted(review_cells_logic.merged_path(saved))} --all"
@@ -459,11 +458,11 @@ class CommandDialog(tk.Toplevel):
         if self.commands.winfo_manager():
             self.commands.pack_forget()
             self.more.configure(text="＋  構造の取得結果と統合する手順")
-            self.minsize(560, 320)
+            self.minsize(ui.px(self, 560), ui.px(self, 320))
         else:
             self.commands.pack(fill="x")
             self.more.configure(text="－  統合の手順を閉じる")
-            self.minsize(560, 430)
+            self.minsize(ui.px(self, 560), ui.px(self, 430))
         self.update_idletasks()
         self.geometry(f"{self.winfo_width()}x{self.winfo_reqheight() + 16}")
 
@@ -621,7 +620,7 @@ class CellReview:
         self.project = self.suggestion.project
         root.title("スプレッドシートのセル確認" + (f"  |  {self.project.name}" if self.project else ""))
         ui.configure(root)
-        ui.fit_window(root, 1280, 820, min_width=730, min_height=550)
+        ui.fit_window(root, 1280, 820, min_width=800, min_height=550)
         outer = ttk.Frame(root, padding=(16, 10))
         outer.pack(fill="both", expand=True)
         outer.bind("<Destroy>", lambda event: self._screen_destroyed() if event.widget is outer else None)
@@ -661,12 +660,14 @@ class CellReview:
                 self.source,
                 text=f"案件　{review_cells_logic.one_line(self.project.name, 12)}",
                 style="Strong.TLabel",
-                wraplength=220,
+                wraplength=ui.px(self.source, 220),
             )
             self.project_label.pack(side="left", padx=(0, 12))
         self.source_label = ttk.Label(self.source, text="URL または ID", style=strong)
         self.source_label.pack(side="left", padx=(0, 8))
-        self.book_title_label = ttk.Label(self.source, text="", style=strong, wraplength=300, cursor="hand2")
+        self.book_title_label = ttk.Label(
+            self.source, text="", style=strong, wraplength=ui.px(self.source, 300), cursor="hand2"
+        )
         self.book_title_label.bind("<Button-1>", lambda _e: self._show_book_title())
         self.book_title_button = ttk.Button(
             self.source, text="全文", style="Soft.TButton", command=self._show_book_title
@@ -730,7 +731,9 @@ class CellReview:
             notices, text="読み込み中止", style="Danger.TButton", command=self.cancel_batch_load
         )
         self.retry_button = ttk.Button(notices, text="再試行", command=self.retry, state="disabled")
-        self.notice_label = status = ttk.Label(notices, textvariable=self.status, style="Status.TLabel", wraplength=500)
+        self.notice_label = status = ttk.Label(
+            notices, textvariable=self.status, style="Status.TLabel", wraplength=ui.px(notices, 500)
+        )
         status.pack(side="left", fill="x", expand=True)
         ui.wrap_to(status, notices, 8)
 
@@ -827,7 +830,7 @@ class CellReview:
         )
         self.clear_mask_button.pack(side="left", padx=1)
         ui.tooltip(self.clear_mask_button, lambda: self._mask_tooltip(clear=True))
-        others = self.others_button = ttk.Menubutton(mode, text="その他", style="Compact.TMenubutton", width=5)
+        others = self.others_button = ttk.Menubutton(mode, text="その他", style="Compact.TMenubutton")
         menu = tk.Menu(others, tearoff=False)
         exclude_suffix = "（見送り）" if self.share else ""
         menu.add_command(label="このシート全体を選択範囲にする", command=lambda: self.grid._corner_click())
@@ -948,7 +951,7 @@ class CellReview:
             width, height = root.winfo_width(), root.winfo_height()
         except tk.TclError:
             return
-        short = height < 700 or width < 760
+        short = height < ui.px(root, 700) or width < ui.px(root, 760)
         if short == self._short:
             return
         self._short = short
@@ -1010,7 +1013,7 @@ class CellReview:
         notices = self.notices_frame
         if notices is not None and notices.winfo_exists():
             notices.pack_propagate(not short)
-            notices.configure(height=60 if short else 0)
+            notices.configure(height=ui.px(notices, 60) if short else 0)
         card = self._layout_card
         compact_id = self._compact_id_label
         title = self._header_title
@@ -3079,7 +3082,7 @@ class CellReview:
             ttk.Label(row, text=desc, style="Hint.TLabel").pack(side="left", fill="x", expand=True)
         dialog.update_idletasks()
         width, height = dialog.winfo_reqwidth(), dialog.winfo_reqheight()
-        ui.fit_window(dialog, width, height, min_width=width, min_height=height)
+        ui.fit_window(dialog, width, height, min_width=width, min_height=height, measured=True)
         ui.activate_modal(dialog, on_escape=lambda _e: dialog.destroy(), focus=dialog, focus_force=True)
 
     # --- selection & masking ---------------------------------------------
@@ -3833,7 +3836,7 @@ class CellReview:
         ui.divider(outer, side="bottom", pady=(8, 0))
         hint = ttk.Label(
             outer,
-            wraplength=520,
+            wraplength=ui.px(outer, 520),
             style="Hint.TLabel",
             text=(
                 "選んだセルの位置だけを「却下」としてAIに伝えます（値は伝えません）．\n"

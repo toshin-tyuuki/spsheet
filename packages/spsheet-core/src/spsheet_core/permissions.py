@@ -192,7 +192,7 @@ def edit_scopes_dialog(
         outer,
         text="登録した行範囲は確認なしでセル値が渡ります．",
         style="Hint.TLabel",
-        wraplength=600,
+        wraplength=ui.px(outer, 600),
     )
     header_hint.pack(anchor="w", pady=(2, 8))
     ui.wrap_to(header_hint, outer, 40)
@@ -315,7 +315,9 @@ def edit_scopes_dialog(
         else "「タブ名を取得」でGoogleからタブ一覧を読み込みます．"
     )
     load_status = tk.StringVar(scope, value=initial_status)
-    ttk.Label(load_row, textvariable=load_status, style="Hint.TLabel", wraplength=500).pack(side="left", padx=8)
+    ttk.Label(load_row, textvariable=load_status, style="Hint.TLabel", wraplength=ui.px(load_row, 500)).pack(
+        side="left", padx=8
+    )
 
     tab_row = ttk.Frame(outer)
     ttk.Label(tab_row, text="対象タブ").pack(side="left")
@@ -365,7 +367,12 @@ def edit_scopes_dialog(
 
     preview_var = tk.StringVar(scope, value="")
     preview_label = ttk.Label(
-        range_box, name="scope_preview", textvariable=preview_var, style="Hint.TLabel", wraplength=600, justify="left"
+        range_box,
+        name="scope_preview",
+        textvariable=preview_var,
+        style="Hint.TLabel",
+        wraplength=ui.px(range_box, 600),
+        justify="left",
     )
     preview_label.pack(anchor="w", pady=(6, 4))
     ui.wrap_to(preview_label, range_box, 28)
@@ -527,7 +534,7 @@ def edit_scopes_dialog(
         outer,
         text="タブ名は構造の自動承認に従います（現在：" + ("渡す" if structure_auto_full else "伏せる") + "）．",
         style="Hint.TLabel",
-        wraplength=600,
+        wraplength=ui.px(outer, 600),
     )
     ui.wrap_to(tab_name_hint, outer, 40)
     ui.tooltip(
@@ -596,7 +603,7 @@ def edit_scopes_dialog(
         footer,
         text="親画面で保存するまで未反映",
         style="Hint.TLabel",
-        wraplength=380,
+        wraplength=ui.px(footer, 380),
     )
     footer_hint.pack(side="left", fill="x", expand=True, padx=(10, 10))
     ui.wrap_to(footer_hint, footer, 230)
@@ -695,7 +702,7 @@ class PermissionEditor(ttk.Frame):
 
         self.status_box = ttk.Frame(self, padding=(0, 0))
         self.status_label = ttk.Label(
-            self.status_box, textvariable=self.status_var, style="Hint.TLabel", wraplength=540
+            self.status_box, textvariable=self.status_var, style="Hint.TLabel", wraplength=ui.px(self.status_box, 540)
         )
         self.status_label.pack(anchor="w")
         ui.wrap_to(self.status_label, self.status_box, 24)
@@ -732,16 +739,20 @@ class PermissionEditor(ttk.Frame):
             header.configure(padding=(12, 4))
         self.title_var = tk.StringVar(self, value=self.title or f"スプレッドシートID　{self.book}")
         self.subtitle_var = tk.StringVar(self, value=f"スプレッドシートID　{self.book}" if self.title else "")
-        title_label = ttk.Label(header, textvariable=self.title_var, style="CardStrong.TLabel", wraplength=540)
+        title_label = ttk.Label(
+            header, textvariable=self.title_var, style="CardStrong.TLabel", wraplength=ui.px(header, 540)
+        )
         title_label.pack(**({"side": "left"} if self.embedded else {"anchor": "w"}))
-        self.subtitle_label = ttk.Label(header, textvariable=self.subtitle_var, style="CardHint.TLabel", wraplength=540)
+        self.subtitle_label = ttk.Label(
+            header, textvariable=self.subtitle_var, style="CardHint.TLabel", wraplength=ui.px(header, 540)
+        )
         if self.title and not self.embedded:
             self.subtitle_label.pack(anchor="w", pady=(2, 0))
         notice = ttk.Label(
             header,
             text="全案件に共通の設定です．禁止が1つでもある依頼は実行しません．",
             style="CardHint.TLabel",
-            wraplength=540,
+            wraplength=ui.px(header, 540),
         )
         ui.tooltip(notice, "数式入力・上書き・削除・任意セルの値・GASの共有／変更は毎回人が確認します．")
         if self.embedded:
@@ -768,7 +779,11 @@ class PermissionEditor(ttk.Frame):
             ui.tooltip(scope_button, "確認なしで取得する行範囲や，末尾への追記を許可するタブを登録します．")
             self.scope_detail_var = tk.StringVar(self)
             scope_detail = ttk.Label(
-                scope_box, textvariable=self.scope_detail_var, style="Hint.TLabel", wraplength=530, justify="left"
+                scope_box,
+                textvariable=self.scope_detail_var,
+                style="Hint.TLabel",
+                wraplength=ui.px(scope_box, 530),
+                justify="left",
             )
             scope_detail.pack(anchor="w", pady=(4, 0))
             ui.wrap_to(scope_detail, scope_box, 28)
@@ -850,7 +865,7 @@ class PermissionEditor(ttk.Frame):
                     name="auto_disclosure_control",
                 )
                 self.auto_disclosure_control.pack(side="right")
-                self.disclosure_hint = ttk.Label(panel, style="Hint.TLabel", wraplength=510)
+                self.disclosure_hint = ttk.Label(panel, style="Hint.TLabel", wraplength=ui.px(panel, 510))
                 self.disclosure_hint.pack(anchor="w", pady=(4, 0))
                 ui.wrap_to(self.disclosure_hint, panel, 28)
                 ui.tooltip(self.disclosure_hint, "通常のセル値は含めません．構造と数式の取得だけに適用します．")
@@ -872,7 +887,7 @@ class PermissionEditor(ttk.Frame):
             name="duration_choice",
         )
         self.duration_control.pack(side="right")
-        dur_short = ttk.Label(box, textvariable=hint_var, style="Hint.TLabel", wraplength=540)
+        dur_short = ttk.Label(box, textvariable=hint_var, style="Hint.TLabel", wraplength=ui.px(box, 540))
         dur_short.pack(anchor="w", pady=(0, 6))
         ui.wrap_to(dur_short, box, 8)
         full_duration_tip = lambda: duration_hint_text(self.duration.get())

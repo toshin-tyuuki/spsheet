@@ -1498,7 +1498,7 @@ class GasReview:
         self._short = False
         top_card.pack_configure(pady=(2, 4))
         top_card.configure(padding=(10, 4))
-        self.summary = ttk.Label(frame, style="Hint.TLabel", wraplength=960)
+        self.summary = ttk.Label(frame, style="Hint.TLabel", wraplength=ui.px(frame, 960))
         self.summary.pack(side="bottom", anchor="w", pady=(2, 0))
         ui.wrap_to(self.summary, frame, 24)
         ui.tooltip(self.summary, "ファイル名・関数名・変数名・GASのAPI名・数値は伏せられず原本のまま残ります．")
@@ -1519,7 +1519,7 @@ class GasReview:
         toggle_row = ttk.Frame(layout.toggles)
         toggle_row.pack(fill="x", pady=(4, 0))
         self._folder_panel = ttk.LabelFrame(layout.options, text="配置先・取込操作", padding=(10, 6))
-        self.folder = ttk.Label(self._folder_panel, style="Hint.TLabel", wraplength=920)
+        self.folder = ttk.Label(self._folder_panel, style="Hint.TLabel", wraplength=ui.px(self._folder_panel, 920))
         self.folder.pack(anchor="w", pady=(0, 4))
         ui.wrap_to(self.folder, self._folder_panel, 28)
         ui.tooltip(self.folder, "ファイルを配置してこの画面に戻ると自動で再読み込みします（F5）．")
@@ -1566,7 +1566,7 @@ class GasReview:
         self._sync_aux_toggles()
 
         # Target card (1 concise line; path and actions live in the collapsible panel)
-        self.target = ttk.Label(top_card, style="CardStrong.TLabel", wraplength=960)
+        self.target = ttk.Label(top_card, style="CardStrong.TLabel", wraplength=ui.px(top_card, 960))
         self.target.pack(anchor="w")
         ui.wrap_to(self.target, top_card, 24)
 
@@ -1707,13 +1707,15 @@ class GasReview:
 
     def _sync_compact_header(self, event=None):
         """Hide the redundant heading at short heights so file list and code keep space."""
+        from spsheet_core import review_style as ui
+
         try:
             height = self.root.winfo_height()
         except Exception:
             return
         if height <= 1:
             return
-        short = height < 580
+        short = height < ui.px(self.root, 580)
         if short == self._short:
             return
         self._short = short

@@ -964,7 +964,7 @@ def review(change, on_export, on_failure=None):
         return "文字コード・改行形式（既存ファイルは維持）\n" + "\n".join(encoding_info.values())
 
     status = tk.StringVar(root, value="候補に含める変更を選んでください．")
-    status_label = ttk.Label(frame, textvariable=status, style="Status.TLabel", wraplength=1000)
+    status_label = ttk.Label(frame, textvariable=status, style="Status.TLabel", wraplength=ui.px(frame, 1000))
     status_label.pack(side="bottom", anchor="w", pady=(6, 0))
     ui.wrap_to(status_label, frame, 40)
     ui.tooltip(status_label, encoding_tooltip)
@@ -973,7 +973,7 @@ def review(change, on_export, on_failure=None):
     body = ttk.PanedWindow(frame, orient="horizontal")
     body.pack(fill="both", expand=True)
     choices = ui.ScrollableFrame(body)
-    choices.canvas.configure(width=280)
+    choices.canvas.configure(width=ui.px(root, 280))
     # ttk.Checkbutton takes no wraplength of its own; its style does. A file name must stay readable.
     choices.canvas.bind(
         "<Configure>",
