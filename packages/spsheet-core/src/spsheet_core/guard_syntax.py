@@ -6,6 +6,9 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+# Nodes whose last command takes the redirects written after them.
+COMMAND_LISTS = {"list", "pipeline", "negated_command"}
+
 
 class ParseError(ValueError):
     pass
@@ -151,6 +154,19 @@ def _tree_commands(root, shell):
             path = path[1:] or (literal(others.pop(0)) if others else path)
         return operator, path, others
 
+    def redirected(node):
+        """The statement whose redirects apply to a command, if any.
+
+        The grammar attaches a redirect after "a && b" or "a | b" to the whole list, not to b.
+        """
+        while (parent := node.parent) is not None:
+            if parent.type == "redirected_statement":
+                return parent if node == parent.child_by_field_name("body") else None
+            if parent.type not in COMMAND_LISTS or node != parent.named_children[-1]:
+                return None
+            node = parent
+        return None
+
     def command_words(node):
         name = node.child_by_field_name("name").named_children[0]
         args = node.children_by_field_name("argument")
@@ -158,8 +174,8 @@ def _tree_commands(root, shell):
         if name.type in {"simple_expansion", "expansion", "variable_ref"}:
             words = words[0].split()
         dash = []
-        parent = node.parent
-        if parent.type == "redirected_statement":
+        parent = redirected(node)
+        if parent is not None:
             after = [child for child in parent.named_children if child.start_byte >= node.end_byte]
             # The Bash grammar leaves out a "-" just before a heredoc.
             end = after[0].start_byte if after else node.end_byte
@@ -181,10 +197,12 @@ def _tree_commands(root, shell):
                 return literal(child.named_children[-1])
 
     def stdin(node):
-        whole = node.parent if node.parent.type == "redirected_statement" else node
-        if (text := given(whole)) is not None or (text := given(node)) is not None:
+        statement = redirected(node)
+        if statement is not None and (text := given(statement)) is not None or (text := given(node)) is not None:
             return text
-        pipe = whole.parent
+        whole, pipe = node, node.parent
+        while pipe is not None and (pipe == statement or pipe.type == "negated_command"):
+            whole, pipe = pipe, pipe.parent
         if pipe is None or pipe.type != "pipeline":
             return None
         before = [child for child in pipe.named_children if child.end_byte <= whole.start_byte]
@@ -193,6 +211,8 @@ def _tree_commands(root, shell):
         if source is None:
             return None
         writer = source.child_by_field_name("body") if source.type == "redirected_statement" else source
+        while writer is not None and writer.type in COMMAND_LISTS:
+            writer = writer.named_children[-1]
         if writer is None or writer.type != "command":
             return None
         name, *args = command_words(writer) or [""]
