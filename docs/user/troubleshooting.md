@@ -21,4 +21,18 @@
 | AIからの依頼だけが「履歴DBの保存先を開けない」で止まる | [AIの実行環境を確かめる](agent-installation.md#sandbox) |
 | 403，鍵がない，ファイルが見つからない | [共有先，鍵の配置，URLを確かめる](setup.md#check) |
 | 数式の確認画面が開かない | 処理中なら待つ．[取得の許可や禁止が設定されていないか調べる](auto.md#許可を管理する) |
+| Linuxの確認画面で日本語を入力できない | [入力メソッドの設定を確かめる](#linux-ime) |
 | タブ名が仮名で表示される | [今回共有した範囲を確かめる](advanced/reference.md#disclosure) |
+
+<a id="linux-ime"></a>
+## Linuxの確認画面で日本語を入力できない
+
+確認画面はX11の仕組みで日本語入力につながる．Waylandのデスクトップでも同じである．環境変数 `XMODIFIERS` が設定されていないと，ほかのアプリで入力できても，確認画面では入力できない．
+
+fcitx5では，AIを起動するときに次のように設定する．`claude` は使っているAIの起動コマンドに置き換える．
+
+```sh
+env XMODIFIERS=@im=fcitx claude
+```
+
+管理画面を自分で開くときも，同じように `env XMODIFIERS=@im=fcitx` を付ける．IBusでは `@im=ibus` を使う（未確認）．
