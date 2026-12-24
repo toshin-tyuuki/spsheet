@@ -3,6 +3,7 @@
 import ctypes
 import os
 import struct
+import time
 import zlib
 from ctypes import wintypes
 from pathlib import Path
@@ -45,8 +46,11 @@ def capture_tk_window(root, filename):
     title = root.title()
     if not title.startswith("spsheet-test-"):
         raise ValueError("Only a specifically titled synthetic test window can be captured.")
-    root.update_idletasks()
-    root.update()
+    # One update can leave widgets half laid out or not yet repainted.
+    settled = time.monotonic() + 0.4
+    while time.monotonic() < settled:
+        root.update()
+        time.sleep(0.01)
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
