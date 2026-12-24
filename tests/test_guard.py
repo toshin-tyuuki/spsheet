@@ -370,6 +370,7 @@ class ArgumentTest(HookCase):
                 (ps(run + f"Run-Text {note}"), *private),
                 (ps(edit + run.replace("Run", "Edit") + f"Edit-Text {note}"), *private),
                 (ps(f"Edit-Text docs/a.md {note}"), *private),
+                (ps("function Edit-Text($f) { [Diagnostics.Process]::Start($f) }\n" + f"Edit-Text {note}"), *private),
             ]
         )
 

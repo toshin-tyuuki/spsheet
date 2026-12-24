@@ -40,8 +40,10 @@ function SetVariable($variable, $value) {
 # Functions defined here that only read and write files. Multi-line text passed to them is
 # document content, not a location. A function that starts anything else keeps every argument.
 $editors, $others = $tree.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $true).Where({
-    -not $_.Body.Find({param($n) $n -is [System.Management.Automation.Language.CommandAst] -and
-        $n.GetCommandName() -notin 'get-content', 'set-content', 'write-host', 'write-output'}, $true)
+    -not $_.Body.Find({param($n) ($n -is [System.Management.Automation.Language.CommandAst] -and
+        $n.GetCommandName() -notin 'get-content', 'set-content', 'write-host', 'write-output') -or
+        ($n -is [System.Management.Automation.Language.TypeExpressionAst] -and $n.TypeName.FullName -notmatch
+            '^(System\.)?(IO\.(File|Path)|String(Comparison)?|Int(32)?|Environment|Text\.(UTF8)?Encoding|(Text\.RegularExpressions\.)?Regex)$')}, $true)
 }, 'Split')
 $editors = @($editors.Name).Where({$_ -notin $others.Name})
 function ArgumentText($node, $editing, $text = (LiteralText $node)) {
