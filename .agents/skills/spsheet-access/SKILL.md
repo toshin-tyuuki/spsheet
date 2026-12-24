@@ -15,10 +15,10 @@ description: spsheet で許可されたスプレッドシートの構造・指�
 | --- | --- |
 | 全タブの数式・設定 | [`spsheet-read request structure`](../../../docs/operator/read.md) の直後にURLから抜き出したファイルIDを置く．`--id` は付けない |
 | 列の意味や指定した行の値を取得 | [`spsheet-read request header`](../../../docs/operator/cells.md) に `--id` と `--suggest 'sheet_id:42!A1:D1'`．各範囲は1行．値が見出し行である必要はない |
-| 入力値や計算結果を確認 | [`spsheet-read request cells`](../../../docs/operator/cells.md#依頼のしかた) に `--id` と，`--suggest`（1範囲200セル以内，最大12件）または `--search-suggest`（単一列の範囲と結果列，最大12件）を，どちらか一方または併用して指定する．目的と必要な理由を示す．検索提案の指定と例は[検索で一致する行の列を依頼する](../../../docs/operator/cells.md#検索で一致する行の列を依頼する)を参照する．人が選んだ値だけを使う |
+| 入力値や計算結果を確認 | [`spsheet-read request cells`](../../../docs/operator/cells.md#依頼のしかた) に `--id` と，`--suggest`（1範囲200セル以内，最大12件）または `--search-suggest`（単一列の範囲と結果列，最大12件）を，どちらか一方または併用して指定する．目的と必要な理由を示す．人が選んだ値だけを使う |
 | GASの共有・照合 | [spsheet-gas](../spsheet-gas/SKILL.md) に従い `spsheet-read request gas` を使う |
 | 保存した構造を検査・閲覧 | [`spsheet-read check` と `show`](../../../docs/operator/read.md#出力を読む) |
-| 依存関係の一覧を作る | [`spsheet-read dependencies`](../../../docs/operator/read.md#依存関係の一覧をまとめる) に，人が指定したPythonリポジトリ・共有済み構造JSON・照合済みGASのmanifestを明示する．Googleには接続せず，Pythonも実行しない．依存関係の一覧の提案はそのまま実行せず，対象と範囲を見直してから既存の `request` に進む |
+| 依存関係の一覧を作る | [`spsheet-read dependencies`](../../../docs/operator/dependencies.md) に，人が指定したPythonリポジトリ・共有済み構造JSON・照合済みGASのmanifestを明示する．Googleには接続せず，Pythonも実行しない．依存関係の一覧の提案はそのまま実行せず，対象と範囲を見直してから既存の `request` に進む |
 | 下書きから提案を作る | [`spsheet-write plan`](../../../docs/operator/write.md)．送信条件は下記 |
 
 案件操作は共通手順に従う．上記と案件操作以外のコマンド，確認画面，許可・履歴の操作は人に任せる．Googleへの直接接続，鍵や承認データの探索，管理画面や受信プロセスの起動・設定は行わない．
@@ -62,4 +62,3 @@ uv run --locked --no-sync spsheet-write plan --project "案件名" --changes dra
 - `proposal_saved` は保存のみ．`applied_subset` は `applied_ops` の原案番号だけが適用済み．同時に返った `denied_ops` は却下として報告し，解除まで再提案しない．どちらにもない変更は未選択として報告し，自動で送らない．`mixed` は `denied_ops` が却下，残りは見送りで未適用・未出力．成果物は `public_artifact_ref` の範囲に限る．適用済みの提案は，利用者に依頼された場合だけ[もう一度送れる](../../../docs/operator/write.md#手順)．
 - `correct_arguments` は送信前の不備を直して新規依頼にできる．見送りや禁止を迂回しない．失敗時は `reason` と `stage` を確認して伝える．
 - 終了コード3・4，打ち切り，応答途絶，番号の不一致では再送しない．自分の処理が実行中なら待ち，結果が不明なら人に履歴と対象の照合を頼む．
-- [フックの拒否](../../../AGENTS.md#実行前フックが操作を拒否したとき)は引数エラーと区別する．拒否された操作と依存作業を止め，理由を伝える．規定の構文エラー以外では再試行しない．

@@ -2172,7 +2172,8 @@ class ScreenTest(unittest.TestCase):
             texts = {
                 grid.body.itemcget(i, "text") for i in grid.body.find_withtag("cell") if grid.body.type(i) == "text"
             }
-            self.assertTrue({"空欄", "取得失敗", "未取得"}.issubset(texts))
+            self.assertTrue({"取得失敗", "未取得"}.issubset(texts))
+            self.assertNotIn("空欄", texts)  # a loaded blank that is not shared shows no word
             self.assertIn(self.app.store.get("名簿", 1, 1).display_value, texts)
 
     def test_hover_does_not_move_the_focused_cell_used_by_space(self):

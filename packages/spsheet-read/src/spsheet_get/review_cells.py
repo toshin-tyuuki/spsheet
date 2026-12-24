@@ -14,6 +14,7 @@ import json
 import re
 import sys
 import tkinter as tk
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -60,6 +61,9 @@ SOURCE_LABELS = {
     "calculated": "計算結果（配列等）",
     "blank": "空欄",
 }
+
+
+NEW_GROUP = "＋ 新しい名前…"
 
 
 class ConfirmDialog(tk.Toplevel):
@@ -174,10 +178,7 @@ class ConfirmDialog(tk.Toplevel):
 
         sheet_summary = self._sheet_summary()
 
-        info_lines = [
-            f"仮名 {masked_count} 件　／　元の値 {len(candidates) - masked_count} 件"
-            + (f"　（{sheet_summary}）" if sheet_summary else "")
-        ]
+        info_lines = [self._count_text() + (f"　（{sheet_summary}）" if sheet_summary else "")]
         if comparison:
             info_lines.append(comparison)
         if share:
@@ -279,6 +280,14 @@ class ConfirmDialog(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self._cancel)
         ui.activate_modal(self, on_escape=lambda _e: self._cancel(), focus=self)
 
+    def _count_text(self) -> str:
+        # Numbers are named here because the table opens on the strings only.
+        kinds = Counter(c.value_type for c in self.candidates if not self.groups.get(SelectionStore.key(c)))
+        clear = "・".join(f"{TYPE_LABELS.get(kind, 'ほか')} {n}" for kind, n in kinds.most_common())
+        return f"仮名 {self._masked_count} 件　／　元の値 {len(self.candidates) - self._masked_count} 件" + (
+            f"（{clear}）" if clear else ""
+        )
+
     def _sheet_summary(self) -> str:
         counts: dict[str, int] = {}
         for c in self.candidates:
@@ -293,10 +302,7 @@ class ConfirmDialog(tk.Toplevel):
         self.include_sheet_names = bool(self.sheet_name_var.get())
         self.sheet_labels = {} if self.include_sheet_names else self._masked_labels
         sheet_summary = self._sheet_summary()
-        self._info_lines[0] = (
-            f"仮名 {self._masked_count} 件　／　元の値 {len(self.candidates) - self._masked_count} 件"
-            + (f"　（{sheet_summary}）" if sheet_summary else "")
-        )
+        self._info_lines[0] = self._count_text() + (f"　（{sheet_summary}）" if sheet_summary else "")
         if self._sheet_note_index is not None:
             self._info_lines[self._sheet_note_index] = (
                 "実際のタブ名とタブIDで渡します．" if self.include_sheet_names else "シートの仮名とタブIDで渡します．"
@@ -792,12 +798,15 @@ class CellReview:
         # segmented toggle bound directly to mask_scope.
         mode = self.mode = ttk.Frame(outer)
         mode.pack(fill="x", pady=(0, 5))
-        group_label = ttk.Label(mode, text="仮名", style="Strong.TLabel")
+        group_label = ttk.Label(mode, text="仮名グループ", style="Strong.TLabel")
         group_label.pack(side="left")
-        self.group = ttk.Combobox(mode, width=6, values=(DEFAULT_GROUP,))
+        self.group = ttk.Combobox(mode, width=9, values=(DEFAULT_GROUP, NEW_GROUP))
         self.group.set(DEFAULT_GROUP)
         self.group.pack(side="left", padx=(4, 4))
+        self.group.bind("<Return>", lambda _e: self.change_mask())
+        self._offer_new_group(self.group)
         group_tip = (
+            "新しい名前は，この欄に直接入力します（例：受講者）．Enter で選択範囲を仮名化します．"
             f"同じグループ・型・値のセルには，シートをまたいで同じ仮名を使います．既定は「{DEFAULT_GROUP}」です．"
         )
         ui.tooltip(group_label, group_tip)
@@ -805,7 +814,7 @@ class CellReview:
         self.mask_scope_group, self.mask_scope_buttons = ui.segmented_choice(
             mode,
             self.mask_scope,
-            (("追加済みだけ", "added"), ("全体（未追加含む）", "whole")),
+            (("追加済みだけ", "added"), ("未追加も含む", "whole")),
         )
         self.mask_scope_group.pack(side="left", padx=(0, 4))
         ui.tooltip(self.mask_scope_buttons["added"], lambda: self._mask_tooltip(scope="added"))
@@ -824,10 +833,6 @@ class CellReview:
         menu.add_command(label="このシート全体を選択範囲にする", command=lambda: self.grid._corner_click())
         menu.add_command(
             label=f"このシートを{self.target_label}から除外{exclude_suffix}", command=self.clear_current_sheet
-        )
-        menu.add_command(
-            label=f"選択範囲内の空欄を除外{exclude_suffix}",
-            command=lambda: self.select_range_input(select=False, blanks_only=True),
         )
         menu.add_command(
             label=f"全シートの{self.target_label}を仮名化…", command=lambda: self.change_mask(all_sheets=True)
@@ -3302,6 +3307,7 @@ class CellReview:
         group = ttk.Combobox(footer, values=self.group.cget("values"))
         group.set(self.group.get())
         group.pack(side="left", padx=6)
+        self._offer_new_group(group)
         ttk.Button(footer, text="閉じる", command=close).pack(side="right")
         for var in (query, mode, scope):
             var.trace_add("write", reset)
@@ -3342,7 +3348,10 @@ class CellReview:
                 if only_key is not None:
                     self.status.set(f"{names[0]} は追加済みではありません．追加済みだけのまま変更しません．")
                 else:
-                    self.status.set("範囲内に追加済みのセルはありません．範囲全体には切り替えません．")
+                    self.status.set(
+                        "選択範囲に追加済みのセルがないため，仮名化していません．"
+                        f"先に{self.target_label}へ追加するか，「未追加も含む」に切り替えてください．"
+                    )
                 return
             targets = self.store.mask_targets([(area, name) for area in ranges], selected_only=selected_only)
             self._apply_mask(
@@ -3470,12 +3479,22 @@ class CellReview:
                     detail.append(f"提案外 {outside}")
         self.count_text.set(f"{self.target_label} {count} 件" + (f"（{'，'.join(detail)}）" if detail else ""))
 
+    def _offer_new_group(self, box) -> None:
+        """Picking the last item of a group list clears the field, ready for a new name."""
+
+        def picked(_event):
+            if box.get() == NEW_GROUP:
+                box.set("")
+                self.status.set("新しい仮名グループの名前を入力してください．")
+
+        box.bind("<<ComboboxSelected>>", picked)
+
     def refresh_selection(self) -> None:
         self.update_proposal_counts()
         self.grid.aliases = self.store.aliases()
         groups = [DEFAULT_GROUP] + [name for _, name in self.active_suggestion().groups]
         groups.extend(sorted({name for _, name in self.store.selected_keys() if name}))
-        self.group.configure(values=list(dict.fromkeys(groups)))
+        self.group.configure(values=[*dict.fromkeys(groups), NEW_GROUP])
         self.refresh_detail()
         self._update_count_text()
         self.save_button.configure(

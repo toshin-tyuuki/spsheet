@@ -224,6 +224,18 @@ class ShowCommandTest(unittest.TestCase):
         self.assertEqual((code, out), (2, ""))
         self.assertIn("文書・シート・検索条件が変わった", err)
 
+    def test_whole_sheet_text_is_bounded_and_says_where_the_rest_is(self):
+        sheet = self.document["spreadsheets"][0]["sheets"][0]
+        sheet["formulas"] = [{"formula": f"=Z{row}", "count": 2, "ranges": [f"A{row}"]} for row in range(1, 71)]
+        code, out, _ = run_show(self.document, "--sheet", "名簿")
+        self.assertEqual(code, 0)
+        self.assertIn("## 数式（70 種類，140 セル）", out)
+        self.assertIn("=Z50\n", out)
+        self.assertNotIn("=Z51", out)
+        self.assertIn("数式 残り20件: --section formulas --offset 50", out)
+        _, out, _ = run_show(self.document, "--sheet", "名簿", "--json")
+        self.assertEqual(len(json.loads(out)["formulas"]), 70)
+
     def test_middle_page_hashes_document_once_for_cursor_validation_and_next_cursor(self):
         document = copy.deepcopy(self.document)
         sheet = document["spreadsheets"][0]["sheets"][0]

@@ -155,4 +155,4 @@ uv run --locked --no-sync spsheet-read structure スプレッドシートID --pr
 uv run --locked --no-sync spsheet-read dependencies --python-repo 'ローカルのクローン' --structure output/structure.json -o output/dependencies.json
 ```
 
-一覧には資料の中のIDやタブ名がそのまま入ることがあるので，共有する前に中身を確かめる．一覧は開示の根拠にはならない．「解決済み」と表示されても，実行時の値は保証されない．実際に取得するときは，対象と範囲を人が決めて通常の依頼で行う．指定の詳細は[タブ，数式，設定の調査（AI向け）](../../operator/read.md)にある．
+一覧には資料の中のIDやタブ名がそのまま入ることがあるので，共有する前に中身を確かめる．一覧は開示の根拠にはならない．「解決済み」と表示されても，実行時の値は保証されない．実際に取得するときは，対象と範囲を人が決めて通常の依頼で行う．指定の詳細は[依存関係の一覧（AI向け）](../../operator/dependencies.md)にある．

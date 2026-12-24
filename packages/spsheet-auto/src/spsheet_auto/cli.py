@@ -54,7 +54,7 @@ def dashboard(store, *, auto_fetch=True):
 
     top = ttk.Frame(outer)
     top.pack(fill="x", pady=(0, 6))
-    ttk.Label(top, text="許可の管理", style="Title.TLabel").pack(side="left")
+    ttk.Label(top, text="管理画面", style="Title.TLabel").pack(side="left")
     env_check_button = ttk.Button(top, name="env_check", text="動作環境を確認")
     env_check_button.pack(side="right")
     ui.tooltip(

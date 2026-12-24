@@ -197,14 +197,10 @@ def probe():
                             raise
                         root.after(100, capture_scope, tries - 1)
                         return
-                    find_named(dlg, "scope_row").insert(0, "42")
-                    find_named(dlg, "scope_col_start").insert(0, "2")
-                    find_named(dlg, "scope_col_end").insert(0, "4")
+                    find_named(dlg, "scope_range").insert(0, "B42:D42")
                     dlg.update()
                     capture_tk_window(dlg, "synthetic-scope-dialog.png")
-                    find_named(dlg, "scope_row").delete(0, "end")
-                    find_named(dlg, "scope_col_start").delete(0, "end")
-                    find_named(dlg, "scope_col_end").delete(0, "end")
+                    find_named(dlg, "scope_range").delete(0, "end")
                     find_named(dlg, "scope_cancel").invoke()
 
                 root.after(100, capture_scope)

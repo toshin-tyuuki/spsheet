@@ -329,11 +329,11 @@ def edit_scopes_dialog(
     range_box = ttk.LabelFrame(outer, text="行範囲の追加", padding=(10, 6))
     input_row = ttk.Frame(range_box)
     input_row.pack(fill="x")
-    input_mode = tk.StringVar(scope, value="numeric")
+    input_mode = tk.StringVar(scope, value="a1")
     mode_group, mode_buttons = ui.segmented_choice(
         input_row,
         input_mode,
-        (("数値で指定", "numeric"), ("A1形式", "a1")),
+        (("A1形式", "a1"), ("数値で指定", "numeric")),
         name="scope_input_mode",
     )
     mode_group.pack(side="left")
@@ -942,7 +942,7 @@ class PermissionEditor(ttk.Frame):
             if _disclosure_code(self.auto_disclosure_choice.get()) == "full":
                 self.disclosure_hint.configure(text="シート名・数式内の文字列・設定値も渡します．")
             else:
-                self.disclosure_hint.configure(text="シート名や文字を伏せます．")
+                self.disclosure_hint.configure(text="")
         self._refresh_scope_summary()
 
     def _refresh_scope_summary(self):

@@ -526,7 +526,7 @@ def picker_row(parent, var, *, danger, on_toggle, on_reject=None):
     box = ttk.Checkbutton(
         row, name="pick", variable=var, command=on_toggle, style="Danger.TCheckbutton" if danger else "TCheckbutton"
     )
-    box.pack(side="left", anchor="nw")
+    box.pack(side="left")
     heading = ttk.Label(row, style="DangerStrong.TLabel" if danger else "TLabel")
     heading.pack(side="left", fill="x", expand=True, padx=(2, 4))
     heading.bind(
@@ -1120,6 +1120,8 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         refresh_permission_caption()
         if shown:
             session.options(perm_host, *shown, on_choice=update_permission_caption)
+        else:
+            ttk.Label(perm_host, text="適用できる変更を選ぶと設定できます．", style="Hint.TLabel").pack(anchor="w")
 
     def refresh():
         reviewed = current.reviewed
@@ -1142,8 +1144,9 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
         if state["summary"] is not None:
             summary.configure(text=state["summary"])
         warn_banner.pack_forget()
-        if state["banner"] is not None:
-            danger, text = state["banner"]
+        problem = (False, review_notice(current, http, batch, ticket)) if current.problem else None
+        if state["banner"] or problem:
+            danger, text = state["banner"] or problem
             warn_banner.configure(style="Danger.TFrame" if danger else "Warn.TFrame")
             warning_label.configure(text=text, style="DangerStrong.TLabel" if danger else "WarnStrong.TLabel")
             warn_banner.pack(fill="x", pady=(1, 0), after=warn_anchor)
@@ -1151,7 +1154,7 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
             return
         if backup_box is not None:
             backup_box.configure(state=state["backup_state"])
-        status.configure(text=review_notice(current, http, batch, ticket))
+        status.configure(text="" if problem else review_notice(current, http, batch, ticket))
         close.configure(text=state["close_label"])
         if create is not None:
             create.configure(text=state["execute_label"])

@@ -827,9 +827,9 @@ def _range_a1(grid):
     ):
         return show(grid)
     first = cell(top + 1, left + 1)
-    if bottom is None or right is None:
+    if bottom is None and right is None:
         return first + ":"
-    last = cell(bottom, right)
+    last = f"{column(right) if right else ''}{bottom or ''}"
     return first if first == last else f"{first}:{last}"
 
 

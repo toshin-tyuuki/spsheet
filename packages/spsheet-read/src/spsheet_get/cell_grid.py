@@ -294,11 +294,11 @@ class GridView(ttk.Frame):
                 fill, fg, text, anchor = ui.PAPER, ui.INK, "", "w"
                 tx = x + pad
                 if candidate is not None:
-                    text = (
-                        "空欄"
-                        if candidate.value_type == "blank" and candidate.source == "blank"
-                        else candidate.display_value
-                    )
+                    # The word only marks blanks that will be shared.
+                    if candidate.value_type == "blank" and candidate.source == "blank":
+                        text = "空欄" if selected else ""
+                    else:
+                        text = candidate.display_value
                     if candidate.value_type == "number":
                         anchor, tx = "e", right - pad
                     if candidate.value_type == "error":
@@ -310,7 +310,7 @@ class GridView(ttk.Frame):
                         elif candidate.value_type == "unsupported":
                             text = "非対応"
                 elif self.is_loaded(title, row, col):
-                    fill, fg, text = DISABLED_BG, DISABLED_FG, "空欄"
+                    fill, fg = DISABLED_BG, DISABLED_FG
                 else:
                     text = self.read_state((title, row, col))
                     fill, fg = (ERROR_BG, ERROR_FG) if text == "取得失敗" else (LOADING_BG, DISABLED_FG)

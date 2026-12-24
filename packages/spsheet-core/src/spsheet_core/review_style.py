@@ -325,6 +325,7 @@ def configure(root):
         background=[("selected", PAPER), ("active", TINT)],
         foreground=[("selected", BLUE), ("active", INK)],
         font=[("selected", bold_font)],
+        padding=[("selected", (16, 8))],  # clam maps a smaller one
     )
     ensure_segmented_style(root)
 

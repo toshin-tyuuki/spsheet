@@ -9,7 +9,6 @@ Everything printed comes from the file; nothing is fetched.
 from __future__ import annotations
 
 import argparse
-import base64
 import hashlib
 import json
 import re
@@ -23,6 +22,7 @@ from .grid_read import GRID_EXTRACTION_STATES
 
 MAX_RANGES_SHOWN = 8
 MAX_PAGE_SIZE = 100
+MAX_LISTED = 50  # entries per section when a whole sheet is shown as text
 SECTIONS = {
     "formulas": "数式",
     "errors": "エラー",
@@ -114,6 +114,12 @@ def render_overview(spreadsheet: dict, extracted_at=None, unfollowed=()) -> str:
 
 
 def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) -> str:
+    full = sheet
+    if not page:
+        sheet = {
+            key: value[:MAX_LISTED] if key in SECTIONS and key != "merges" and isinstance(value, list) else value
+            for key, value in sheet.items()
+        }
     size = f"{sheet['rows']}行×{sheet['cols']}列" if "rows" in sheet and "cols" in sheet else "大きさ不明"
     notes = [text for key, text in (("type", f"種類 {sheet.get('type')}"), ("hidden", "非表示")) if sheet.get(key)]
     lines = [f"# {sheet.get('name')}（{size}" + ("，" + "，".join(notes) if notes else "") + "）"]
@@ -143,13 +149,14 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
 
     formulas = [item for item in sheet.get("formulas", []) if isinstance(item, dict)]
     if formulas:
-        group_count = page["total"] if page else len(formulas)
+        every = [item for item in full["formulas"] if isinstance(item, dict)]
+        group_count = page["total"] if page else len(every)
         cell_count = (
             page["formula_cells"]
             if page
             else sum(
                 item.get("count", 0)
-                for item in formulas
+                for item in every
                 if isinstance(item.get("count", 0), int) and not isinstance(item.get("count", 0), bool)
             )
         )
@@ -262,14 +269,17 @@ def render_sheet(sheet: dict, page: dict | None = None, searched: bool = False) 
         ]
         if page.get("next_cursor"):
             lines.append(f"次のページ: --cursor {page['next_cursor']}")
+    rest = [
+        f"{label} 残り{len(full[key]) - len(sheet[key])}件: --section {key} --offset {len(sheet[key])}"
+        for key, label in SECTIONS.items()
+        if isinstance(full.get(key), list) and len(full[key]) > len(sheet[key])
+    ]
+    if rest and not page:
+        lines += ["", f"## 省略（各節は先頭{MAX_LISTED}件まで表示）", *rest]
     for key, value in sheet.items():
         if key not in review_output.SHEET:
             lines += ["", f"## その他: {key}", compact.flat(value)]
     return "\n".join(lines)
-
-
-def _digest(value: bytes) -> str:
-    return hashlib.sha256(value).hexdigest()
 
 
 def _document_digest(document: dict) -> str:
@@ -280,47 +290,20 @@ def _document_digest(document: dict) -> str:
     return digest.hexdigest()
 
 
-def _option_digest(value: str | None) -> str:
-    return _digest((value or "").encode("utf-8"))
+def _cursor_key(document_digest: str, scope: str, search: str | None) -> str:
+    """Short check that a cursor is used with the document, section and search it came from."""
+    text = json.dumps([document_digest, scope, search or ""], ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
-def _encode_cursor(document_digest: str, sheet_name: str, search: str | None, offset: int, limit: int) -> str:
-    payload = {
-        "v": 1,
-        "document": document_digest,
-        "sheet": _option_digest(sheet_name),
-        "search": _option_digest(search),
-        "offset": offset,
-        "limit": limit,
-    }
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-
-
-def _decode_cursor(cursor: str) -> dict:
-    try:
-        if len(cursor) > 512:
-            raise ValueError
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", cursor):
-            raise ValueError
-        encoded = cursor.encode("ascii")
-        payload = json.loads(base64.urlsafe_b64decode(encoded + b"=" * (-len(encoded) % 4)))
-    except ValueError, UnicodeError, json.JSONDecodeError:
-        raise ValueError("カーソルを読み取れない") from None
-    if (
-        not isinstance(payload, dict)
-        or set(payload) != {"v", "document", "sheet", "search", "offset", "limit"}
-        or payload.get("v") != 1
-        or isinstance(payload.get("offset"), bool)
-        or not isinstance(payload.get("offset"), int)
-        or payload["offset"] < 0
-        or isinstance(payload.get("limit"), bool)
-        or not isinstance(payload.get("limit"), int)
-        or not 1 <= payload["limit"] <= MAX_PAGE_SIZE
-        or any(not isinstance(payload.get(key), str) for key in ("document", "sheet", "search"))
-    ):
+def _decode_cursor(cursor: str) -> tuple[int, int, str]:
+    match = re.fullmatch(r"([0-9]{1,9})-([0-9]{1,3})-([0-9a-f]{16})", cursor, re.ASCII)
+    if match is None:
+        raise ValueError("カーソルを読み取れない")
+    offset, limit = int(match[1]), int(match[2])
+    if not 1 <= limit <= MAX_PAGE_SIZE:
         raise ValueError("カーソルが無効")
-    return payload
+    return offset, limit, match[3]
 
 
 def _page_sheet(
@@ -336,15 +319,10 @@ def _page_sheet(
     scope = json.dumps([sheet_name, section], ensure_ascii=False)
     document_hash = None
     if cursor:
-        token = _decode_cursor(cursor)
+        offset, limit, key = _decode_cursor(cursor)
         document_hash = _document_digest(document)
-        if (
-            token["document"] != document_hash
-            or token["sheet"] != _option_digest(scope)
-            or token["search"] != _option_digest(search)
-        ):
+        if key != _cursor_key(document_hash, scope, search):
             raise ValueError("カーソル対象の文書・シート・検索条件が変わったか，表示する節が異なります")
-        offset, limit = token["offset"], token["limit"]
     if section == "pivot_tables" and not isinstance(sheet.get(section), list):
         raise ValueError("ピボットテーブルは未取得です．取得状況を確認してください")
     source = sheet.get(section) if isinstance(sheet.get(section), list) else []
@@ -388,7 +366,7 @@ def _page_sheet(
     next_offset = offset + len(items)
     if next_offset < total:
         document_hash = document_hash or _document_digest(document)
-        next_cursor = _encode_cursor(document_hash, scope, search, next_offset, limit)
+        next_cursor = f"{next_offset}-{limit}-{_cursor_key(document_hash, scope, search)}"
     else:
         next_cursor = None
     selected = {
@@ -448,7 +426,10 @@ def main(argv=None, prog=None) -> int:
     )
     parser.add_argument("--json", action="store_true", help="テキストではなくJSONで表示")
     parser.add_argument(
-        "--section", choices=tuple(SECTIONS), help="1シートのこの節だけをページ単位で表示（既定は formulas）"
+        "--section",
+        choices=tuple(SECTIONS),
+        metavar="SECTION",
+        help="1シートのこの節だけをページ単位で表示（既定は formulas）：%(choices)s",
     )
     parser.add_argument("--offset", type=int, help="表示を始める位置（0から数える）")
     parser.add_argument("--limit", type=int, help=f"1ページの件数（1〜{MAX_PAGE_SIZE}）")

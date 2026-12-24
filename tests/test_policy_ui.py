@@ -486,6 +486,7 @@ class PolicyEditorTest(unittest.TestCase):
             add_btn = find_named(window, "scope_add")
             tree = find_named(window, "scope_tree")
 
+            find_named(window, "scope_input_mode").winfo_children()[-1].invoke()  # 数値で指定
             row_entry.insert(0, "2")
             col_start.insert(0, "2")
             col_end.insert(0, "4")

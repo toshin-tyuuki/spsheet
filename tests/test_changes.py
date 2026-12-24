@@ -2596,6 +2596,13 @@ class Stage2ObjectsTest(unittest.TestCase):
         self.assertEqual(batch.requests[0], {"deleteProtectedRange": {"protectedRangeId": 5}})
         self.assertIn("解除する保護　タブ全体（編集できる人を制限）", batch.lines[0])
         self.assertEqual(engine.classify(remove, set()), ({"delete"}, True))
+        for grid, shown in (
+            (dict(startColumnIndex=2, endColumnIndex=3), "C1:C"),
+            (dict(startRowIndex=1, endRowIndex=5), "A2:5"),
+            (dict(startRowIndex=1), "A2:"),
+            (dict(endRowIndex=1, endColumnIndex=1), "A1"),
+        ):
+            self.assertEqual(changes._range_a1(grid), shown)
         self.assertEqual(cli.default_choices(remove, cli.approval_groups(remove)), [False])
 
         for bad in (

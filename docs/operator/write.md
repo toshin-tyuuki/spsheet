@@ -29,9 +29,9 @@ GASを変更する場合は，別の手順で[GASの変更案を作る](gas.md#g
    ```
 
 5. 確認画面が開いたら，人の判断と処理の完了を待つ．結果は[結果と次の行動](results.md)に従って扱い，提案の場所，変更対象，削除の有無，結果を伝える．
-   - `applied` は全件，`applied_subset` は `applied_ops` に示す原案の操作番号だけが適用済みである．同時に返った `denied_ops` は却下として報告し，解除まで再提案しない．どちらにもない変更は未選択として報告し，自動で送らない．`mixed` は `denied_ops` の操作が却下され，残りは見送られて何も適用されていない．
+   - 部分適用と却下は[件数と部分適用](results.md#件数と部分適用)に従って報告する．
    - 適用後の値や計算結果を確かめる必要がある場合だけ，構造やセルの取得を改めて依頼する．
-   - 理由付きで止まった場合の作り直しと再確認は[変更案の作り直し](results.md#変更案の作り直し)に従う．`spsheet-write retry`，`review`，`apply` は人専用で，AIは起動しない．
+   - 理由付きで止まった場合の作り直しと再確認は[変更案の作り直し](reasons.md#変更案の作り直し)に従う．`spsheet-write retry`，`review`，`apply` は人専用で，AIは起動しない．
 
 鍵の場所は質問しない．フックの無効化，確認画面の自動操作，認証情報・許可規則・履歴への直接アクセス，禁止や見送りの別経路での迂回はしない．
 
@@ -111,23 +111,13 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 | format | `range` と `style`．詳細は[書式ガイド](formatting.md#書式format) |
 | conditional | `range` と `action`（add，update，delete）．詳細は[書式ガイド](formatting.md#条件付き書式conditional) |
 | validation | `range` と規則（`choices`，`type`，`source`，`clear`）．詳細は[書式ガイド](formatting.md#入力規則validation) |
-| chart | `range` の先頭行を見出し，先頭列を分類とする．`kind` は LINE，COLUMN，BAR，AREA，SCATTER，COMBO（先頭の系列を縦棒，残りを折れ線），PIE（分類列と数値列を1列ずつ），HISTOGRAM（全列を系列）．`title` と配置先セル `anchor` も指定 |
-| chartUpdate / chartDelete | 構造JSONの `charts` の `chart_id` を `id` に指定する．更新は `range`，`kind`，`title` を指定する．`chart` と同じ8種類に対応する．既存のグラフと同じ種類を指定する．別タブのデータや非連続の範囲を参照するグラフは更新できない．系列を減らすと末尾から順に設定も失われる．位置は変わらない |
-| chartPosition | 同じタブ上のグラフの `id` と，配置先の左上のセル `anchor`，幅 `width`，高さ `height` のうち変更する項目を指定する．幅と高さの単位はピクセル |
+| chart，chartUpdate，chartDelete，chartPosition，pivot，pivotUpdate，pivotDelete，merge，unmerge，bandingAdd，bandingUpdate，bandingDelete，groupAdd，groupDelete，groupUpdate，protect，unprotect | グラフ，ピボット，結合，交互の背景色，グループ化，保護．使う前に[構成物の操作](objects.md)を読む |
 | textFormatRuns | 既存の文字列の `range` と部分書式の一覧 `runs` を指定する．[部分書式の指定例](formatting.md#部分書式textformatruns)を参照する |
-| spreadsheetProperties | 地域 `locale`（例 `ja_JP`），タイムゾーン `timeZone`（例 `Asia/Tokyo`）の一方または両方を指定する．`sheet` に指定したタブを含むファイル全体に影響する |
-| pivot | 新規タブのA1へ作成．既存タブのキー `source`，見出し込みの `area`（例 B1:F），`groups`（例 ["B"]），`metrics`（例 [["SUM","F","合計"]]）．出力先のタブへの入力は同じ案に含めない |
-| pivotUpdate / pivotDelete | 既存ピボットの起点セルを `range`（1セル）で指定する．更新は `source`，`area`，`groups`，`metrics` を pivot と同じ形で指定する．`source` はピボットと同じタブでもよいが，起点セルを `area` の外に置く．既存の計算フィールドを引き継げない場合は更新が止まるため，人が確認する．元タブの構造変更と，起点より下かつ右（同じ行・列を含む）への入力は，別の案に分ける．集計結果が変わる変更と削除は確認画面で示される |
+| spreadsheetProperties | 地域 `locale`（例 `ja_JP`），タイムゾーン `timeZone`（例 `Asia/Tokyo`）の一方または両方を指定する．`sheet` に指定したタブを含むファイル全体に影響する．同じ項目を重ねて指定しない |
 | freeze | `frozenRows` と `frozenCols`（0以上，タブの行数・列数以内）を両方指定する |
-| merge / unmerge | `range` を結合・解除する．結合は `mode` に MERGE_ALL（2セル以上．1行や1列でもよい），MERGE_COLUMNS，MERGE_ROWS．結合ごとに左上（行ごとの結合では各行の左端，列ごとの結合では各列の上端）以外の値，メモ，入力規則は失われ，削除・消去として扱われる．削除・消去が禁止されている場合，これらを失う結合は手動で選んでも適用できない．新規タブでは，結合で失われる位置への入力・メモの指定は，操作順にかかわらず同じ案に含められない．既存の結合と重なる結合や，現在の結合と一致しない解除は止まる．既存タブでは単独操作にする．既に結合されている範囲の左上以外のセルへの入力，メモ，部分書式と，結合範囲に重なる並べ替えは受け付けない |
 | dimension | `axis`（ROWS または COLUMNS），`start`，`count` に加え，`size`（幅・高さのピクセル数）か `hidden`（true で非表示，false で再表示）のどちらか一方．両方とも省略すると内容に合わせて自動調整する |
 | note | `range` の各セルのメモを `text` にする．`null` か空文字列で消去する（削除として扱う）．メモは構造JSONに含まれないため，今のメモは人の確認画面だけで示される |
-| bandingAdd / bandingUpdate / bandingDelete | 交互の背景色．追加は `range`，`firstBandColor`，`secondBandColor`（`"#FFFFFF"` などの色）．更新と削除は構造JSONの `banded_ranges` の `banded_range_id` を整数のまま `id` に指定する．更新には `range`，`firstBandColor`，`secondBandColor` も必要である．同じ背景色への更新や削除は，1つの案で重ねて指定できない |
-| groupAdd / groupDelete / groupUpdate | 行・列のグループ化．`axis`，`start`，`count` で範囲を指定する．解除と更新は既存のグループと範囲が完全に一致する必要がある．更新は `collapsed`（true で折りたたむ）だけを変える．同じ案で追加したグループの解除・更新は別の案に分ける |
-| protect / unprotect | 保護の追加と解除．追加は `warningOnly` が必須で，`true` は編集時に警告を出すだけ，`false` は編集できる人を制限する．`range` を省くとタブ全体を保護する．`false` のとき，編集を許す人のメールアドレスを `editors` に指定できる．省くと，ファイルのオーナーとspsheetの接続アカウントだけが編集できる想定になる．`editors` には利用者が指定したアドレスだけを書き，AIが探したり推測したりしない．誰が編集できるようにするかを利用者に確かめてから提案する．解除は構造JSONの `protected_ranges` の `protectedRangeId` を整数のまま `id` に指定し，削除として扱う．既存の保護の内容は変更できないため，解除してから追加する |
 | name / redefine / unname | 名前付き範囲の `name`．追加・変更は `range`，変更・削除は構造JSONの `namedRangeId` を `id` に指定．既にある名前は追加できないため，範囲を変えるときは redefine を使う |
-
-グラフの種類が確認できない場合は更新できない．同じグラフの仕様変更は1回にまとめる．仕様と位置は一緒に変更できるが，削除とは併用できない．位置と寸法，ファイル全体の地域とタイムゾーンは，同じ項目を重ねて指定しない．
 
 ### 日付と時刻
 
@@ -170,22 +160,3 @@ uv run --locked --no-sync spsheet-write plan --project 受付管理 --changes dr
 ```json
 {"op":"format","sheet":"受付","range":"A1:C1","style":{"fontFamily":"Arial","fontSize":11,"bold":true,"background":"ACCENT1","textColor":"#FFFFFF","horizontalAlignment":"CENTER","borders":{"bottom":{"style":"SOLID","color":"#234567"}}}}
 ```
-
-## ピボットテーブルを作る場合
-
-下書きの `changes` に，出力先を作る `add` と同じタブを指定した `pivot` を順に書き，通常どおり `plan --changes` に渡す．
-
-```json
-{
-  "spreadsheet_id": "abcdefghijklmnopqrstuv",
-  "purpose": "部門ごとの件数と金額を比較する",
-  "tabs": {"明細": 0},
-  "changes": [
-    {"op": "add", "sheet": "部門別集計", "rows": 1000, "cols": 26},
-    {"op": "pivot", "sheet": "部門別集計", "source": "明細", "area": "B1:F",
-     "groups": ["B"], "metrics": [["COUNTA", "C", "件数"], ["SUM", "F", "合計金額"]]}
-  ]
-}
-```
-
-`source` は `tabs` にある既存タブのキー（実名または `sheet_id:番号`），`area` は見出しを含む範囲．`B1:F` は末尾を限定せず，`B1:F500` は500行目までを対象にする．`groups` は分類する列を順に1〜5列，`metrics` は集計方法・列・表示名を1〜20組指定する．列記号は元タブ上の位置で，集計方法は SUM，AVERAGE，COUNT（数値の個数），COUNTA（空白以外の個数），MIN，MAX．
