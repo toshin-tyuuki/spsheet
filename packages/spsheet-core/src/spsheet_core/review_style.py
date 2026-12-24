@@ -157,15 +157,11 @@ def configure(root):
         style.theme_use("clam")
     families = set(tkfont.families(root))
     base = tkfont.nametofont("TkDefaultFont", root)
-    family = next(
-        # Yu Gothic UI looks thin at high DPI, so it is only the fallback for Windows without Noto.
-        (
-            f
-            for f in ("Noto Sans JP Medium", "Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP", "Meiryo UI")
-            if f in families
-        ),
-        base.actual("family"),
-    )
+    preferred = ("Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP", "Meiryo UI")
+    if sys.platform == "win32" and root.winfo_fpixels("1i") > 100:
+        # Yu Gothic UI looks thin at high DPI; at 96 dpi the bold of this one is smeared instead.
+        preferred = ("Noto Sans JP Medium", *preferred)
+    family = next((f for f in preferred if f in families), base.actual("family"))
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
         tkfont.nametofont(name, root).configure(family=family, size=10)
     fixed = tkfont.nametofont("TkFixedFont", root)
@@ -530,8 +526,10 @@ def fit_window(window, width, height, *, min_width=None, min_height=None, measur
     screen_w = max(1, window.winfo_screenwidth() - 24)
     screen_h = max(1, window.winfo_screenheight() - 80)
     if roomy:
-        width = max(width, min(width * 5 // 4, window.winfo_screenwidth() * 7 // 10))
-        height = max(height, min(height * 5 // 4, window.winfo_screenheight() * 7 // 10))
+        full_h = window.winfo_screenheight()
+        full_w = min(window.winfo_screenwidth(), full_h * 16 // 9)  # X11 adds up side-by-side displays
+        width = max(width, min(width * 5 // 4, full_w * 7 // 10))
+        height = max(height, min(height * 5 // 4, full_h * 7 // 10))
     w = min(width, screen_w)
     h = min(height, screen_h)
     window.geometry(f"{w}x{h}")

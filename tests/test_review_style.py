@@ -238,7 +238,12 @@ class LayoutScaleTest(unittest.TestCase):
             window.geometry.assert_called_with("1600x1000")
             window.minsize.assert_called_with(1600, 1000)
         # A roomy window grows on a large screen, and never shrinks on a small one.
-        for screen, size in (((2560, 1440), "1600x1008"), ((1920, 1080), "1344x820"), ((1366, 768), "1280x688")):
+        for screen, size in (
+            ((2560, 1440), "1600x1008"),
+            ((1920, 1080), "1344x820"),
+            ((3840, 1080), "1344x820"),  # two displays side by side on X11
+            ((1366, 768), "1280x688"),
+        ):
             window.winfo_screenwidth.return_value, window.winfo_screenheight.return_value = screen
             with patch.object(ui, "layout_scale", return_value=1):
                 ui.fit_window(window, 1280, 820, roomy=True)
