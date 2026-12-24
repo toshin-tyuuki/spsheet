@@ -37,20 +37,39 @@ function SetVariable($variable, $value) {
         $vars[$name] = LiteralText $value
     } else { $vars.Remove($name) }
 }
+# Functions defined here that only read and write files. Multi-line text passed to them is
+# document content, not a location. A function that starts anything else keeps every argument.
+$editors, $others = $tree.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $true).Where({
+    -not $_.Body.Find({param($n) $n -is [System.Management.Automation.Language.CommandAst] -and
+        $n.GetCommandName() -notin 'get-content', 'set-content', 'write-host', 'write-output'}, $true)
+}, 'Split')
+$editors = @($editors.Name).Where({$_ -notin $others.Name})
+function ArgumentText($node, $editing, $text = (LiteralText $node)) {
+    if (-not $editing) { return $text }
+    $bodies = $node.FindAll({param($n) $n.GetType().Name -in 'StringConstantExpressionAst', 'ExpandableStringExpressionAst' -and
+        $n.Value.Contains("`n")}, $true)
+    foreach ($body in $bodies) {
+        if ($body -eq $node) { return '' }
+        $text = $text.Replace($body.Extent.Text, "''")
+    }
+    $text
+}
 # These take the files to change from the pipeline.
 $changers = 'remove-item', 'ri', 'rm', 'rmdir', 'rd', 'del', 'erase', 'move-item', 'mi', 'mv', 'move',
     'rename-item', 'rni', 'ren', 'clear-content', 'clc'
 $items = foreach ($node in $tree.FindAll({param($n) $true}, $true)) {
     switch ($node.GetType().Name) {
         CommandAst {
+            $editing = $node.GetCommandName() -in $editors
             $words = @(foreach ($part in $node.CommandElements) {
                 if ($part -is [System.Management.Automation.Language.CommandParameterAst]) {
-                    $param = @{text=$part.Extent.Text; parameter=$part.ParameterName}
-                    if ($part.Argument) { $param.argument = LiteralText $part.Argument }
+                    $param = @{text=(ArgumentText $part $editing $part.Extent.Text); parameter=$part.ParameterName}
+                    if ($part.Argument) { $param.argument = ArgumentText $part.Argument $editing }
                     $param
                 } elseif ($part -is [System.Management.Automation.Language.ArrayLiteralAst]) {
-                    @{text=$part.Extent.Text; values=@(foreach ($element in $part.Elements) { LiteralText $element })}
-                } else { LiteralText $part }
+                    @{text=(ArgumentText $part $editing $part.Extent.Text)
+                        values=@(foreach ($element in $part.Elements) { ArgumentText $element $editing })}
+                } else { ArgumentText $part $editing }
             })
             $pipeline = $node.Parent.PipelineElements
             $source = if ($pipeline.Count -gt 1 -and $pipeline[0] -ne $node) { $pipeline[0] }

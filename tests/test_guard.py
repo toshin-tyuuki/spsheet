@@ -355,6 +355,24 @@ class ArgumentTest(HookCase):
             ]
         )
 
+    def test_text_passed_to_a_local_editing_function(self):
+        edit = "function Edit-Text($f, $pairs) { [IO.File]::WriteAllText($f, $pairs[1]) }\n"
+        run = "function Run-Text($code) { node -e $code }\n"
+        note = "'intro\n~/.spsheet-auto/sources/ is private\n'"
+        private = ("許可・承認", "許可・承認")
+        self.check(
+            [
+                (ps(edit + f"Edit-Text 'docs/a.md' @('old',{note})"), ALLOW, ALLOW),
+                (ps(edit + f"Edit-Text docs/a.md 'old',{note}"), ALLOW, ALLOW),
+                (ps(edit + f"Edit-Text -f docs/a.md -pairs {note}"), ALLOW, ALLOW),
+                (ps(edit + f"Edit-Text '~/.spsheet-auto/x' @('old',{note})"), *private),
+                (ps(edit + "Edit-Text docs/a.md @(\n'~/.spsheet-auto/x',\n'y')"), *private),
+                (ps(run + f"Run-Text {note}"), *private),
+                (ps(edit + run.replace("Run", "Edit") + f"Edit-Text {note}"), *private),
+                (ps(f"Edit-Text docs/a.md {note}"), *private),
+            ]
+        )
+
     def test_git_operands(self):
         for args, expected in [
             (["grep", "-F", "test", "docs"], [("docs", False)]),
