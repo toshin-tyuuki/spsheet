@@ -1,5 +1,7 @@
 """Shared typography, colours, scrollable containers and step indicator for spsheet windows."""
 
+import ctypes
+import gc
 import queue
 import sys
 import threading
@@ -46,6 +48,20 @@ BOLD_FONT = "SpsheetBoldFont"
 SUBTITLE_FONT = "SpsheetSubtitleFont"
 TITLE_FONT = "SpsheetTitleFont"
 FIXED_FONT = "TkFixedFont"
+
+
+def new_root():
+    """Open the Tk root. On Windows, first ask to be drawn at the real resolution.
+
+    Otherwise Windows draws at 100% and stretches the picture, which blurs the text. The scale is
+    that of the primary display; Windows still stretches a window moved to one with another scale.
+    """
+    if sys.platform == "win32":
+        ctypes.windll.user32.SetProcessDPIAware()  # must precede the first window of the process
+    # Finalize earlier screens here: collected on a worker thread, each of their variables and images
+    # blocks that thread for about a second, and the new screen appears frozen.
+    gc.collect()
+    return tk.Tk()
 
 
 def _interpreter_root(widget):
@@ -142,7 +158,12 @@ def configure(root):
     families = set(tkfont.families(root))
     base = tkfont.nametofont("TkDefaultFont", root)
     family = next(
-        (f for f in ("Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP", "Meiryo UI") if f in families),
+        # Yu Gothic UI looks thin at high DPI, so it is only the fallback for Windows without Noto.
+        (
+            f
+            for f in ("Noto Sans JP Medium", "Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP", "Meiryo UI")
+            if f in families
+        ),
         base.actual("family"),
     )
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
@@ -496,10 +517,11 @@ def segmented_choice(parent, variable, options, *, command=None, danger=(), name
     return group, buttons
 
 
-def fit_window(window, width, height, *, min_width=None, min_height=None, measured=False):
+def fit_window(window, width, height, *, min_width=None, min_height=None, measured=False, roomy=False):
     """Clamp initial geometry and minsize to the visible screen so footers stay reachable.
 
     Sizes are designed at 96 dpi and grow with the font. Pass *measured* for sizes in real pixels.
+    *roomy* opens up to a quarter larger, while that stays within 70% of the screen.
     """
     if not measured:
         width, height, min_width, min_height = (
@@ -507,6 +529,9 @@ def fit_window(window, width, height, *, min_width=None, min_height=None, measur
         )
     screen_w = max(1, window.winfo_screenwidth() - 24)
     screen_h = max(1, window.winfo_screenheight() - 80)
+    if roomy:
+        width = max(width, min(width * 5 // 4, window.winfo_screenwidth() * 7 // 10))
+        height = max(height, min(height * 5 // 4, window.winfo_screenheight() * 7 // 10))
     w = min(width, screen_w)
     h = min(height, screen_h)
     window.geometry(f"{w}x{h}")

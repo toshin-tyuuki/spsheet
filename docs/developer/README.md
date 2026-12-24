@@ -75,7 +75,7 @@ Python 3.14以降を使う．直接使うライブラリは該当パッケージ
 
 ## 変更時に確認する
 
-- 確認画面には [review_style.py](../../packages/spsheet-core/src/spsheet_core/review_style.py) の名前付きフォント，ボタンの種類，`listbox`，`text_box`，`tooltip`，`segmented_choice` を使う．画面ごとに色やフォントを直書きしない．窓の大きさ，折り返し幅，表示を切り替えるしきい値は96dpiで決め，`fit_window` か `px` を通して文字の大きさに合わせる．`winfo_width` などで測った値は拡大しない．判断に必要な情報と安全上の注意は常に表示し，補足はツールチップに置く．
+- 確認画面には [review_style.py](../../packages/spsheet-core/src/spsheet_core/review_style.py) の名前付きフォント，ボタンの種類，`listbox`，`text_box`，`tooltip`，`segmented_choice` を使う．画面ごとに色やフォントを直書きしない．窓の大きさ，折り返し幅，表示を切り替えるしきい値は96dpiで決め，`fit_window` か `px` を通して文字の大きさに合わせる．最初の窓は `tk.Tk()` ではなく `new_root` で開く．`winfo_width` などで測った値は拡大しない．判断に必要な情報と安全上の注意は常に表示し，補足はツールチップに置く．
 - 読み取り出力を変える場合は，抽出，シート名や文字を伏せる処理，検査，表示，未対応形式の拒否を追う．
 - 変更・適用経路は入力検査，許可判定，人の確認，送信直前の再照合を確認する．
 - 保存先や実行ロックは一時ディレクトリに分離し，失敗時の既存データを保つ回帰試験を追加する．

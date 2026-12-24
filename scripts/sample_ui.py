@@ -28,6 +28,7 @@ def run(screen):
         sys.path.insert(0, str(ROOT / "tests"))
     from offline import OfflineProject
     from spsheet_core import access, google
+    from spsheet_core.review_style import new_root
 
     with ExitStack() as stack:
         project = OfflineProject()
@@ -65,7 +66,7 @@ def run(screen):
                 groups=((parse_range("'名簿'!A2:A10"), "氏名"),),
                 project=project.project,
             )
-            root = tk.Tk()
+            root = new_root()
             app = CellReview(root, client_factory=lambda: fake_client(sheets, []), suggestion=suggestion, share=True)
             root.mainloop()
         elif screen == "structure":
@@ -88,7 +89,7 @@ def run(screen):
                 "  sheet.getRange('A1').setValue('確認用');\n}\n",
                 encoding="utf-8",
             )
-            root = tk.Tk()
+            root = new_root()
             app = gas.GasReview(root, project.project, BOUND, cell_exports.project_pseudonyms(project.project))
             app.reload()
             root.mainloop()

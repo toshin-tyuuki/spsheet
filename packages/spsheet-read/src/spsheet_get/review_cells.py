@@ -620,7 +620,7 @@ class CellReview:
         self.project = self.suggestion.project
         root.title("スプレッドシートのセル確認" + (f"  |  {self.project.name}" if self.project else ""))
         ui.configure(root)
-        ui.fit_window(root, 1280, 820, min_width=800, min_height=550)
+        ui.fit_window(root, 1280, 820, min_width=800, min_height=550, roomy=True)
         outer = ttk.Frame(root, padding=(16, 10))
         outer.pack(fill="both", expand=True)
         outer.bind("<Destroy>", lambda event: self._screen_destroyed() if event.widget is outer else None)
@@ -4026,7 +4026,7 @@ def main(argv=None, prog=None) -> None:
     parser = build_parser(prog)
     suggestion = suggestion_from_args(parser, parser.parse_args(argv))
     require_person()
-    root = tk.Tk()
+    root = ui.new_root()
     # A project keeps one label per typed value across saves; without one, labels are per file.
     factory = (lambda: cell_exports.project_pseudonyms(suggestion.project)) if suggestion.project else None
     app = CellReview(root, suggestion=suggestion, pseudonyms_factory=factory)

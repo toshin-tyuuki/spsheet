@@ -123,7 +123,7 @@ class TaskReviewShell:
 
         from spsheet_core import review_style
 
-        self.root = tk.Tk()
+        self.root = review_style.new_root()
         self._tk = tk
         self._style = review_style
         self._value = None
@@ -159,7 +159,7 @@ class TaskReviewShell:
         self.bind_window(lambda: self.finish(1))
         self._style.configure(self.root)
         self.root.title(title)
-        self._style.fit_window(self.root, width, height, min_width=min_width, min_height=min_height)
+        self._style.fit_window(self.root, width, height, min_width=min_width, min_height=min_height, roomy=True)
         frame = ttk.Frame(self.root, padding=(20, 14))
         frame.pack(fill="both", expand=True)
         return review_frame.build(frame, heading)

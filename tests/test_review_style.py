@@ -5,6 +5,7 @@ decision logic of each helper (call order, cancellation, Escape guarding,
 column normalisation) is asserted, never layout or widget appearance.
 """
 
+import threading
 import tkinter as tk
 import unittest
 from unittest.mock import Mock, patch
@@ -103,6 +104,21 @@ class ShortcutTest(unittest.TestCase):
             self.assertTrue(ui.shortcut_pressed(widget, Mock(state=4)))
             self.assertEqual(ui.shortcut_pressed(widget, Mock(state=8)), system == "aqua")
             self.assertEqual(ui.shortcut_label(widget, "{redo}"), label)
+
+    def test_a_new_screen_finalizes_earlier_ones_on_the_main_thread(self):
+        finalized = []
+
+        class Screen:
+            def __init__(self):
+                self.me = self  # a cycle, as Tk widgets form, which only the collector frees
+
+            def __del__(self):
+                finalized.append(threading.current_thread())
+
+        Screen()
+        with patch.object(tk, "Tk"):
+            ui.new_root()
+        self.assertEqual(finalized, [threading.main_thread()])
 
     def test_tk_dispatches_shortcuts(self):
         from tk_support import pump, tk_root, wait_until
@@ -221,6 +237,12 @@ class LayoutScaleTest(unittest.TestCase):
             ui.fit_window(window, 1280, 820, min_width=1200, min_height=800)
             window.geometry.assert_called_with("1600x1000")
             window.minsize.assert_called_with(1600, 1000)
+        # A roomy window grows on a large screen, and never shrinks on a small one.
+        for screen, size in (((2560, 1440), "1600x1008"), ((1920, 1080), "1344x820"), ((1366, 768), "1280x688")):
+            window.winfo_screenwidth.return_value, window.winfo_screenheight.return_value = screen
+            with patch.object(ui, "layout_scale", return_value=1):
+                ui.fit_window(window, 1280, 820, roomy=True)
+            window.geometry.assert_called_with(size)
 
     def test_checkbox_edges_stand_out_on_every_side(self):
         from tk_support import tk_root

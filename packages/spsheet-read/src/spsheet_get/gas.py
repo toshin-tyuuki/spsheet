@@ -1485,7 +1485,7 @@ class GasReview:
 
         root.title("GASソースの共有  |  spsheet")
         ui.configure(root)
-        ui.fit_window(root, 1060, 680, min_width=760, min_height=500)
+        ui.fit_window(root, 1060, 680, min_width=760, min_height=500, roomy=True)
 
         from spsheet_core import review_frame
 

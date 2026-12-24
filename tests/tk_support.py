@@ -13,8 +13,10 @@ def tk_root():
     _require_gui()
     import tkinter as tk
 
+    from spsheet_core.review_style import new_root
+
     try:
-        return tk.Tk()
+        return new_root()
     except tk.TclError as exc:
         if "display" not in str(exc).lower():
             raise

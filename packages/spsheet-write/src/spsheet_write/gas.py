@@ -915,7 +915,7 @@ def review(change, on_export, on_failure=None):
     on_reject = getattr(change, "on_reject", None)
     root.title("GAS候補の作成  |  spsheet")
     ui.configure(root)
-    ui.fit_window(root, 1080, 720, min_width=760, min_height=480)
+    ui.fit_window(root, 1080, 720, min_width=760, min_height=480, roomy=True)
 
     def finish(message):
         # Display the executor-only outcome until acknowledged. A terminal

@@ -24,11 +24,11 @@ def dashboard(store, *, auto_fetch=True):
     from spsheet_core import review_style as ui
     from spsheet_core.review_style import ThreadWorker
 
-    root = tk.Tk()
+    root = ui.new_root()
     root.title("spsheet  |  許可の管理")
     ui.configure(root)
     # fit_window caps both sizes to the screen, so a small or scaled display still fits.
-    ui.fit_window(root, 1120, 720, min_width=900, min_height=640)
+    ui.fit_window(root, 1120, 720, min_width=900, min_height=640, roomy=True)
 
     outer = ttk.Frame(root, padding=(16, 8))
     outer.pack(fill="both", expand=True)

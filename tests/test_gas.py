@@ -2847,15 +2847,14 @@ class HookTest(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("SPSHEET_RUN_GUI_TESTS") == "1", "GUI tests disabled")
     def test_pasted_source_rejects_a_bad_name_and_never_replaces_a_file(self):
-        import tkinter as tk
         from tkinter import ttk
 
-        from tk_support import find_named, widgets
+        from tk_support import find_named, tk_root, widgets
 
         helper = OfflineProject()
         helper.setUp()
         self.addCleanup(helper.doCleanups)
-        root = tk.Tk()
+        root = tk_root()
         self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
         folder = gas.ensure_folder(helper.project, BOUND, "売上")
         (folder / "gas" / "Existing.gs").write_text(CODE, encoding="utf-8")

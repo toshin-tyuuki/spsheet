@@ -1640,10 +1640,11 @@ def review_details(plan, http=None, *, shell, session=None, project=None):
 
 
 def choose_plan():
-    import tkinter as tk
     from tkinter import filedialog
 
-    root = tk.Tk()
+    from spsheet_core import review_style as ui
+
+    root = ui.new_root()
     root.withdraw()
     try:
         return filedialog.askopenfilename(parent=root, title="変更案を選択", filetypes=[("提案ファイル", "*.json")])
