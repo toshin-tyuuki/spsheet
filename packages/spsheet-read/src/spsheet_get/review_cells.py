@@ -3552,6 +3552,7 @@ class CellReview:
         ):
             return
         self.cancel_batch_load(quiet=True)
+        removed = self.store.count
         self._begin_undo()
         self.store.clear()
         self._commit_undo()
@@ -3675,10 +3676,7 @@ class CellReview:
                 return
             self.pseudonyms.remember(
                 spreadsheet_id,
-                {
-                    "sheets": [{"name": s.title, "sheet_id": s.id} for s in self.sheets if s.id >= 0],
-                    "named_ranges": [],
-                },
+                {"sheets": [{"name": s.title, "sheet_id": s.id} for s in self.sheets if s.id >= 0]},
             )
             # Persist the lookup now: later GAS shares and structure reads in
             # another process resolve tab names through the saved index.

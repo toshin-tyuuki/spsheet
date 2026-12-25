@@ -742,6 +742,14 @@ class IntegratedUndoProcessTest(unittest.TestCase):
         for secret in (OLD, OLD_FORMULA, OLD_NOTE_CELL, OLD_NOTE, prior_id, outcome.attempt_id):
             self.assertNotIn(secret, blob)
 
+    def test_forbidden_undo_does_not_read_the_book(self):
+        _, prior_ref = self.apply_original()
+        self.store.update(BOOK, {"edit": ("禁止", 0)})
+        connect = Mock()
+        outcome = undo_flow.process_undo(self.store, connect, request_ref=prior_ref)
+        self.assertEqual((outcome.status, outcome.reason), ("rejected", "forbidden"))
+        connect.assert_not_called()
+
     def test_external_edit_after_screen_is_not_sent(self):
         prior_id, prior_ref = self.apply_original()
         with patch.object(write_cli, "review", self.confirm_after_external_edit):

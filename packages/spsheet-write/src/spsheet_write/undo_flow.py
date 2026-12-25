@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from spsheet_core import outcome
 
 from .changes import ChangePlan, ReviewError, observe
-from .undo import build_undo_plan
+from .undo import build_undo_plan, parse_undo_payload
 
 __all__ = [
     "UNDO_NOTICE",
@@ -124,7 +124,12 @@ def process_undo(store, connect, *, request_ref=None, attempt_id=None, project=N
 
     try:
         target = resolve_undo_target(store, request_ref=request_ref, attempt_id=attempt_id)
-        plan = prepare_undo_plan(target, live_tabs(connect(), target.book))
+        # Only a managed tab is judged by its name. Otherwise a forbidden book is not even read.
+        gids = {cell[0] for cell in parse_undo_payload(target.payload).cells}
+        managed = {gid for (gid,) in store.db.execute("SELECT gid FROM managed WHERE book=?", (target.book,))}
+        plan = prepare_undo_plan(target, {f"タブ{gid}": gid for gid in gids})
+        if gids & managed or store.decide(plan) != "禁止":
+            plan = prepare_undo_plan(target, live_tabs(connect(), target.book))
     except ReviewError as exc:
         return outcome.Outcome("rejected", str(exc), reason=exc.reason, stage="prepare", backend="sheets")
     except Exception as exc:

@@ -521,6 +521,9 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
 
     def test_automatic_header_share_persists_sheet_pseudonym_index(self):
         secret_title = "極秘シート_人事給与"
+        names = cell_exports.project_pseudonyms(self.project)
+        names.remember(SID, {"sheets": [], "named_ranges": [{"name": "Tax", "namedRangeId": "nr1"}]})
+        cell_exports.save_index(self.project, names)
         self.store.update(SID, {"header": ("許可", 0)}, headers=[(42, 1, 1, 2)])
         self.reader.return_value.http_client.fetch_sheet_metadata.side_effect = list(
             self._limited_header_mocks(secret_title)
@@ -545,6 +548,7 @@ class ProvenanceVerifyAndSheetIdTest(OfflineProject):
         fresh = cell_exports.project_pseudonyms(self.project, create=False)
         self.assertEqual(fresh.sheet(SID, secret_title), header_doc["cells"][0]["sheet"])
         self.assertFalse(fresh.sheet(SID, secret_title).startswith("〈未解決シート_"))
+        self.assertEqual(fresh.named_range(SID, "Tax"), names.named_range(SID, "Tax"))
 
     def test_manual_share_persists_sheet_pseudonym_index(self):
         probe = tk_root()  # SkipTest when Tk is unavailable

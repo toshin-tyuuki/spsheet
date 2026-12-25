@@ -686,10 +686,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
                 pseudonyms = cell_exports.project_pseudonyms(args.project)
                 pseudonyms.remember(
                     sid,
-                    {
-                        "sheets": [{"name": title, "sheet_id": gid} for title, gid in grid_sheets],
-                        "named_ranges": [],
-                    },
+                    {"sheets": [{"name": title, "sheet_id": gid} for title, gid in grid_sheets]},
                 )
                 # Persist the lookup now: later GAS shares and structure reads
                 # resolve tab names through the saved index, not this process.

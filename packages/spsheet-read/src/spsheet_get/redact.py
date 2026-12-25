@@ -117,7 +117,11 @@ class Pseudonyms:
         return f"<spreadsheet-{self._digest('spreadsheet', spreadsheet_id)}>"
 
     def remember(self, book, data):
-        """Replace one book's lookup table. Persist neither names nor raw IDs."""
+        """Replace one book's lookup table. Persist neither names nor raw IDs.
+
+        Without a "named_ranges" key, as when only cells were read, the known named ranges stay.
+        """
+        slot = self._digest("index", book, size=32)
         lookup = {}
         for kind, rows, field, prefix in (
             ("sheet", data.get("sheets", []), "sheet_id", "シート"),
@@ -137,7 +141,10 @@ class Pseudonyms:
                 for mode, value in (("exact", name), ("fold", formula.normalized_name(name))):
                     key = self._digest(kind, mode, value, size=32)
                     lookup[key] = label if key not in lookup else None
-        slot = self._digest("index", book, size=32)
+        if "named_ranges" not in data:
+            # An ambiguous name (None) does not tell its kind. A kept one for a tab stays unresolved, as if absent.
+            kept = {k: v for k, v in self.index.get(slot, {}).items() if v is None or is_named_range_pseudonym(v)}
+            lookup = kept | lookup
         self.index[slot] = lookup
         self.updated.add(slot)
 

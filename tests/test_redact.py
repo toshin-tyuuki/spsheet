@@ -37,6 +37,19 @@ class PseudonymShapeTest(unittest.TestCase):
         self.assertTrue(redact.is_keyed_sheet_pseudonym(one.sheet("book-1", "明細")))
         self.assertTrue(redact.is_keyed_named_range_pseudonym(one.named_range("book-1", "Tax")))
 
+    def test_tab_only_update_keeps_the_known_named_ranges(self):
+        names = Pseudonyms(b"a" * 32)
+        tax = [{"name": "Tax", "namedRangeId": "nr1"}]
+        names.remember("book-1", {"sheets": [{"name": "旧", "sheet_id": 0}], "named_ranges": tax})
+        label = names.named_range("book-1", "Tax")
+        names.remember("book-1", {"sheets": [{"name": "新", "sheet_id": 0}]})
+        self.assertEqual(names.named_range("book-1", "Tax"), label)
+        self.assertTrue(redact.is_keyed_sheet_pseudonym(names.sheet("book-1", "新")))
+        self.assertFalse(redact.is_keyed_sheet_pseudonym(names.sheet("book-1", "旧")))
+        # A structure read that finds no named range removes them.
+        names.remember("book-1", {"sheets": [], "named_ranges": []})
+        self.assertNotEqual(names.named_range("book-1", "Tax"), label)
+
     def test_digits_only_ten_digit_label_is_keyed_not_numbered(self):
         label = "<spreadsheet-0123456789>"
         self.assertTrue(redact.is_keyed_book_pseudonym(label))
