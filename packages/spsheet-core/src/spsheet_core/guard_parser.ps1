@@ -37,17 +37,22 @@ function SetVariable($variable, $value) {
         $vars[$name] = LiteralText $value
     } else { $vars.Remove($name) }
 }
-# Functions defined here that only read and write files. Multi-line text passed to them is
-# document content, not a location. A function that starts anything else keeps every argument.
+# Functions defined here that write files and start nothing else. Multi-line text passed to them is
+# document content, not a location. Any other function, such as one that only reads, keeps every argument.
 $editors, $others = $tree.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $true).Where({
     -not $_.Body.Find({param($n) ($n -is [System.Management.Automation.Language.CommandAst] -and
         $n.GetCommandName() -notin 'get-content', 'set-content', 'write-host', 'write-output') -or
         ($n -is [System.Management.Automation.Language.TypeExpressionAst] -and $n.TypeName.FullName -notmatch
-            '^(System\.)?(IO\.(File|Path)|String(Comparison)?|Int(32)?|Environment|Text\.(UTF8)?Encoding|(Text\.RegularExpressions\.)?Regex)$')}, $true)
+            '^(System\.)?(IO\.(File|Path)|String(Comparison)?|Int(32)?|Environment|Text\.(UTF8)?Encoding|(Text\.RegularExpressions\.)?Regex)$')}, $true) -and
+    $_.Body.Find({param($n) ($n -is [System.Management.Automation.Language.CommandAst] -and
+        $n.GetCommandName() -eq 'set-content') -or
+        ($n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+            $n.Member.Value -match '^(Write|Append)')}, $true)
 }, 'Split')
 $editors = @($editors.Name).Where({$_ -notin $others.Name})
 function ArgumentText($node, $editing, $text = (LiteralText $node)) {
     if (-not $editing) { return $text }
+    if ((IsKnown $node) -and $text.Contains("`n")) { return '' }
     $bodies = $node.FindAll({param($n) $n.GetType().Name -in 'StringConstantExpressionAst', 'ExpandableStringExpressionAst' -and
         $n.Value.Contains("`n")}, $true)
     foreach ($body in $bodies) {

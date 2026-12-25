@@ -97,6 +97,27 @@ def powershell(source):
             yield Command((":" + key, value))
 
 
+def _printed(name, args):
+    """The text that echo or printf writes, when its arguments are literal."""
+
+    def unescaped(text):
+        return re.sub(r"\\([nt\\])", lambda m: {"n": "\n", "t": "\t", "\\": "\\"}[m[1]], text)
+
+    if name == "echo":
+        options = [arg for arg in args if re.fullmatch(r"-[neE]+", arg)]
+        text = " ".join(arg for arg in args if not arg.startswith("-"))
+        return unescaped(text) if any("e" in option for option in options) else text
+    form, *values = args[1:] if args[:1] == ["--"] else args or [""]
+    conversion = re.compile(r"%(?:%|[-#0 +]*[\d.]*[a-zA-Z])")
+    slots = sum(found != "%%" for found in conversion.findall(form))
+    # printf repeats its format until every value is used.
+    rounds = -(-len(values) // slots) if slots and values else 1
+    left = iter(values)
+    return "".join(
+        conversion.sub(lambda m: "%" if m[0] == "%%" else next(left, ""), unescaped(form)) for _ in range(rounds)
+    )
+
+
 def bash(source):
     return _shell_tree(source, "Bash")
 
@@ -173,7 +194,7 @@ def _tree_commands(root, shell):
         words = [command_word(name)]
         if name.type in {"simple_expansion", "expansion", "variable_ref"}:
             words = words[0].split()
-        dash = []
+        dash, later = [], []
         parent = redirected(node)
         if parent is not None:
             after = [child for child in parent.named_children if child.start_byte >= node.end_byte]
@@ -183,10 +204,10 @@ def _tree_commands(root, shell):
             dash = ["-"] if gap.strip() == b"-" else []
             for child in after:
                 if child.type == "file_redirect":
-                    args += redirection(child)[2]
+                    later += redirection(child)[2]
                 elif child.type == "heredoc_redirect":
-                    args += child.children_by_field_name("argument")
-        return [*words, *map(command_word, args), *dash]
+                    later += child.children_by_field_name("argument")
+        return [*words, *map(command_word, args), *dash, *map(command_word, later)]
 
     def given(node):
         """Literal text a command, or a command with redirects, takes from a heredoc or a here-string."""
@@ -201,7 +222,13 @@ def _tree_commands(root, shell):
         if statement is not None and (text := given(statement)) is not None or (text := given(node)) is not None:
             return text
         whole, pipe = node, node.parent
-        while pipe is not None and (pipe == statement or pipe.type == "negated_command"):
+        # The first command of a nested list takes the input of the whole list.
+        while pipe is not None and (
+            pipe == statement
+            or pipe.type in COMMAND_LISTS
+            and whole == pipe.named_children[0]
+            and pipe.parent.type != "heredoc_redirect"
+        ):
             whole, pipe = pipe, pipe.parent
         if pipe is None or pipe.type != "pipeline":
             return None
@@ -218,7 +245,7 @@ def _tree_commands(root, shell):
         name, *args = command_words(writer) or [""]
         if name == "cat":
             return given(source)
-        return " ".join(arg for arg in args if not arg.startswith("-")) if name in {"echo", "printf"} else None
+        return _printed(name, args) if name in {"echo", "printf"} else None
 
     def in_double_quotes(node):
         """Whether a quote is literal, and the text in it live: "${x:-'...'}"."""
@@ -311,7 +338,7 @@ _UNSUPPORTED = frozenset(
 def fish(source):
     """Unsupported constructs are not syntax errors."""
     words, env, redirects = [], [], []
-    pending = None
+    pending = stdin = None
     pos = 0
     while pos < len(source):
         if source[pos] in " \t":
@@ -328,7 +355,9 @@ def fish(source):
             if token not in {";", "\n"} and not words:
                 raise ParseError("fish")
             if words or env or redirects:
-                yield from _fish_command(words, env, redirects)
+                yield from _fish_command(words, env, redirects, stdin)
+                piped = token == "|" and words and words[0] in {"echo", "printf"}
+                stdin = _printed(words[0], words[1:]) if piped else None
                 words, env, redirects = [], [], []
             continue
         parts = []
@@ -349,16 +378,16 @@ def fish(source):
     if pending:
         raise ParseError("fish")
     if words or env or redirects:
-        yield from _fish_command(words, env, redirects)
+        yield from _fish_command(words, env, redirects, stdin)
 
 
-def _fish_command(words, env, redirects):
+def _fish_command(words, env, redirects, stdin):
     while words and words[0] in {"and", "or", "not"}:
         words.pop(0)
     if not words or not words[0] or words[0] in _UNSUPPORTED or words[0].startswith(("=", "-", ":")):
         raise ValueError("unsupported shell syntax")
     yield from redirects
-    yield Command(tuple(words), env=tuple(env))
+    yield Command(tuple(words), stdin, env=tuple(env))
 
 
 def shell_commands(shell, source):
@@ -687,9 +716,11 @@ def python_facts(source):
                         files.append((dest, True))
             # requests.Session().get reaches the same library as requests.get.
             client = constants.get(owner.id, owner) if isinstance(owner, ast.Name) else owner
+            while isinstance(client, ast.Call) and client.args and resolve(dotted(client.func)) == "contextlib.closing":
+                client = client.args[0]
             client = resolve(dotted(client.func if isinstance(client, ast.Call) else client))
             if name in {"urlopen", "urllib.request.urlopen", "urllib.request.Request"} or (
-                (client.partition(".")[0] in {"requests", "httpx"} or client in {"session", "client"})
+                (client.partition(".")[0] in {"requests", "httpx"} or {client, dotted(owner)} & {"session", "client"})
                 and method in {"get", "post", "put", "patch", "delete", "request"}
             ):
                 url = node.args[1] if method == "request" and len(node.args) > 1 else first

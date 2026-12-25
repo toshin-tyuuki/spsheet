@@ -371,6 +371,17 @@ class ArgumentTest(HookCase):
                 (ps(edit + run.replace("Run", "Edit") + f"Edit-Text {note}"), *private),
                 (ps(f"Edit-Text docs/a.md {note}"), *private),
                 (ps("function Edit-Text($f) { [Diagnostics.Process]::Start($f) }\n" + f"Edit-Text {note}"), *private),
+                (ps(edit + f"$body = {note}\nEdit-Text docs/a.md $body"), ALLOW, ALLOW),
+                (ps(edit + "$file = '~/.spsheet-auto/x'\nEdit-Text $file 'a'"), *private),
+                # A function that only reads may take a list of paths.
+                (
+                    ps("function Read-List($p) { $p -split '\\n' | % { Get-Content $_ } }\n" + f"Read-List {note}"),
+                    *private,
+                ),
+                (
+                    ps("function Read-List($p) { foreach ($f in $p) { Get-Content $f } }\n" + f"Read-List {note}"),
+                    *private,
+                ),
             ]
         )
 
@@ -1096,6 +1107,43 @@ class AllowedWorkTest(HookCase):
             ]
         )
 
+    def test_program_text_reaches_python_through_every_input(self):
+        body = "open('projects/a/shared/x', 'w')"
+        for shell in ("bash", "zsh"):
+
+            def event(cmd):
+                return claude("exec_command", shell="/bin/" + shell, cmd=cmd)
+
+            self.check(
+                [
+                    (event(cmd), "shared", "shared")
+                    for cmd in (
+                        f"python - <<'PY' input.json\n{body}\nPY",
+                        f"cat <<'PY' | python -\n{body}\nPY",
+                        f"cat <<'PY' | python - | head\n{body}\nPY",
+                        f"cat <<'PY' | python - && echo ok\n{body}\nPY",
+                        f"printf '%s\\n' \"{body}\" | python -",
+                        f"printf 'pass\\n%s\\n' \"{body}\" | python - | head",
+                    )
+                ]
+                + [
+                    (event(cmd), ALLOW, ALLOW)
+                    for cmd in (
+                        "printf '%s\\n' 'print(1)' | python -",
+                        "printf '%s\\n' 'import re' 'print(1)' | python -",
+                        "printf 'print(%d %% 2)\\n' 1 | python -",
+                        "cat <<'PY' | python - | head\nprint(1)\nPY",
+                    )
+                ]
+            )
+        fish = [
+            (f'echo "{body}" | python -', "shared"),
+            (f"printf '%s' \"{body}\" | python - | head", "shared"),
+            ("echo 'print(1)' | python -", ALLOW),
+            (f'echo "{body}"; python script.py', ALLOW),
+        ]
+        self.check([(claude("exec_command", shell="/bin/fish", cmd=cmd), want, want) for cmd, want in fish])
+
     def test_python_clients_and_launchers(self):
         url = "'https://sheets.googleapis.com'"
         self.check(
@@ -1104,6 +1152,12 @@ class AllowedWorkTest(HookCase):
                 for code, reason in [
                     (f"import requests; requests.Session().get({url})", "Google API"),
                     (f"import httpx as h; h.Client().post({url})", "Google API"),
+                    (
+                        "import requests\nfrom contextlib import closing\n"
+                        f"with closing(requests.Session()) as s:\n    s.get({url})",
+                        "Google API",
+                    ),
+                    (f"session = make()\nsession.get({url})", "Google API"),
                     ("import subprocess; subprocess.getoutput('spsheet-auto manage')", "人だけ"),
                     ("import subprocess as s; s.getstatusoutput(cmd='spsheet-auto manage')", "人だけ"),
                     ("import subprocess; subprocess.getoutput('git status')", ALLOW),
