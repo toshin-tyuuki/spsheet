@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import re
 import secrets
 import sqlite3
 import time
@@ -34,6 +35,20 @@ def _operation_fields(plan):
         if item["op"] == "protect" and isinstance(editors := item.pop("editors", None) or [], list) and editors:
             item["editors"] = sorted(str(editor).casefold() for editor in editors)
     return data
+
+
+def _plain_spelling(item):
+    """The operation without defaults written out, so that a rejection also covers its other spellings."""
+    item = dict(item)
+    if item["op"] in ("add", "duplicate") and item.get("position") == "last":
+        del item["position"]
+    if item["op"] == "duplicate" and item.get("hidden") is False:
+        del item["hidden"]
+    if item["op"] == "conditional" and item.get("action") == "add":
+        del item["action"]
+    if isinstance(area := item.get("range"), str) and (one := re.fullmatch(r"([A-Z]+[1-9][0-9]*):\1", area)):
+        item["range"] = one[1]
+    return item
 
 
 def _retarget(data, names):
@@ -83,7 +98,7 @@ class _Prepared:
     by content stamp before the transaction began.
     """
 
-    __slots__ = ("analyses", "groups", "keys", "fingerprint", "group_fingerprints", "stamp", "_base")
+    __slots__ = ("analyses", "groups", "keys", "written_keys", "fingerprint", "group_fingerprints", "stamp", "_base")
 
     def __init__(self, plan, stamp=None):
         self.analyses = {}
@@ -94,7 +109,12 @@ class _Prepared:
         base = _operation_fields(plan)
         retargeted = _retarget(base, {k: f"sheet_id:{v}" for k, v in base["tabs"].items()})
         self.fingerprint = _digest(retargeted)
-        self.keys = tuple(map(_digest, retargeted["changes"]))
+        # Rejections stored before 1.3.0 name the operation as it was written.
+        self.written_keys = tuple(map(_digest, retargeted["changes"]))
+        self.keys = tuple(
+            written if (plain := _plain_spelling(item)) == item else _digest(plain)
+            for item, written in zip(retargeted["changes"], self.written_keys, strict=True)
+        )
         self.group_fingerprints = tuple(_subset_fingerprint(base, group) for group in self.groups)
         self._base = base
         self.stamp = stamp if stamp is not None else _plan_stamp(plan)
@@ -128,6 +148,7 @@ def _subset_plan(plan, prepared, selected):
         tuple(positions[i] for i in group) for group, on in zip(prepared.groups, selected, strict=True) if on
     )
     sub.keys = tuple(prepared.keys[i] for i in indices)
+    sub.written_keys = tuple(prepared.written_keys[i] for i in indices)
     sub.fingerprint = _subset_fingerprint(sub._base, tuple(range(len(indices))))
     sub.group_fingerprints = tuple(fp for fp, on in zip(prepared.group_fingerprints, selected, strict=True) if on)
     object.__setattr__(subset, "_prepared_veto", sub)
@@ -271,6 +292,9 @@ _PRE_SEND_SAFE = frozenset(
 # again. PREPARED/REVIEW/READY stay out: a live owner may still dispatch.
 _TERMINAL_UNSENT = frozenset({"ABORTED_PRE_SEND", "DECLINED", "NOOP", "REJECTED_NOT_APPLIED"})
 _APPLIED = ("APPLIED", "applied")
+_UNRESOLVED_WRITE = (
+    "このスプレッドシートに，結果が分からない変更が残っています．管理画面で前回の依頼と照合してください．"
+)
 # Operations that set a state: sending one again over its own result changes
 # nothing. Only these may be re-applied, always through the review screen.
 # Additions, insertions, moves and deletions would take effect twice.
@@ -328,7 +352,7 @@ class Store(access.Store):
         return [
             (number, tuple(int(ids[i]) + 1 for i in group))
             for number, group in enumerate(prepared.groups, 1)
-            if any(prepared.keys[i] in members for i in group)
+            if any(prepared.keys[i] in members or prepared.written_keys[i] in members for i in group)
         ]
 
     def without_vetoed_groups(self, plan, _prepared=None):
@@ -421,6 +445,17 @@ class Store(access.Store):
                 if not gids or not gids.issubset(self.append_ids(book)) or self._append_unresolved(book):
                     manual = True
         return "確認" if manual or not actions else "許可"
+
+    def _unresolved_writes(self, book, attempt_id=""):
+        """Proposals of this book's other sheet changes that were sent without a known result."""
+        return {
+            ref
+            for (ref,) in self.db.execute(
+                "SELECT proposal_ref FROM attempts WHERE book=? AND action='sheets_write' "
+                "AND state IN ('DISPATCHING','UNKNOWN') AND attempt_id<>?",
+                (book, attempt_id),
+            )
+        }
 
     def _append_unresolved(self, book):
         """Whether an append may have arrived unrecorded: its rows, split or joined, would have another key."""
@@ -1253,6 +1288,8 @@ class Store(access.Store):
                 raise ReviewError(
                     "選択した変更は受付済みです．履歴とシートを確認してください．", reason="already_submitted"
                 )
+            if isinstance(plan, ChangePlan) and self._unresolved_writes(plan.spreadsheet_id, attempt_id):
+                raise ReviewError(_UNRESOLVED_WRITE, reason="unresolved_write")
             reservation_digest = (
                 digest
                 if authorized_prior is not None
@@ -1683,6 +1720,22 @@ def process(store, plan, connect, *, require_review=False, project=None, retry=F
         # trial decides before any claim is attempted: an unresolved earlier
         # undo (sending, dispatched or unknown) for the same prior stays shut.
         return store.duplicate(plan, retry=retry, undo_prior=undo_prior_id)
+    if isinstance(plan, ChangePlan) and (unresolved := store._unresolved_writes(plan.spreadsheet_id)):
+        # Nothing is recorded, so the same proposal can be sent once the result is settled.
+        if unresolved & store._linked_digests(_prepare(plan).fingerprint, plan):
+            return store.duplicate(
+                plan, retry=retry, undo_prior=undo_prior_id, proposed_count=original_count, denied_ops=denied_ops
+            )
+        return outcome.Outcome(
+            "rejected",
+            _UNRESOLVED_WRITE,
+            reason="unresolved_write",
+            stage="admission",
+            backend="sheets",
+            proposed_count=original_count,
+            unselected_count=original_count,
+            denied_ops=denied_ops or None,
+        )
     reclaimed = retry
     try:
         if duplicate_state is not None:

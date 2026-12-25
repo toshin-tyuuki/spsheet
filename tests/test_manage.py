@@ -1069,8 +1069,10 @@ class ManageTest(unittest.TestCase):
         self.store.register_book(book, "合成台帳")
         attempt_id = self.store.create_attempt(book, "sheets_write", proposal_ref=digest, state="DECLINED")
         self.store.set_attempt_reason(attempt_id, "vetoed", "review")
-        self.store.db.execute("INSERT INTO write_vetoes VALUES(?,?,?)", (book, digest, 1))
+        with self.store.db:
+            self.store.db.execute("INSERT INTO write_vetoes VALUES(?,?,?)", (book, digest, 1))
         self.store.reject_read(book, "structure")
+        self.store.update(book, {"structure": ("許可", 0)})  # Both could be stored before 1.3.0.
 
         def mainloop(window):
             notebook = find_named(window, "dashboard_tabs")
@@ -1087,6 +1089,7 @@ class ManageTest(unittest.TestCase):
             with patch("tkinter.messagebox.askyesno", return_value=True) as ask_read:
                 find_named(dialog, "restore").invoke()
             self.assertIn("再依頼", ask_read.call_args.args[1])
+            self.assertIn("確認なしで取得", ask_read.call_args.args[1])
             tree.selection_set(digest)
             self.store.create_attempt(book, "sheets_write", proposal_ref="e" * 64, state="APPLIED")
             with patch("tkinter.messagebox.askyesno", return_value=True) as ask_write:

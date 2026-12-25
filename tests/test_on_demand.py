@@ -619,6 +619,44 @@ class OnDemandTest(OfflineProject):
         again.assert_not_called()
         self.assertTrue(self.store.read_vetoed(SID, "structure"))
 
+    def test_rejecting_a_detail_request_withdraws_the_standing_permission(self):
+        self.store.update(SID, {"structure": ("許可", 0), "header": ("許可", 0)}, auto_disclosure="full")
+        request = self.request + ["--request-detail", "--reason", STRUCTURE_REASON]
+        with patch.object(execution, "_choose_structure_disclosure", return_value=None) as dialog:
+            self.assertEqual(read.main(request), 1)
+        self.assertEqual(dialog.call_args.kwargs["granted"], 0)
+        self.assertEqual(self.store.mode(SID, "structure"), "許可")  # Only this request was declined.
+        revision = self.store.policy_revision(SID)
+        with patch.object(execution, "_choose_structure_disclosure", return_value={"rejected": True}):
+            self.assertEqual(read.main(request), 1)
+        self.assertGreater(self.store.policy_revision(SID), revision)
+        self.assertEqual(self.store.rules(SID), {"structure": ("確認", 0), "header": ("許可", 0)})
+        # Releasing the rejection does not bring the permission back.
+        [(digest, _)] = self.store.list_vetoes(SID)
+        self.assertTrue(self.store.restore_veto(SID, digest))
+        with patch.object(execution, "_choose_structure_disclosure", return_value=None) as dialog:
+            self.assertEqual(read.main(self.request), 1)
+        dialog.assert_called_once()
+        self.assertIsNone(dialog.call_args.kwargs["granted"])
+
+    def test_rejection_names_the_permission_it_withdraws(self):
+        tk_root().destroy()
+        for granted in (None, 0, 4102444800):
+
+            def drive(root):
+                with patch("tkinter.messagebox.askyesno", return_value=True) as ask:
+                    find_named(root, "reject").invoke()
+                self.assertEqual("取り消し" in ask.call_args.args[1], granted is not None)
+
+            with self.subTest(granted=granted):
+                decision = run_with_driver(
+                    drive,
+                    lambda: execution._choose_structure_disclosure(
+                        "demo", SID, title="合成台帳", auto_fetch_title=False, auto_level="full", granted=granted
+                    ),
+                )
+                self.assertEqual(decision, {"rejected": True})
+
     def test_structure_dialog_separates_this_read_and_future_grant(self):
         import tkinter as tk
         from tkinter import ttk

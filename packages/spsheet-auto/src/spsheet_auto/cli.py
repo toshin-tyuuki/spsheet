@@ -742,10 +742,21 @@ def dashboard(store, *, auto_fetch=True):
                 return
             digest = selected[0]
             is_read = digest.startswith("read:")
-            after = "再依頼" if is_read else "再送"
+            after = "解除後に再送された変更案は，今の許可に従って扱います．「許可」の操作は確認なしで適用されることがあります．"
+            done = "再送された変更案は，今の許可に従って扱います．"
+            if is_read:
+                # A permission stored beside the rejection takes effect again.
+                mode = store.mode(book, digest.removeprefix("read:"))
+                after = {
+                    "許可": "このファイルは取得を「許可」しています．解除後は，再依頼されると確認なしで取得されます．",
+                    "禁止": "このファイルは取得を「禁止」しています．解除後も，再依頼は止まります．",
+                }.get(mode, "解除後は人の確認を経て再依頼できます．")
+                done = {"許可": "取得は確認なしで行われます．", "禁止": "取得は禁止のままです．"}.get(
+                    mode, "取得は人の確認が必要です．"
+                )
             if not messagebox.askyesno(
                 "却下を解除",
-                f"この却下を解除しますか？\n対象：{book_label}\n{labels.get(digest, digest)}\n\n解除後は人の確認を経て{after}できます．",
+                f"この却下を解除しますか？\n対象：{book_label}\n{labels.get(digest, digest)}\n\n{after}",
                 parent=dialog,
                 default="no",
             ):
@@ -764,11 +775,7 @@ def dashboard(store, *, auto_fetch=True):
             if restored:
                 tree.delete(digest)
                 history.load(reset=True)
-                footer_status.set(
-                    "却下を解除しました．取得は人の確認が必要です．"
-                    if is_read
-                    else "却下を解除しました．変更案は人の確認が必要です．"
-                )
+                footer_status.set("却下を解除しました．" + done)
             else:
                 messagebox.showinfo(
                     "解除されていません", "却下の状態が変わったため，一覧を更新してください．", parent=dialog

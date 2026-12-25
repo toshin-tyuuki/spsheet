@@ -176,6 +176,7 @@ class AutoTest(unittest.TestCase):
         digest, attempt, _session = self._dispatch_write(format_proposal, {})
         self.assertIsNone(self.store.pre_send_values(attempt))
         self.assertEqual(self.store.attempt(attempt)[6], "DISPATCHING")
+        self.assertTrue(self.store.resolve_write(attempt, "DISPATCHING", applied=False))
         # An observed value this cannot certify also records nothing.
         proposal = plan(op("write", range="B2", values=[["新"]]))
         weird = {(0, 1, 1): {"userEnteredValue": {"errorValue": "broken"}}}
@@ -278,11 +279,12 @@ class AutoTest(unittest.TestCase):
                 groups = approval_groups(proposal)
                 # Selecting only the already-sent non-append operation must not resend it.
                 only_add = selected_plan(proposal, groups, [False, True])
-                self.assertEqual(self.accepting(proposal, selected=only_add).status, "rejected")
+                stopped = "rejected" if outcome_name == "applied" else "duplicate"
+                self.assertEqual(self.accepting(proposal, selected=only_add).status, stopped)
                 self.assertEqual(self.http.batch_update.call_count, 1)
                 # Permitting the append must not carry the already-sent non-append along.
                 permitted = self.accepting(proposal, permit_append=True)
-                self.assertEqual(permitted.status, "rejected" if outcome_name == "applied" else "declined")
+                self.assertEqual(permitted.status, stopped)
                 self.assertEqual(self.http.batch_update.call_count, 1)
                 if outcome_name == "applied":
                     # Re-entering only the permitted append of that proposal stays
@@ -322,7 +324,8 @@ class AutoTest(unittest.TestCase):
                 self.http.batch_update.side_effect = None
                 # The retry trial reserved a random digest; its subset fingerprint
                 # must still stop the same operation arriving as a fresh proposal.
-                self.assertEqual(self.accepting(plan(ADD)).status, "rejected")
+                stopped = "rejected" if outcome_name == "applied" else "duplicate"
+                self.assertEqual(self.accepting(plan(ADD)).status, stopped)
                 self.assertEqual(self.http.batch_update.call_count, 1)
 
     def test_manual_partial_selection_blocks_fresh_subset_resend(self):
@@ -631,6 +634,89 @@ class AutoTest(unittest.TestCase):
                     self.assertEqual((result.status, result.reason), ("duplicate", "already_submitted"))
                 self.assertEqual(self.store.history(), history)
                 self.http.batch_update.assert_called_once()
+                self.settle(first)
+
+    def settle(self, result):
+        """Record that a send with an unknown result was not applied."""
+        if result.status == "unknown":
+            self.assertTrue(self.store.resolve_write(result.attempt_id, "UNKNOWN", applied=False))
+
+    def test_unknown_result_stops_other_changes_to_that_book_until_settled(self):
+        self.allow("create")
+        first, second = ADD, op("add", "設定", rows=10, cols=2)
+        self.http.batch_update.side_effect = TimeoutError()
+        sent = self.accepting(plan(first))
+        self.assertEqual(sent.status, "unknown")
+        self.http.batch_update.side_effect = None
+        jobs = self.store.history()
+        # The unknown operation cannot ride along with a changed one, by any route.
+        for proposal, options in (
+            (plan(first, second), {}),
+            (plan(second), {}),
+            (plan(second), {"retry": True}),
+        ):
+            with patch.object(cli, "review") as review:
+                stopped = self.process(proposal, **options)
+            review.assert_not_called()
+            self.assertEqual((stopped.status, stopped.reason), ("rejected", "unresolved_write"))
+            public = stopped.project("write", "R-" + "1" * 32)
+            self.assertEqual((public["safe_next"], public["effect"]), ("ask_human_reconcile", "none"))
+        self.assertEqual(self.store.history(), jobs)
+        other = ChangePlan("different-book" * 3, "p", {}, [second])
+        self.assertFalse(self.store._unresolved_writes(other.spreadsheet_id))
+        self.http.batch_update.assert_called_once()
+        self.settle(sent)
+        # Nothing was recorded for the stopped proposal, so it is sent normally now.
+        self.assertEqual(self.process(plan(second)).status, "applied")
+
+    def test_a_send_rechecks_unknown_results_after_the_review(self):
+        def confirm(chosen, http, *, session, project=None):
+            with self.store.db:
+                self.store.db.execute(
+                    "INSERT INTO attempts(attempt_id,book,created,action,state) "
+                    "VALUES('other',?,1,'sheets_write','UNKNOWN')",
+                    (SID,),
+                )
+            return self.confirm_all(chosen, http, session=session)
+
+        with patch.object(cli, "review", confirm):
+            stopped = self.process(PLAN)
+        self.assertEqual((stopped.status, stopped.reason), ("rejected", "unresolved_write"))
+        self.http.batch_update.assert_not_called()
+
+    def test_a_rejection_covers_other_spellings_of_the_same_operation(self):
+        def one(name, sheet="明細", **options):
+            return plan(dict(op(name, sheet), **options))
+
+        rule = {"formula": "=B2>1", "style": {"bold": True}}
+        same = (
+            (one("duplicate", "控え", source="明細"), one("duplicate", "控え", source="明細", hidden=False)),
+            (one("add", "入力", rows=9, cols=2), one("add", "入力", rows=9, cols=2, position="last")),
+            (one("conditional", range="B2:C3", **rule), one("conditional", range="B2:C3", action="add", **rule)),
+            (one("note", range="B2", text="x"), one("note", range="B2:B2", text="x")),
+        )
+        for short, full in same:
+            for rejected, sent in ((short, full), (full, short)):
+                with self.subTest(op=short.changes[0]["op"], sent=sent.changes[0]):
+                    self.store.reject_groups(rejected, [1])
+                    self.assertEqual(self.store.blocked_groups(sent), [(1, (1,))])
+                    [(digest, _)] = self.store.list_vetoes(SID)
+                    self.store.restore_veto(SID, digest)
+        hidden = one("duplicate", "控え", source="明細", hidden=True)
+        self.store.reject_groups(same[0][0], [1])
+        self.assertEqual(self.store.blocked_groups(hidden), [])
+
+    def test_a_rejection_stored_by_an_earlier_version_still_holds(self):
+        full = plan(op("duplicate", "控え", source="明細", hidden=False))
+        written = engine._prepare(full).written_keys[0]
+        self.assertNotEqual(written, engine._prepare(full).keys[0])
+        with self.store.db:
+            self.store.db.execute("INSERT INTO write_vetoes VALUES(?,?,1)", (SID, "a" * 64))
+            self.store.db.execute("INSERT INTO write_veto_members VALUES(?,?,?)", (SID, "a" * 64, written))
+        self.assertEqual(self.store.blocked_groups(full), [(1, (1,))])
+        both = plan(op("add", "入力", rows=9, cols=2, group="a"), dict(full.changes[0], group="b"))
+        allowed, denied = self.store.without_vetoed_groups(both)
+        self.assertEqual((len(allowed.changes), denied), (1, [2]))
 
     def test_interrupted_review_can_be_retried_only_by_a_human(self):
         # Ctrl+C or a killed process leaves the claim pending; nothing was sent.
@@ -729,8 +815,10 @@ class AutoTest(unittest.TestCase):
             with self.subTest(status=status):
                 self.http.batch_update.side_effect = self.rejection(status)
                 proposal = ChangePlan(SID, "test", {}, [dict(ADD, rows=status)])
-                self.assertEqual(self.process(proposal).status, "unknown")
+                sent = self.process(proposal)
+                self.assertEqual(sent.status, "unknown")
                 self.assertEqual(self.process(proposal, retry=True).status, "duplicate")
+                self.settle(sent)
         cli_writes = [r for r in self.store.history() if r[2] == "送信拒否"]
         self.assertEqual(cli_writes, [])
 
@@ -953,9 +1041,9 @@ class AutoTest(unittest.TestCase):
             self.assertEqual(self.process(proposal).status, status)
             proposal.changes.reverse()
             # Reversed tab order is still the same append: the screen opens
-            # and declines without sending (applied and unknown alike).
+            # and declines without sending. An unknown one stops before it.
             with patch.object(cli, "review", return_value=1):
-                self.assertEqual(self.process(proposal).status, "declined")
+                self.assertEqual(self.process(proposal).status, "declined" if error is None else "rejected")
         self.assertEqual(self.http.batch_update.call_count, 2)
 
     def test_append_semantic_key_normalizes_finite_numbers_and_keeps_value_types(self):
@@ -1015,7 +1103,7 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(row[5:7], ("sheets_write", "ABORTED_PRE_SEND"))
         self.assertEqual(self.store.db.execute("SELECT count(*) FROM jobs WHERE status='禁止'").fetchone(), (1,))
 
-    def test_rows_of_an_append_with_an_unknown_result_are_not_sent_again_automatically(self):
+    def test_rows_of_an_append_with_an_unknown_result_are_not_sent_again(self):
         self.allow("append")
         self.store.update(SID, {}, append_ids={0})
         self.http.batch_update.side_effect = TimeoutError()
@@ -1024,10 +1112,10 @@ class AutoTest(unittest.TestCase):
         self.http.batch_update.side_effect = None
         split = plan(op("append", values=[[1]]))
         with patch.object(cli, "review", return_value=1) as review:
-            self.assertEqual(self.process(split).status, "declined")
-        review.assert_called_once()
+            self.assertEqual(self.process(split).reason, "unresolved_write")
+        review.assert_not_called()
         self.http.batch_update.assert_called_once()
-        self.assertTrue(self.store.resolve_write(sent.attempt_id, "UNKNOWN", applied=False))
+        self.settle(sent)
         with patch.object(cli, "review") as review:
             self.assertEqual(self.process(plan(op("append", values=[[3]]))).status, "applied")
         review.assert_not_called()

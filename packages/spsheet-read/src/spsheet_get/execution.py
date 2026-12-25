@@ -491,6 +491,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
         detail_requested = bool(getattr(args, "request_detail", False))
         confirmed = mode == "確認" or detail_requested
         if confirmed:
+            stored, expires = policy.rule_map().get("structure", ("確認", 0))
             decision = _choose_structure_disclosure(
                 args.project.name,
                 sid,
@@ -501,6 +502,7 @@ def _perform(store, kind, args, mode, before_publish, policy):
                 reason=reason,
                 detail_requested=detail_requested,
                 auto_fetch_title=sign_in is None,  # that lookup uses the service account
+                granted=expires if stored == "許可" and (not expires or expires > policy.checked_at) else None,
             )
             if decision is None:
                 return {"ok": False, "declined": True, "status": "見送り"}

@@ -67,6 +67,7 @@ REASONS = {
     "gas_patch_mismatch": "GASの対象ファイルまたは変更前の文字列が共有版と一致しません．最新の共有版を使って変更案を作り直してください",
     "retry_available": "前回はこの変更案を適用せず，候補も出力していません．必要なら人が spsheet-write retry で再確認できます",
     "already_submitted": "同じ変更案は受付済みです．管理画面で前回の依頼と照合してください",
+    "unresolved_write": "同じスプレッドシートに，結果が分からない変更が残っています．管理画面で前回の依頼と照合してください",
     "gas_release_missing": "共有したGASがありません",
     "gas_release_acl": "共有したGASのアクセス制限を確認できません",
     "gas_receipt_missing": "共有したGASの共有記録がありません",
@@ -316,6 +317,7 @@ class Outcome:
             or self.reason
             in {
                 "already_submitted",
+                "unresolved_write",
                 "gas_receipt_missing",
                 "gas_history_unconfirmed",
                 "gas_release_mismatch",

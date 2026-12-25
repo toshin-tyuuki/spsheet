@@ -363,16 +363,21 @@ class Store:
         """A person rejected this kind of read for this file; the AI may not ask again until released.
 
         Kept with the change rejections (same tables as spsheet_write.engine.Store) so the
-        dashboard lists and releases both the same way.
+        dashboard lists and releases both the same way. A standing permission for the same read
+        ends here too; otherwise releasing the rejection would silently bring it back.
         """
         if kind not in self.READ_VETOES:
             raise ValueError("却下する取得の種類を確認してください．")
         digest = f"read:{kind}"
-        with self.db:
+        with self.policy_write():
             self.db.execute("INSERT OR IGNORE INTO write_vetoes VALUES(?,?,?)", (book, digest, int(time.time())))
             self.db.execute(
                 "INSERT OR IGNORE INTO write_veto_labels VALUES(?,?,?)", (book, digest, self.READ_VETOES[kind])
             )
+            if self.db.execute(
+                "UPDATE rules SET mode='確認',expires=0 WHERE book=? AND action=? AND mode='許可'", (book, kind)
+            ).rowcount:
+                self._bump_policy(book)
 
     # Single source for the auxiliary table definitions. Fresh databases
     # execute them via _create_schema; existing v7 files only gain tables
@@ -812,9 +817,12 @@ class Store:
                     self.db.execute("INSERT INTO appends VALUES(?,?)", (book, gid))
             after = self._policy_fields(book)
             if before != after:
-                self.db.execute("INSERT INTO policy_rev VALUES(?,1) ON CONFLICT(book) DO UPDATE SET rev=rev+1", (book,))
+                self._bump_policy(book)
             if _return_snapshot:
                 return self._snapshot_policy(book, fields=after)
+
+    def _bump_policy(self, book):
+        self.db.execute("INSERT INTO policy_rev VALUES(?,1) ON CONFLICT(book) DO UPDATE SET rev=rev+1", (book,))
 
     def policy_revision(self, book):
         row = self.db.execute("SELECT rev FROM policy_rev WHERE book=?", (book,)).fetchone()

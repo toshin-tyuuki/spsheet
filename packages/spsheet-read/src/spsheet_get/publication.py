@@ -47,6 +47,14 @@ def _reconcile_intent(db, root, identity, attempt_id, scope, locator, digest):
                 (attempt_id, identity),
             ).fetchone()
             settled = _settled_state(path, digest) if row == (scope, locator, digest) else None
+            if (
+                settled
+                and settled[2] == "ABORTED"
+                and scope in ("cells", "header")
+                and cell_exports.recorded(identity, locator, digest)
+            ):
+                # The receipt was written after the file appeared: it was removed later, not unpublished.
+                settled = ("PUBLISHED", "published", "CONFIRMED")
             if settled is not None:
                 current = db.execute("SELECT state,effect FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
                 if current == ("HISTORY_PENDING", "published"):
@@ -77,7 +85,7 @@ def _reconcile_intent(db, root, identity, attempt_id, scope, locator, digest):
                     != 1
                 ):
                     raise sqlite3.OperationalError("missing publication intent")
-    except sqlite3.Error:
+    except OSError, ValueError, sqlite3.Error:
         pass  # Left pending for the next share to reconcile.
 
 
@@ -97,7 +105,8 @@ def reconcile_pending(store, project):
     blocks nor is hidden by confirming the publication itself. Otherwise the
     filesystem at the recorded locator decides the outcome with no human
     judgement: matching bytes confirm it, no file aborts it as never
-    published, and anything undecidable is left untouched. GAS generations
+    published unless its completed share is registered, and anything
+    undecidable is left untouched. GAS generations
     keep their own reconcile in spsheet_get.gas, so gas intents are never
     touched here. Best effort:
     an unregistered project or a busy database simply settles nothing.

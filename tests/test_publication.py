@@ -370,6 +370,17 @@ class PublicationTest(OfflineProject):
         # The aborted first attempt under this name does not count against the confirmed one.
         self.assertEqual(cell_exports.verify_shared(self.project, path.name, book, store=store)[0], path)
 
+    def test_registered_share_stays_published_after_its_file_is_removed(self):
+        store = self.history()
+        path, book, attempt, _gate = self._placed_cells(store, "registered.json")
+        path.unlink()
+        with patch.object(cell_exports, "_registry_readonly", side_effect=OSError):
+            self._next_cells_share(store, book)
+        self.assertEqual(store.publication_receipt(attempt)[-1], "PENDING")  # An unreadable registry proves nothing.
+        self._next_cells_share(store, book)
+        self.assertEqual(store.publication_receipt(attempt)[-1], "CONFIRMED")
+        self.assertEqual((store.attempt(attempt)[6], store.attempt(attempt)[9]), ("PUBLISHED", "published"))
+
     def test_next_share_removes_the_staged_link_left_by_a_crash(self):
         store = self.history()
         path, book, _attempt, _gate = self._placed_cells(store, "crash-staged.json")

@@ -242,6 +242,20 @@ def import_project_pseudonyms(project, raw):
             )
 
 
+def recorded(identity, locator, digest):
+    """Whether a completed cell share of exactly these bytes is registered.
+
+    Read-only. Raises when the registry cannot be read, which says nothing about the share.
+    """
+    with _registry_readonly() as db:
+        return (
+            db.execute(
+                "SELECT 1 FROM releases WHERE project=? AND path=? AND digest=?", (identity, locator, digest)
+            ).fetchone()
+            is not None
+        )
+
+
 def publish_bytes(path, raw, publisher, *, _state=None):
     """Finish expensive work privately. Link is atomic, same-volume and never overwrites."""
     folder = projects.direct(_home() / "release-staging")

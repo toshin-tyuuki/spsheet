@@ -39,6 +39,7 @@
 |gas_patch_mismatch|GASの変更前の文字列が共有版にない・一意でない，または対象ファイルが合わない|
 |retry_available|同じ案に適用・候補出力のない履歴がある．以前の停止位置や，今回が再送されたことは意味しない|
 |already_submitted|同じ変更案を受付済み．以前の依頼を人が照合する．適用済みで，重ねると二重に反映される操作を含む場合もある|
+|unresolved_write|同じスプレッドシートに，送信中か結果不明の変更が残っている．今回の変更案は送信も記録もしていない．人が管理画面で以前の依頼を照合し，結果を記録した後なら，同じ変更案を送れる|
 |cells_release_mismatch|共有セル・行範囲の値の照合失敗．再共有せず人に記録の確認を依頼する|
 |gas_release_missing / gas_release_acl / gas_receipt_missing / gas_history_unconfirmed / gas_release_mismatch|GAS照合の失敗．共有した版なし／アクセス制限を確認できない／共有記録なし／履歴未確定／内容不一致・共有元を特定できない|
 |gas_source_mismatch|GASの配置フォルダが，登録したものと異なる．[人が配置フォルダを直す](gas.md#配置フォルダと登録が一致しないとき)．登録と履歴は変わっていない|

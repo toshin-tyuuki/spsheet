@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 
 def structure_unsaved_items(
     *, choice, initial_choice="limited", allow_manage=False, auto_grant="once", feedback_texts=(), feedback_sent=False
@@ -28,8 +30,12 @@ def _choose_structure_disclosure(
     auto_fetch_title=True,
     reason=None,
     detail_requested=False,
+    granted=None,
 ):
-    """Confirm a structure read, choosing this run's level only."""
+    """Confirm a structure read, choosing this run's level only.
+
+    ``granted`` is the expiry of a standing permission (0 for none) that a rejection would withdraw.
+    """
     import tkinter as tk
     from tkinter import ttk
 
@@ -360,6 +366,12 @@ def _choose_structure_disclosure(
         root.destroy()
 
     reject_effect = "このファイルの数式・設定の取得を，管理画面で解除するまで止めます．"
+    if granted is not None:
+        until = time.strftime("期限 %Y-%m-%d %H:%M", time.localtime(granted)) if granted else "無期限"
+        reject_effect += (
+            f"\n確認なしで取得する今の許可（{until}，{perm._disclosure_label(auto_level)}）も取り消し，"
+            "「確認」に戻します．\n今回の希望だけを断るときは「今回は見送る」を使います．許可は変わりません．"
+        )
     buttons = review_frame.decisions(
         layout,
         on_decline=lambda: finish(False),
