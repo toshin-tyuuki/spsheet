@@ -2225,7 +2225,11 @@ class ScreenTest(unittest.TestCase):
         self.add_cell(2, 2)
         app = self.app
         modifiers = ("Control", "Command") if review_cells.ui.aqua(self.root) else ("Control",)
-        for entry, action in ((app.id_entry, "on_id_submit"), (app.range_entry, "goto_range_input")):
+        for entry, action in (
+            (app.id_entry, "on_id_submit"),
+            (app.range_entry, "goto_range_input"),
+            (app.group, "change_mask"),
+        ):
             entry.focus_force()
             wait_until(self.root, lambda: self.root.focus_get() == entry)
             with mock.patch.object(app, action) as submit, mock.patch.object(app, "save") as save:
@@ -2659,7 +2663,9 @@ class ScreenTest(unittest.TestCase):
         app.select_range_input()
         self.assertEqual([c.value for c in app.store.selected_candidates()], ["〈仮名1〉"])
         with mock.patch.object(messagebox, "askokcancel", side_effect=[False, True]) as prompt:
-            app.clear_all()
+            with mock.patch.object(app, "cancel_batch_load") as cancel:
+                app.clear_all()
+            cancel.assert_not_called()  # declining keeps the running work too
             self.assertEqual(app.store.count, 1)
             app.range_entry.focus_force()
             app.clear_all()

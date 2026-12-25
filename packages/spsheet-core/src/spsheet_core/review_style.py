@@ -218,9 +218,10 @@ def configure(root):
 
     style.configure("TRadiobutton", background=PAPER, foreground=INK, padding=(2, 2))
     style.configure("TCheckbutton", background=PAPER, foreground=INK, padding=(2, 2))
-    if "_spsheet_check_images" not in root.__dict__:
+    interpreter = _interpreter_root(root)
+    if "_spsheet_check_images" not in interpreter.__dict__:
         # Tk forgets an image without a Python reference, and an element is created once per interpreter.
-        off, on, disabled, disabled_on = root._spsheet_check_images = _check_images(root)
+        off, on, disabled, disabled_on = interpreter._spsheet_check_images = _check_images(interpreter)
         style.element_create(
             "Check.indicator",
             "image",

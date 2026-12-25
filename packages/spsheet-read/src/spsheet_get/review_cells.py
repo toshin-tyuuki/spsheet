@@ -458,13 +458,20 @@ class CommandDialog(tk.Toplevel):
         if self.commands.winfo_manager():
             self.commands.pack_forget()
             self.more.configure(text="＋  構造の取得結果と統合する手順")
-            self.minsize(ui.px(self, 560), ui.px(self, 320))
+            min_height = 320
         else:
             self.commands.pack(fill="x")
             self.more.configure(text="－  統合の手順を閉じる")
-            self.minsize(ui.px(self, 560), ui.px(self, 430))
+            min_height = 430
         self.update_idletasks()
-        self.geometry(f"{self.winfo_width()}x{self.winfo_reqheight() + 16}")
+        ui.fit_window(
+            self,
+            self.winfo_width(),
+            self.winfo_reqheight() + 16,
+            min_width=ui.px(self, 560),
+            min_height=ui.px(self, min_height),
+            measured=True,
+        )
 
     def _copy(self, command: str) -> None:
         if not ui.copy_text(self, command):
@@ -913,8 +920,8 @@ class CellReview:
         # The grid handles Select All before the toplevel sees the key.
         for widget in (self.grid.body, root):
             ui.bind_shortcut(widget, "approve", self._on_approve_shortcut)
-        # Override plain Return on each entry before it submits the ID or moves the grid.
-        for widget in (self.id_entry, self.range_entry, root):
+        # Override plain Return on each entry before it submits the ID, moves the grid or masks.
+        for widget in (self.id_entry, self.range_entry, self.group, root):
             ui.bind_shortcut(widget, "confirm", self._on_confirm_shortcut)
         ui.bind_shortcut(root, "find", self.search_cells)
         root.bind("<F1>", lambda _e: self.show_shortcuts() or "break")
@@ -3533,7 +3540,6 @@ class CellReview:
                     self.sheet_list.see(index)
 
     def clear_all(self) -> None:
-        self.cancel_batch_load(quiet=True)
         removed = self.store.count
         if not removed:
             return
@@ -3545,6 +3551,7 @@ class CellReview:
             default="cancel",
         ):
             return
+        self.cancel_batch_load(quiet=True)
         self._begin_undo()
         self.store.clear()
         self._commit_undo()
