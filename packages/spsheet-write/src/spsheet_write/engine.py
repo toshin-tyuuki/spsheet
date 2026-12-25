@@ -29,6 +29,10 @@ def _operation_fields(plan):
     used = {item["sheet"] for item in data["changes"]}
     used.update(item["source"] for item in data["changes"] if item["op"] in SOURCE_OPS)
     data["tabs"] = {name: gid for name, gid in plan.tabs.items() if name in used}
+    for item in data["changes"]:
+        # No editors and an empty list send the same request, as do the same editors in another order.
+        if item["op"] == "protect" and isinstance(editors := item.pop("editors", None) or [], list) and editors:
+            item["editors"] = sorted(str(editor).casefold() for editor in editors)
     return data
 
 

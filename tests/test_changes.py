@@ -2596,6 +2596,18 @@ class Stage2ObjectsTest(unittest.TestCase):
         self.assertEqual(batch.requests[0], {"deleteProtectedRange": {"protectedRangeId": 5}})
         self.assertIn("解除する保護　タブ全体（編集できる人を制限）", batch.lines[0])
         self.assertEqual(engine.classify(remove, set()), ({"delete"}, True))
+        # A protection backed by a named range is never shown as the whole tab.
+        backed = copy.deepcopy(meta)
+        backed["sheets"][0]["protectedRanges"] = [{"protectedRangeId": 5, "namedRangeId": "n1"}]
+        with self.assertRaises(ReviewError) as unknown:
+            compile_changes(remove, backed)
+        self.assertEqual(unknown.exception.reason, "manual_review_required")
+        area = dict(sheetId=0, startRowIndex=0, endRowIndex=2, startColumnIndex=0, endColumnIndex=1)
+        backed["namedRanges"] = [{"namedRangeId": "n1", "name": "Total", "range": area}]
+        line = compile_changes(remove, backed).lines[0]
+        self.assertIn("Total", line)
+        self.assertIn("A1:A2", line)
+        self.assertNotIn("タブ全体", line)
         for grid, shown in (
             (dict(startColumnIndex=2, endColumnIndex=3), "C1:C"),
             (dict(startRowIndex=1, endRowIndex=5), "A2:5"),
@@ -2610,6 +2622,10 @@ class Stage2ObjectsTest(unittest.TestCase):
             op("protect", warningOnly="yes"),
             op("protect", warningOnly=True, editors=["person@example.com"]),
             op("protect", warningOnly=False, editors=["person"]),
+            # The reviewed address must look like the one that is sent.
+            op("protect", warningOnly=False, editors=["a@\u202emoc.example"]),
+            op("protect", warningOnly=False, editors=["a@example.com", "a@example.com\u200b"]),
+            op("protect", warningOnly=False, editors=["a@\x1b[31mexample.com"]),
             op("unprotect", id=6),
             op("unprotect", id="5"),
         ):

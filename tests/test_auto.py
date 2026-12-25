@@ -549,6 +549,28 @@ class AutoTest(unittest.TestCase):
         with patch.object(cli, "review", confirm):
             return self.process(proposal, **options)
 
+    def test_equal_protections_share_vetoes_and_unknown_results(self):
+        def protect(**options):
+            return ChangePlan(
+                SID, "p", {"明細": 0}, [dict(op="protect", sheet="明細", range="B2", warningOnly=False, **options)]
+            )
+
+        people = ["a@example.com", "b@example.com"]
+        same = [
+            (protect(), protect(editors=[])),
+            (protect(editors=people), protect(editors=["B@example.com", "a@example.com"])),
+        ]
+        for first, second in same:
+            self.assertEqual(engine.fingerprint(first), engine.fingerprint(second))
+        self.assertNotEqual(engine.fingerprint(protect()), engine.fingerprint(protect(editors=people)))
+        self.store.reject_groups(same[1][0], [1])
+        self.assertEqual(self.accepting(same[1][1]).reason, "vetoed")
+        self.http.batch_update.side_effect = TimeoutError()
+        self.assertEqual(self.accepting(same[0][0]).status, "unknown")
+        self.http.batch_update.side_effect = None
+        self.assertEqual(self.accepting(same[0][1]).reason, "already_submitted")
+        self.http.batch_update.assert_called_once()
+
     def test_default_manual_and_no_grant_on_cancel(self):
         with patch.object(cli, "review", return_value=1) as review:
             self.assertEqual(self.process(PLAN).status, "declined")

@@ -159,7 +159,8 @@ class Batch:
     before_lines: dict = field(default_factory=dict)  # change index -> one before/after line from snapshot
 
 
-_EMAIL = re.compile(r"[^\s@,]+@[^\s@,]+\.[^\s@,]+")
+# Visible ASCII only: other characters can make the reviewed address look like another one.
+_EMAIL = re.compile(r"(?:(?![@,])[!-~])+@(?:(?![@,])[!-~])+\.(?:(?![@,])[!-~])+")
 
 ID_OPERATIONS = {
     "write",
@@ -1235,10 +1236,17 @@ def _find_banding(meta, gid, banding_id):
     )
 
 
-def _protection_text(entry):
+def _protection_text(entry, named_ranges):
     """One existing protection, for the review line of its removal."""
     grid = entry.get("range") or {}
-    text = _range_a1(grid) if set(grid) - {"sheetId"} else "タブ全体"
+    named = entry.get("namedRangeId")
+    if named and not set(grid) - {"sheetId"}:
+        found = next((n for n in named_ranges if n.get("namedRangeId") == named), None)
+        check(found is not None, "保護されている範囲を確認できません．", "manual_review_required")
+        area = found.get("range") or {}
+        text = f"名前付き範囲 {show(found['name'])}" + (f"（{_range_a1(area)}）" if set(area) - {"sheetId"} else "")
+    else:
+        text = _range_a1(grid) if set(grid) - {"sheetId"} else "タブ全体"
     text += "（警告のみ）" if entry.get("warningOnly") else "（編集できる人を制限）"
     if entry.get("unprotectedRanges"):
         text += "　保護しない範囲 " + "，".join(map(_range_a1, entry["unprotectedRanges"]))
@@ -1905,7 +1913,7 @@ def _compile_request(state, index, op, name, item, gid, grid, ctx):
             entries = (_meta_sheet(meta, gid) or {}).get("protectedRanges", [])
             found = next((e for e in entries if e.get("protectedRangeId") == protected_id), None)
             check(found is not None, "対象の保護がありません．", "target_changed")
-            batch.lines[-1] += "\n    解除する保護　" + _protection_text(found)
+            batch.lines[-1] += "\n    解除する保護　" + _protection_text(found, meta.get("namedRanges", []))
         return {"deleteProtectedRange": {"protectedRangeId": protected_id}}
     if op in ("groupAdd", "groupDelete", "groupUpdate"):
         axis, start, count = item["axis"], item["start"], item["count"]
